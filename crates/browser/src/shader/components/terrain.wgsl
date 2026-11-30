@@ -197,10 +197,17 @@ fn solid_ice_sample(
         candidate_gradient,
         candidate_elevation > bedrock.value,
     );
-    // The share of the bedrock's slope that the ice surface keeps.
+    // The share of the bedrock's slope that the ice surface keeps: the local
+    // surface's thin ice drapes the bedrock, and thicker ice smooths it toward
+    // a quarter. Compromise: the share e-folds over each draping thickness of
+    // excess ice, standing in for bed relief transmitted through ice, which
+    // decays with the ice's thickness relative to the relief's wavelength.
+    let draping_m = 4.0 * cold.value;
+    let excess_ice_m = max(ice_surface - bedrock.value - draping_m, 0.0);
+    let draped = exp(-excess_ice_m / max(draping_m, 1e-3));
     let bedrock_slope_share = select(
         1.0,
-        mix(1.0, select(1.0, 0.25, broad_surface >= local_surface), amount),
+        mix(1.0, mix(0.25, 1.0, draped), amount),
         candidate_elevation > bedrock.value,
     );
     surface.unresolved_gradient = bedrock_slope_share * terrain.unresolved_gradient;
