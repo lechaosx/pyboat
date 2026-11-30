@@ -324,6 +324,48 @@ fn moist_convection_mixes_faster_upper_wind_into_surface_gusts() {
     );
 }
 
+/// The condensation level that moist convection needs air lifted to is the
+/// dew point's, over water on both sides of freezing, so convective gusts of
+/// air lifted partway to it change no faster across 0 °C than beside it.
+#[test]
+fn convective_gusts_change_continuously_through_freezing() {
+    // Unstable air at about 70% humidity, lifted about a third of a kilometre
+    // under a faster upper wind.
+    let primary = AtmospherePrimary {
+        pressure_hpa: 995.0,
+        pressure_gradient_hpa_per_m: Vector::new(0.0005, 0.0),
+        synoptic_pressure_gradient_hpa_per_m: Vector::new(0.0, -0.0015),
+        surface_gust_signal: 1.0,
+        surface_air_temperature_anomaly_c: 0.0,
+        air_temperature_500_hpa_c: -40.0,
+        local_temperature_gradient_c_per_m: Vector::ZERO,
+        water_vapor_g_kg: 2.6,
+        surface_wind_convergence_per_s: 0.001,
+        surface_wind_strain_per_s: 0.003,
+        climate_air_temperature_gradient_c_per_m: Vector::ZERO,
+        regional: Default::default(),
+    };
+    let gust = |surface_air_temperature_c| {
+        derive_weather_at_surface_temperature(primary, surface_air_temperature_c)
+            .surface_gust_velocity_m_s
+            .length()
+    };
+    let [colder, below, above, warmer] = [-0.03, -0.01, 0.01, 0.03].map(gust);
+    let lifted = derive_weather_at_surface_temperature(primary, 0.0);
+    assert!(
+        (100.0..500.0).contains(&lifted.ascent_m),
+        "ascent {} m",
+        lifted.ascent_m
+    );
+    let across = (above - below).abs();
+    let beside = (below - colder).abs().max((warmer - above).abs());
+
+    assert!(
+        across <= beside,
+        "gusts {colder}, {below}, {above}, {warmer} m/s change by {across} across freezing"
+    );
+}
+
 #[test]
 fn surface_gust_activity_varies_between_weather_regions() {
     let world = WorldGeometry::default();
