@@ -21,8 +21,11 @@ use simulation::{
 
 const TICK_SECONDS: f64 = 1.0 / TICKS_PER_SECOND as f64;
 const WIND_WEIBULL_SCALE_M_S: f64 = 9.0;
-// These gains fit the accepted k=2, lambda=9 m/s wind distribution; they are
-// gameplay calibration, not pressure amplitudes transferred from Earth data.
+// With these gains, unsheltered wind speed at a fixed place follows a Weibull
+// distribution whose shape k and scale lambda depend on the place, from about
+// 1.6 to 1.75 and 8.4 to 9.4 m/s; over places and seasons the resolved wind
+// fits WIND_CLIMATE_WEIBULL in ocean-waves.wgsl. The gains are gameplay
+// calibration, not pressure amplitudes transferred from Earth data.
 const PRESSURE_SIMPLEX_SCALE: f32 = 0.495;
 const PRESSURE_EVOLUTION_SPEED_M_S: f32 = 6.0;
 // 7.71 * sqrt(0.0012) approximates ECMWF's friction-velocity gust term over
@@ -4698,6 +4701,7 @@ mod tests {
         let mut y_square_sum = 0.0;
         let mut cross_sum = 0.0;
         let mut maximum_speed: f32 = 0.0;
+        let mut speeds = Vec::with_capacity(SAMPLE_COUNT);
 
         for seed in 0..SAMPLE_COUNT as u64 {
             let velocity =
@@ -4716,6 +4720,7 @@ mod tests {
             y_square_sum += velocity.y * velocity.y;
             cross_sum += velocity.x * velocity.y;
             maximum_speed = maximum_speed.max(speed);
+            speeds.push(speed);
         }
 
         for count in quadrant_counts {
@@ -4749,6 +4754,18 @@ mod tests {
         assert!(speed_bins[6] > speed_bins[12]);
         assert!(speed_bins[12] > speed_bins[18]);
         assert!(maximum_speed > 25.0);
+        // The tail against the median pins the Weibull shape: these bands
+        // hold k between about 1.55 and 1.78.
+        speeds.sort_by(f32::total_cmp);
+        let quantile = |q: f32| speeds[(q * (SAMPLE_COUNT - 1) as f32) as usize];
+        let median = quantile(0.5);
+        let q90_ratio = quantile(0.9) / median;
+        let q99_ratio = quantile(0.99) / median;
+        assert!(
+            (1.95..=2.2).contains(&q90_ratio),
+            "q90 / median {q90_ratio}"
+        );
+        assert!((2.9..=3.4).contains(&q99_ratio), "q99 / median {q99_ratio}");
     }
 
     #[test]
