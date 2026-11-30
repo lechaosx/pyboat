@@ -259,10 +259,10 @@ fn cumulus_depth_amount(weather: CloudWeatherSample) -> f32 {
         * smoothstep(0.75, 1.0, weather.relative_humidity);
 }
 
-// Mid-cloud height: the lifting condensation level, about 2.5 km per unit of
-// humidity deficit, plus half a depth that grows with moist instability.
+// Mid-cloud height: the surface air's lifting condensation level plus half a
+// depth that grows with moist instability.
 fn cumulus_height_m(weather: CloudWeatherSample) -> f32 {
-    let base_m = 2500.0 * max(1.0 - weather.relative_humidity, 0.0);
+    let base_m = weather.condensation_level_m;
     // The depth range stands in for depth limited by convective available energy.
     let depth_m = mix(500.0, 2500.0, cumulus_depth_amount(weather));
     return clamp(
