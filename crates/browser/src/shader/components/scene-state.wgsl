@@ -88,6 +88,7 @@ struct RegionalCloudDrivers {
 
 struct CloudWeatherSample {
     relative_humidity: f32,
+    condensation_level_m: f32,
     instability: f32,
     lift: f32,
     ascent_m: f32,

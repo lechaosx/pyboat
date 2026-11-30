@@ -28,10 +28,6 @@ fn generate_environment_fields(
                         max(scene.environment_field_grid_m.z, scene.environment_field_grid_m.w),
                     ),
                     field.weather,
-                    surface_current_air_temperature_c_from_atmosphere(
-                        field.atmosphere.temperature_anomaly.value,
-                        field.atmosphere.climate,
-                    ),
                     resolved_surface_wind_m_s_from_pressure(position_m, sample.atmosphere.pressure),
                     upper_wind_m_s_from_atmosphere(position_m, field.atmosphere),
                 ),
