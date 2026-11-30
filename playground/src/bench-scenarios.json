@@ -367,7 +367,7 @@
   },
   {
     "id": "gale-open-ocean",
-    "exercises": "Deep daytime water in a 25 m/s gale at boat zoom: whitecap events of every class, their foam, its short shadows and its unresolved mean",
+    "exercises": "Deep daytime water in a strong gale at boat zoom: its wind sea, short waves and glint",
     "seed": "0x5eed",
     "cameraM": [37819, 10037],
     "viewHeightM": 240,
