@@ -1749,6 +1749,7 @@ fn cloud_weather_from_atmosphere_and_upper_air(
             0.0,
             0.0,
             0.0,
+            0.0,
             RegionalCloudDrivers(0.0, 0.0, 0.0, 0.0),
         );
     }
@@ -1832,6 +1833,9 @@ fn cloud_weather_from_atmosphere_and_upper_air(
 
     var weather: CloudWeatherSample;
     weather.relative_humidity = relative_humidity;
+    // Espy's lifting condensation level of the surface air.
+    weather.condensation_level_m = CONDENSATION_LEVEL_M_PER_C
+        * max(air_temperature_c - dew_point_c(air_temperature_c, relative_humidity), 0.0);
     weather.instability = instability;
     weather.lift = lift;
     weather.ascent_m = ascent_m;
@@ -1899,14 +1903,9 @@ fn surface_gust_velocity_m_s_at(
     resolved_surface_wind_m_s: vec2<f32>,
     upper_wind_m_s: vec2<f32>,
 ) -> vec2<f32> {
-    let field = cloud_weather_field_at(position_m);
     return surface_gust_velocity_m_s_from_weather(
         pressure.surface_gust_signal,
-        field.weather,
-        surface_current_air_temperature_c_from_atmosphere(
-            field.atmosphere.temperature_anomaly.value,
-            field.atmosphere.climate,
-        ),
+        cloud_weather_at(position_m),
         resolved_surface_wind_m_s,
         upper_wind_m_s,
     );
@@ -1915,22 +1914,17 @@ fn surface_gust_velocity_m_s_at(
 fn surface_gust_velocity_m_s_from_weather(
     gust_signal: f32,
     weather: CloudWeatherSample,
-    air_temperature_c: f32,
     resolved_surface_wind_m_s: vec2<f32>,
     upper_wind_m_s: vec2<f32>,
 ) -> vec2<f32> {
     let mechanical_gust_speed_m_s = 0.27
         * (1.0 + 0.35 * weather.instability)
         * length(resolved_surface_wind_m_s);
-    let condensation_level_m = CONDENSATION_LEVEL_M_PER_C * max(
-        air_temperature_c - dew_point_c(air_temperature_c, weather.relative_humidity),
-        0.0,
-    );
     var condensation_level_reach = 0.0;
     if weather.ascent_m > 0.0 {
         condensation_level_reach = 1.0;
-        if weather.ascent_m < condensation_level_m {
-            condensation_level_reach = weather.ascent_m / condensation_level_m;
+        if weather.ascent_m < weather.condensation_level_m {
+            condensation_level_reach = weather.ascent_m / weather.condensation_level_m;
         }
     }
     let convective_activity = weather.instability * condensation_level_reach;
