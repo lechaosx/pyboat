@@ -43,14 +43,19 @@ fn sampled_cloud_transmittance_at(plane_position_m: vec2<f32>, source_index: u32
     return cloud_shadow_field_transmittance(direct_cloud_shadow_texel(plane_position_m, rays));
 }
 
-// Cumulus drivers with their cover's gradient across one cloud weather grid
-// spacing at the shortest.
+// Cumulus drivers with their cover's central-difference gradient over one
+// cloud weather grid spacing, at the shortest, on either side.
 fn direct_cumulus_drivers(position_m: vec2<f32>) -> CumulusDrivers {
     let step_m = 64.0;
     let drivers = cumulus_drivers(cloud_weather_with_land_at(position_m));
     let east = cumulus_drivers(cloud_weather_with_land_at(position_m + vec2<f32>(step_m, 0.0)));
+    let west = cumulus_drivers(cloud_weather_with_land_at(position_m - vec2<f32>(step_m, 0.0)));
     let north = cumulus_drivers(cloud_weather_with_land_at(position_m + vec2<f32>(0.0, step_m)));
-    return CumulusDrivers(drivers, vec2<f32>(east.x - drivers.x, north.x - drivers.x) / step_m);
+    let south = cumulus_drivers(cloud_weather_with_land_at(position_m - vec2<f32>(0.0, step_m)));
+    return CumulusDrivers(
+        drivers,
+        vec2<f32>(east.x - west.x, north.x - south.x) / (2.0 * step_m),
+    );
 }
 
 fn direct_cloud_shadow_texel(plane_position_m: vec2<f32>, rays: CloudShadowRays) -> vec4<f32> {
