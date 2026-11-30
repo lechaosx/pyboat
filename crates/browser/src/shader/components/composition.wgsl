@@ -329,13 +329,14 @@ const NIGHT_DEW_MM: f32 = 0.2;
 // and the regional `canopy`: where the surface air condenses, as the cloud
 // scheme's cover at no lift; where the canopy is thick enough to rain; and
 // where dew forms, which the weather's clear-sky cooling of the ground below
-// the air allows. Each night condenses onto the dew the day left, up to a
-// night's dew, and each day's clear-sky sunlight evaporates what the night
-// left. The days and nights repeat the present one's, so at sunrise there is
-// a night's dew where nights condense more than days evaporate, and
-// otherwise what one night condenses, which the day then evaporates whole;
-// dew so changes continuously through sunrise and sunset, polar night holds
-// a night's dew and polar day none. Only liquid water darkens. Compromises:
+// the air allows. Each night condenses onto the dew the day left, saturating
+// toward a night's dew, and each day's clear-sky sunlight evaporates what the
+// night left. The days and nights repeat the present one's, so at sunrise
+// there is the dew at which a night's condensing and a day's drying balance:
+// what one night condenses where the day evaporates it whole, and more where
+// it outlasts the day. Dew so changes continuously through sunrise and sunset
+// and with the length of day, polar night holds a night's dew and polar day
+// none. Only liquid water darkens. Compromises:
 // the present weather stands in for the night's in dew; wind leaves the
 // ground's cooling unchanged; every night condenses toward one typical depth
 // of dew; and frost, which brightens ground, is left out.
@@ -371,9 +372,16 @@ fn weather_wet_share(
         let forming = CLEAR_NIGHT_COOLING_W_M2 / (WATER_LATENT_HEAT_J_KG * NIGHT_DEW_MM);
         let drying = clear_sky_evaporation_mm(1.0, albedo, air_temperature_c) / NIGHT_DEW_MM;
         let seconds_per_radian = WORLD_DAY_SECONDS / TAU;
-        let night_formed = forming * (TAU - 2.0 * sunset) * seconds_per_radian;
+        // The share of the gap to a night's dew that a whole night leaves.
+        let night_left = exp(-forming * (TAU - 2.0 * sunset) * seconds_per_radian);
         let day_dried = drying * daily_sunlit_hour_angle(sun) * seconds_per_radian;
-        let at_sunrise = select(min(night_formed, 1.0), 1.0, night_formed >= day_dried);
+        // The fixed point of a night's condensing and a day's drying: dew the
+        // day dries away, or dew that outlasts it.
+        let at_sunrise = select(
+            1.0 - night_left,
+            1.0 - day_dried * night_left / (1.0 - night_left),
+            1.0 - night_left > day_dried,
+        );
         let since_sunset_s = (local - sunset + select(0.0, TAU, local < -sunset))
             * seconds_per_radian;
         let since_sunrise_sunlit_s = clear_sky_sunlit_seconds(
@@ -384,7 +392,7 @@ fn weather_wet_share(
         );
         let remaining = select(
             max(at_sunrise - drying * since_sunrise_sunlit_s, 0.0),
-            min(max(at_sunrise - day_dried, 0.0) + forming * since_sunset_s, 1.0),
+            1.0 - (1.0 - max(at_sunrise - day_dried, 0.0)) * exp(-forming * since_sunset_s),
             abs(local) > sunset,
         );
         dew = select(0.0, dewy * remaining, dewy > 0.0);
