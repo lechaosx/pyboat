@@ -225,10 +225,13 @@ fn cloud_shadow_extinction(ray: CloudRay) -> f32 {
     return tuning.cloud_shadows.x / ray.sine_elevation;
 }
 
+// Convective cumulus seldom cover more than about half of the sky.
+// Compromise: a bound without a published source.
+const CUMULUS_HIGHEST_COVER: f32 = 0.5;
+
 // Share of the sky that convection covers with cumulus: unstable air over
 // land in the afternoon, under whatever sunlight the deck lets through, or
-// over water warmer than the air. Convective cumulus seldom cover more than
-// about half of the sky.
+// over water warmer than the air.
 fn cumulus_cover(weather: CloudWeatherSample) -> f32 {
     let convection = smoothstep(0.12, 0.68, weather.instability)
         * (1.0 - 0.90 * weather.stratiform);
@@ -246,12 +249,14 @@ fn cumulus_cover(weather: CloudWeatherSample) -> f32 {
     // Over the sea, cumulus venting holds the mixed layer near its
     // condensation level, so the resolved ascent lifts its air.
     let low_coverage = mix(weather.low_coverage, weather.thermal_coverage, weather.land_fraction);
-    // 0.7 is the share of low cover that convection organises into cells.
-    // Compromise: in the current climate thermals lift heated land air past
-    // its condensation level, so land heating, this share, and the cap set the
-    // onset and amount there, standing in for the cumulus fraction that the
-    // cloud layer's mass flux would set.
-    return min(0.7 * low_coverage * convection * surface_heating, 0.5);
+    // 0.7 is the share of low cover that convection organises into cells, and
+    // cover saturates smoothly toward half the sky. Compromise: in the current
+    // climate thermals lift heated land air past its condensation level, so
+    // land heating, this share, and the saturation set the onset and amount
+    // there, standing in for the cumulus fraction that the cloud layer's mass
+    // flux would set.
+    let organised = 0.7 * low_coverage * convection * surface_heating;
+    return CUMULUS_HIGHEST_COVER * tanh(organised / CUMULUS_HIGHEST_COVER);
 }
 
 fn cumulus_depth_amount(weather: CloudWeatherSample) -> f32 {
