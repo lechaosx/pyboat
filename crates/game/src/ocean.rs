@@ -596,9 +596,9 @@ pub(crate) fn procedural_wave_state(
 /// narrow-band second order, η₂ = (k_m/2)(η² - η̂²) at their mean
 /// wavenumber, where η̂ is the sum's quadrature. Compromises: Tayfun's term
 /// treats a sea of wind sea and swell as one narrow band, at the mean
-/// wavenumber of both windows' variance; and McCowan's (1894) breaker limit,
-/// 0.78 of the depth, caps the sea, a hard cap that a smooth saturation is to
-/// replace with the shore's waves.
+/// wavenumber of both windows' variance; and the sea saturates smoothly toward
+/// McCowan's (1894) breaker limit, 0.78 of the depth, standing in for the
+/// shore's breaking waves.
 pub fn ocean_wave_state(
     world_geometry: WorldGeometry,
     match_seed: u64,
@@ -926,10 +926,13 @@ fn waterplane_transfers(u: f64) -> (f64, f64) {
 }
 
 /// The share of a sea's unrestricted significant height that McCowan's
-/// breaker limit leaves over water `water_depth_m` deep.
+/// breaker limit, 0.78 of the depth, leaves over water `water_depth_m` deep.
+/// Compromise: the height saturates toward the limit as γd tanh(H/γd),
+/// standing in for the breaking that grows as the sea nears it.
 fn depth_scale(unrestricted_height_m: f64, water_depth_m: f32) -> f64 {
-    if unrestricted_height_m > 0.0 {
-        unrestricted_height_m.min(0.78 * f64::from(water_depth_m)) / unrestricted_height_m
+    let limit_m = 0.78 * f64::from(water_depth_m);
+    if unrestricted_height_m > 0.0 && limit_m > 0.0 {
+        limit_m * libm::tanh(unrestricted_height_m / limit_m) / unrestricted_height_m
     } else {
         0.0
     }
