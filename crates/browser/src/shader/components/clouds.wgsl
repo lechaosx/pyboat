@@ -278,16 +278,19 @@ fn cumulus_height_m(weather: CloudWeatherSample) -> f32 {
 }
 
 // Threshold on mix(rank, |2 rank - 1|, character) with `cover` of uniform ranks
-// above it; both terms are piecewise linear in the rank.
-fn cumulus_shape_threshold(cover: f32, character: f32) -> f32 {
+// above it, and its derivative with respect to `cover`; both terms are
+// piecewise linear in the rank.
+fn cumulus_shape_threshold(cover: f32, character: f32) -> vec2<f32> {
     let upper_ranks_only = 1.0 - cover * (1.0 + character);
     if character <= 1.0 / 3.0 || upper_ranks_only >= character {
-        return upper_ranks_only;
+        return vec2<f32>(upper_ranks_only, -(1.0 + character));
     }
-    return (
-        character * character + 4.0 * character - 1.0
-            - cover * (1.0 + character) * (3.0 * character - 1.0)
-    ) / (4.0 * character);
+    let per_cover = -(1.0 + character) * (3.0 * character - 1.0) / (4.0 * character);
+    return vec2<f32>(
+        (character * character + 4.0 * character - 1.0) / (4.0 * character)
+            + cover * per_cover,
+        per_cover,
+    );
 }
 
 // What the weather under a cloud sets for the cumulus there: cover, the share
@@ -426,18 +429,15 @@ fn cumulus_shadow(
     let character = mix(0.2, 0.5, cumulus.drivers.w);
     let shape = mix(rank, abs(2.0 * rank - 1.0), character);
     let shape_per_rank = 1.0 - character + 2.0 * character * sign(2.0 * rank - 1.0);
-    let threshold = cumulus_shape_threshold(cover, character);
+    let threshold_and_slope = cumulus_shape_threshold(cover, character);
+    let threshold = threshold_and_slope.x;
     // Where cover changes quickly, as at a coast or a rain area, its gradient
     // moves the rim as much as the cells' own shape does.
-    let threshold_per_cover = 50.0 * (
-        cumulus_shape_threshold(cover + 0.01, character)
-            - cumulus_shape_threshold(cover - 0.01, character)
-    );
     let edge = disc_cloud_edge(
         shape,
         threshold,
         shape_per_rank * cloud_latent_rank_gradient(latent, rank)
-            - threshold_per_cover * cumulus.cover_gradient,
+            - threshold_and_slope.y * cumulus.cover_gradient,
         ray,
         cloud_light_direction(rays),
         diameter_m,
