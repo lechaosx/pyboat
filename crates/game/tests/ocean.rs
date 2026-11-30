@@ -909,12 +909,58 @@ fn each_component_takes_the_larger_of_wind_sea_and_swell() {
     );
 }
 
-/// The breaker limit, 0.78 of the depth, caps the sea's height counting the
-/// components wind sea and swell share once: a swell along the wind at its
-/// peak period over water deep enough for that height, though not for the
-/// two seas' heights in quadrature, keeps its deep-water surface.
+/// The breaker limit saturates the sea's height smoothly: where the deep sea
+/// reaches 0.78 of the depth, its height changes with depth at a rate that
+/// changes no faster there than beside it, and the height approaches the
+/// limit in the shallowest water.
 #[test]
-fn the_breaker_limit_caps_the_height_shared_components_count_once_in() {
+fn the_breaker_limit_saturates_the_height_smoothly() {
+    let forcing = |water_depth_m: f32| OceanWaveForcing {
+        surface_wind_velocity_m_s: Vector::new(10.0, 0.0),
+        swell: swell(0.0, 10.0, 0.0),
+        water_depth_m,
+    };
+    let height_m = |water_depth_m: f64| {
+        f64::from(
+            ocean_wave_state(
+                geometry(),
+                SEED,
+                TICK,
+                0.0,
+                Vector::ZERO,
+                forcing(water_depth_m as f32),
+            )
+            .significant_wave_height_m,
+        )
+    };
+    let reached_m = height_m(10_000.0) / 0.78;
+    let step_m = 0.02 * reached_m;
+    let heights_m = [-2.0, -1.0, 0.0, 1.0, 2.0].map(|steps| height_m(reached_m + steps * step_m));
+    let rates: Vec<f64> = heights_m
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]) / step_m)
+        .collect();
+    let across = (rates[2] - rates[1]).abs();
+    let beside = (rates[1] - rates[0]).abs().max((rates[3] - rates[2]).abs());
+    assert!(
+        across <= 1.5 * beside,
+        "Hs per metre of depth {rates:?} about {reached_m} m"
+    );
+    let shallow_depth_m = 0.01 * reached_m;
+    let shallow_height_m = height_m(shallow_depth_m);
+    assert!(
+        (shallow_height_m / (0.78 * shallow_depth_m) - 1.0).abs() < 1.0e-3,
+        "Hs {shallow_height_m} m over {shallow_depth_m} m"
+    );
+}
+
+/// The breaker limit, 0.78 of the depth, limits the sea's height counting the
+/// components wind sea and swell share once. A swell along the wind at its
+/// peak period shares components with the wind sea, so over water where their
+/// once-counted deep height reaches the limit, and their height in quadrature
+/// exceeds it, the sea keeps the height of a lone swell of the same deep height.
+#[test]
+fn the_breaker_limit_saturates_the_height_shared_components_count_once() {
     let wind_m_s = 10.0_f32;
     let sea = wind_sea(f64::from(wind_m_s));
     let peak_period_s = std::f64::consts::TAU / (GRAVITY_M_S2 * sea.peak_wavenumber_per_m).sqrt();
@@ -923,29 +969,33 @@ fn the_breaker_limit_caps_the_height_shared_components_count_once_in() {
         swell: swell(sea.significant_height_m(), peak_period_s, 0.0),
         water_depth_m,
     };
-    let deep = ocean_wave_state(geometry(), SEED, TICK, 0.0, Vector::ZERO, aligned(10_000.0));
-    let deep_height_m = f64::from(deep.significant_wave_height_m);
+    let height_m = |forcing: OceanWaveForcing| {
+        f64::from(
+            ocean_wave_state(geometry(), SEED, TICK, 0.0, Vector::ZERO, forcing)
+                .significant_wave_height_m,
+        )
+    };
+    let deep_height_m = height_m(aligned(10_000.0));
     let quadrature_height_m = sea.significant_height_m() * std::f64::consts::SQRT_2;
     assert!(
         quadrature_height_m > 1.1 * deep_height_m,
         "shared components bring Hs {deep_height_m} m only a little under {quadrature_height_m} m"
     );
-    let depth_m = 1.05 * deep_height_m / 0.78;
-    let shallow = ocean_wave_state(
-        geometry(),
-        SEED,
-        TICK,
-        0.0,
-        Vector::ZERO,
-        aligned(depth_m as f32),
-    );
+    let lone = |water_depth_m: f32| OceanWaveForcing {
+        surface_wind_velocity_m_s: Vector::ZERO,
+        swell: swell(deep_height_m, peak_period_s, 0.0),
+        water_depth_m,
+    };
+    let lone_deep_height_m = height_m(lone(10_000.0));
     assert!(
-        (f64::from(shallow.significant_wave_height_m) / deep_height_m - 1.0).abs() < 1.0e-4
-            && (shallow.surface_displacement_m - deep.surface_displacement_m).abs() < 1.0e-5,
-        "over {depth_m} m: Hs {} m, height {} m; deep: Hs {deep_height_m} m, height {} m",
-        shallow.significant_wave_height_m,
-        shallow.surface_displacement_m,
-        deep.surface_displacement_m
+        (lone_deep_height_m / deep_height_m - 1.0).abs() < 1.0e-4,
+        "lone swell Hs {lone_deep_height_m} m, aligned seas {deep_height_m} m"
+    );
+    let depth_m = (deep_height_m / 0.78) as f32;
+    let (shallow_m, lone_shallow_m) = (height_m(aligned(depth_m)), height_m(lone(depth_m)));
+    assert!(
+        (shallow_m / lone_shallow_m - 1.0).abs() < 1.0e-3,
+        "over {depth_m} m: Hs {shallow_m} m, lone swell's {lone_shallow_m} m"
     );
 }
 

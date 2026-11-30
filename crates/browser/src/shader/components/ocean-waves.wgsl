@@ -53,11 +53,19 @@ fn wind_sea(surface_speed_m_s: f32) -> WindSea {
 
 // The wind sea's significant wave height over water `depth_m` deep, of the
 // sustained resolved winds: wave energy responds to sustained resolved flow,
-// not an instantaneous 256 m surface gust. Compromise: McCowan's (1894)
-// breaker limit, 0.78 of the depth, caps it, a hard cap that a smooth
-// saturation is to replace with the shore's waves.
+// not an instantaneous 256 m surface gust.
 fn wind_sea_height_m(sea: WindSea, depth_m: f32) -> f32 {
-    return min(4.0 * sqrt(sea.variance_m2), 0.78 * depth_m);
+    return depth_limited_height_m(4.0 * sqrt(sea.variance_m2), depth_m);
+}
+
+// A sea of unrestricted significant height `height_m` over water `depth_m`
+// deep, as `depth_scale` in crates/game/src/ocean.rs limits it: saturating
+// toward McCowan's (1894) breaker limit, 0.78 of the depth, as γd tanh(H/γd).
+// The tanh is written with exp(-2x), which stays finite as the depth vanishes.
+fn depth_limited_height_m(height_m: f32, depth_m: f32) -> f32 {
+    let limit_m = 0.78 * depth_m;
+    let decay = exp(-2.0 * height_m / max(limit_m, 1e-6));
+    return limit_m * (1.0 - decay) / (1.0 + decay);
 }
 
 // The background swell, as `background_swell` in crates/game/src/ocean.rs
@@ -360,7 +368,7 @@ fn wave_peak_wavelength_m(sea: WindSea) -> f32 {
 // components, which the wave modes count once, this counts them twice; with
 // both from one direction at one period, Hs comes out up to √2 too high.
 fn combined_sea_height_m(sea: WindSea, swell: BackgroundSwell, depth_m: f32) -> f32 {
-    return min(4.0 * sqrt(sea.variance_m2 + swell.variance_m2), 0.78 * depth_m);
+    return depth_limited_height_m(4.0 * sqrt(sea.variance_m2 + swell.variance_m2), depth_m);
 }
 
 // The peak wavelength of the wind sea and the swell together: each one's
