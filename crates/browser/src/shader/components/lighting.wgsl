@@ -589,11 +589,13 @@ fn calculate_atmospheric_ambient_light(
 // 114) dried from the marine boundary layer's typical 80% humidity and taken to
 // 550 nm by its Ångström exponent of 0.6.
 // The law holds for subsaturated air, and humidified nephelometers fit it only
-// up to 95% humidity (Burgos et al. 2019). Growth is held there in nearly
-// saturated and supersaturated air, standing in for haze activating into the
-// mist and cloud droplets that the canopy carries.
+// up to 95% humidity (Burgos et al. 2019). The humidity deficit d is floored
+// smoothly at that 5%, as d + 0.05 e^(-d/0.05), so growth saturates at its
+// value there, standing in for haze activating into the mist and cloud
+// droplets that the canopy carries.
 fn humid_aerosol_optical_depth(relative_humidity: f32) -> f32 {
-    return 0.046 / sqrt(1.0 - clamp(relative_humidity, 0.0, 0.95));
+    let deficit = max(1.0 - relative_humidity, 0.0);
+    return 0.046 / sqrt(deficit + 0.05 * exp(-deficit / 0.05));
 }
 
 // The washout weights stand in for rain scavenging aerosol.

@@ -554,7 +554,7 @@ pub fn moon_clear_sky_share(
     highest_receiver_m: f64,
 ) -> f64 {
     // The regional aerosol optical depths of lighting.wgsl: dry air fully
-    // washed out, then air at the 95% humidity where growth stops.
+    // washed out, then saturated air.
     let aerosol_optical_depths = [0.046 * 0.28, 0.046 / 0.05_f64.sqrt()];
     // Disc radii from scene-state.wgsl.
     const SUN_DISC_RADIUS_RAD: f64 = 0.00465;
