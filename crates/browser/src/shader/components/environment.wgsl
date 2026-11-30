@@ -949,11 +949,15 @@ fn saturation_growth_per_c(air_temperature_c: f32) -> f32 {
     );
 }
 
+// As `dew_point_c` in crates/game/src/lib.rs gives it, over water.
 fn dew_point_c(air_temperature_c: f32, relative_humidity: f32) -> f32 {
-    let coefficients = saturation_vapor_pressure_coefficients(air_temperature_c);
-    let saturation_exponent = log(relative_humidity)
-        + coefficients.y * air_temperature_c / (coefficients.z + air_temperature_c);
-    return coefficients.z * saturation_exponent / (coefficients.y - saturation_exponent);
+    let vapor_hpa = relative_humidity * magnus_vapor_pressure_hpa(
+        saturation_vapor_pressure_coefficients(air_temperature_c),
+        air_temperature_c,
+    );
+    let saturation_exponent = log(vapor_hpa / WATER_MAGNUS_COEFFICIENTS.x);
+    return WATER_MAGNUS_COEFFICIENTS.z * saturation_exponent
+        / (WATER_MAGNUS_COEFFICIENTS.y - saturation_exponent);
 }
 
 fn pressure_at_height_hpa(height_m: f32, column_mean_temperature_c: f32) -> f32 {

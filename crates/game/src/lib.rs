@@ -1375,13 +1375,18 @@ fn water_vapor_saturation_capacity_g_kg(air_temperature_c: f32, pressure_hpa: f3
     )
 }
 
-/// The temperature at which air holding `relative_humidity` of saturation
-/// saturates, inverting the Magnus form (Lawrence 2005, Bull. Am. Meteorol.
-/// Soc. 86).
+/// The dew point of air holding `relative_humidity` of its saturation: the
+/// temperature at which its vapour saturates over water, inverting the Magnus
+/// form (Lawrence 2005, Bull. Am. Meteorol. Soc. 86). The humidity is over ice
+/// below freezing, so its vapour pressure comes from that saturation.
 fn dew_point_c(air_temperature_c: f32, relative_humidity: f32) -> f32 {
-    let (_, growth, offset_c) = saturation_vapor_pressure_coefficients(air_temperature_c);
-    let saturation_exponent =
-        libm::logf(relative_humidity) + growth * air_temperature_c / (offset_c + air_temperature_c);
+    let (base_hpa, growth, offset_c) = WATER_MAGNUS_COEFFICIENTS;
+    let vapor_hpa = relative_humidity
+        * magnus_vapor_pressure_hpa(
+            saturation_vapor_pressure_coefficients(air_temperature_c),
+            air_temperature_c,
+        );
+    let saturation_exponent = libm::logf(vapor_hpa / base_hpa);
     offset_c * saturation_exponent / (growth - saturation_exponent)
 }
 
