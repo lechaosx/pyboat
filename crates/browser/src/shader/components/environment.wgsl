@@ -5,6 +5,8 @@ fn rotate_left(vector: vec2<f32>) -> vec2<f32> {
 struct PressureFieldSample {
     potential_m2_s: f32,
     gradient_m_s: vec2<f32>,
+    // xx, xy, yy, as `PressureSample.hessian_per_s` in crates/game/src/lib.rs.
+    hessian_per_s: vec3<f32>,
     synoptic_gradient_m_s: vec2<f32>,
     broad_synoptic_gradient_m_s: vec2<f32>,
     climate_potential_m2_s: f32,
@@ -111,6 +113,14 @@ fn spatiotemporal_noise_value(
     return simplex_noise_value_4d(key, spatiotemporal_simplex_domain_4d(domain.point, time));
 }
 
+struct PressureNoiseSample {
+    value: f32,
+    gradient: vec2<f32>,
+    // Second derivatives xx, xy, yy.
+    hessian: vec3<f32>,
+}
+
+// Mirrors `spatiotemporal_pressure_noise_4d` in crates/game/src/lib.rs.
 fn spatiotemporal_pressure_noise_sample(
     key: u32,
     position_m: vec2<f32>,
@@ -119,7 +129,8 @@ fn spatiotemporal_pressure_noise_sample(
     time: NoiseTime,
     zonal_aspect: f32,
     zonal_aspect_gradient_per_m: f32,
-) -> TerrainNoiseSample {
+    zonal_aspect_curvature_per_m2: f32,
+) -> PressureNoiseSample {
     let orientation = key;
     let longitude_offset = TAU * f32(orientation & 0xffu) / 256.0;
     let latitude_sign = select(1.0, -1.0, (orientation & 0x100u) != 0u);
@@ -132,7 +143,11 @@ fn spatiotemporal_pressure_noise_sample(
         / (TAU * zonal_wavelength_m * zonal_aspect);
     let circle_radius_gradient_per_m =
         -circle_radius * zonal_aspect_gradient_per_m / zonal_aspect;
-    let simplex = simplex_noise_sample_4d(
+    let relative_aspect_gradient_per_m = zonal_aspect_gradient_per_m / zonal_aspect;
+    let circle_radius_curvature_per_m2 = circle_radius
+        * (2.0 * relative_aspect_gradient_per_m * relative_aspect_gradient_per_m
+            - zonal_aspect_curvature_per_m2 / zonal_aspect);
+    let simplex = simplex_noise_hessian_4d(
         key,
         spatiotemporal_simplex_domain_4d(
             vec4<f32>(
@@ -144,15 +159,41 @@ fn spatiotemporal_pressure_noise_sample(
             time,
         ),
     );
-    return TerrainNoiseSample(
+    let radial = vec2<f32>(cos(longitude), sin(longitude));
+    let tangential = vec2<f32>(-radial.y, radial.x);
+    let radial_gradient = dot(radial, simplex.gradient.xy);
+    let tangential_gradient = dot(tangential, simplex.gradient.xy);
+    let circle_hessian = mat2x2<f32>(
+        simplex.hessian_diagonal.x,
+        simplex.hessian_off_diagonal.x,
+        simplex.hessian_off_diagonal.x,
+        simplex.hessian_diagonal.y,
+    );
+    let tangential_hessian = circle_hessian * tangential;
+    let meridional_hessian = simplex.hessian_off_diagonal.yz;
+    let tangential_per_m = 1.0 / (zonal_wavelength_m * zonal_aspect);
+    let longitude_per_m = TAU * scene.inverse_world_size_m.x;
+    let meridional_per_m = latitude_sign / meridional_wavelength_m;
+    return PressureNoiseSample(
         simplex.value,
         vec2<f32>(
-            (-sin(longitude) * simplex.gradient.x
-                + cos(longitude) * simplex.gradient.y) / (zonal_wavelength_m * zonal_aspect),
-            circle_radius_gradient_per_m
-                * (cos(longitude) * simplex.gradient.x
-                    + sin(longitude) * simplex.gradient.y)
+            tangential_gradient / (zonal_wavelength_m * zonal_aspect),
+            circle_radius_gradient_per_m * radial_gradient
                 + latitude_sign * simplex.gradient.z / meridional_wavelength_m,
+        ),
+        vec3<f32>(
+            tangential_per_m * tangential_per_m * dot(tangential, tangential_hessian)
+                - circle_radius * longitude_per_m * longitude_per_m * radial_gradient,
+            tangential_per_m
+                * (circle_radius_gradient_per_m * dot(radial, tangential_hessian)
+                    + meridional_per_m * dot(tangential, meridional_hessian))
+                + circle_radius_gradient_per_m * longitude_per_m * tangential_gradient,
+            circle_radius_gradient_per_m * circle_radius_gradient_per_m
+                * dot(radial, circle_hessian * radial)
+                + 2.0 * circle_radius_gradient_per_m * meridional_per_m
+                    * dot(radial, meridional_hessian)
+                + meridional_per_m * meridional_per_m * simplex.hessian_diagonal.z
+                + circle_radius_curvature_per_m2 * radial_gradient,
         ),
     );
 }
@@ -186,9 +227,12 @@ fn procedural_pressure_sample_filtered_bands(
     let latitude_gradient_rad_per_m = surface_latitude_gradient_rad_per_m_at(position_m);
     let midlatitude_gradient_per_m =
         2.0 * sin(4.0 * latitude_rad) * latitude_gradient_rad_per_m;
+    let midlatitude_curvature_per_m2 = 8.0 * cos(4.0 * latitude_rad)
+        * latitude_gradient_rad_per_m * latitude_gradient_rad_per_m;
     var sample: PressureFieldSample;
     sample.potential_m2_s = 0.0;
     sample.gradient_m_s = vec2<f32>(0.0);
+    sample.hessian_per_s = vec3<f32>(0.0);
     sample.synoptic_gradient_m_s = vec2<f32>(0.0);
     sample.broad_synoptic_gradient_m_s = vec2<f32>(0.0);
     sample.climate_potential_m2_s = 0.0;
@@ -212,6 +256,8 @@ fn procedural_pressure_sample_filtered_bands(
             + (midlatitude_zonal_aspects[band] - 1.0) * midlatitude;
         let zonal_aspect_gradient_per_m =
             (midlatitude_zonal_aspects[band] - 1.0) * midlatitude_gradient_per_m;
+        let zonal_aspect_curvature_per_m2 =
+            (midlatitude_zonal_aspects[band] - 1.0) * midlatitude_curvature_per_m2;
         let noise = spatiotemporal_pressure_noise_sample(
             noise_key(PRESSURE_BAND_NOISE_FIELDS[band], 0u),
             position_m,
@@ -220,6 +266,7 @@ fn procedural_pressure_sample_filtered_bands(
             noise_time(scene.pressure_noise_times[band]),
             zonal_aspect,
             zonal_aspect_gradient_per_m,
+            zonal_aspect_curvature_per_m2,
         );
         if band == 3u {
             // Keep synchronized with `procedural_pressure_sample_at_time` in
@@ -249,11 +296,40 @@ fn procedural_pressure_sample_filtered_bands(
         let potential_scale_gradient_m_s = base_potential_scale_m2_s
             * (variance_scale_gradient_per_m * anisotropy_normalization
                 + variance_scale * anisotropy_normalization_gradient_per_m);
+        // As `procedural_pressure_sample_at_time` in crates/game/src/lib.rs.
+        let relative_variance_gradient_per_m = midlatitude_variance_transfers[band]
+            * midlatitude_gradient_per_m / variance_fraction;
+        let relative_variance_curvature_per_m2 = midlatitude_variance_transfers[band]
+            * midlatitude_curvature_per_m2 / variance_fraction;
+        let relative_aspect_gradient_per_m = zonal_aspect_gradient_per_m / zonal_aspect;
+        let relative_aspect_curvature_per_m2 = zonal_aspect_curvature_per_m2 / zonal_aspect;
+        let aspect_weight = 1.0 / (zonal_aspect_squared + 1.0);
+        let relative_scale_gradient_per_m = 0.5 * relative_variance_gradient_per_m
+            + relative_aspect_gradient_per_m * aspect_weight;
+        let relative_scale_gradient_derivative_per_m2 = 0.5
+            * (relative_variance_curvature_per_m2
+                - relative_variance_gradient_per_m * relative_variance_gradient_per_m)
+            + (relative_aspect_curvature_per_m2
+                - relative_aspect_gradient_per_m * relative_aspect_gradient_per_m)
+                * aspect_weight
+            - 2.0 * zonal_aspect_squared
+                * relative_aspect_gradient_per_m * relative_aspect_gradient_per_m
+                * aspect_weight * aspect_weight;
+        let potential_scale_curvature_per_s = potential_scale_m2_s
+            * (relative_scale_gradient_per_m * relative_scale_gradient_per_m
+                + relative_scale_gradient_derivative_per_m2);
         let gradient_m_s = potential_scale_m2_s * noise.gradient
             + vec2<f32>(0.0, potential_scale_gradient_m_s * noise.value);
         let potential_m2_s = potential_scale_m2_s * noise.value;
         sample.potential_m2_s += potential_m2_s;
         sample.gradient_m_s += gradient_m_s;
+        sample.hessian_per_s += potential_scale_m2_s * noise.hessian
+            + vec3<f32>(
+                0.0,
+                potential_scale_gradient_m_s * noise.gradient.x,
+                2.0 * potential_scale_gradient_m_s * noise.gradient.y
+                    + potential_scale_curvature_per_s * noise.value,
+            );
         sample.synoptic_gradient_m_s += synoptic_coupling[band] * gradient_m_s;
         if band <= 1u { sample.broad_synoptic_gradient_m_s += gradient_m_s; }
         if band == 0u { sample.climate_potential_m2_s = potential_m2_s; }
@@ -266,6 +342,7 @@ fn procedural_pressure_sample_filtered_bands(
     sample.potential_m2_s -= zonal_potential_scale_m2_s * cos(zonal_phase);
     sample.climate_potential_m2_s -= zonal_potential_scale_m2_s * cos(zonal_phase);
     sample.gradient_m_s += zonal_gradient_m_s;
+    sample.hessian_per_s.z += 6.0 * 3.1 * cos(zonal_phase) * latitude_gradient_rad_per_m;
     sample.synoptic_gradient_m_s += zonal_gradient_m_s;
     sample.broad_synoptic_gradient_m_s += zonal_gradient_m_s;
     return sample;
@@ -324,12 +401,17 @@ fn wind_from_pressure_gradient(
 }
 
 // The cosine and sine of the angle by which the wind turns right from
-// straight toward low pressure.
-fn cross_isobar_turning(latitude_rad: f32) -> vec2<f32> {
+// straight toward low pressure, and that angle's derivative by latitude.
+fn cross_isobar_turning(latitude_rad: f32) -> vec3<f32> {
     let coriolis_per_s = 2.0 * EARTH_ROTATION_RATE_RAD_S * sin(latitude_rad);
     let friction_per_s = BOUNDARY_LAYER_FRICTION_VELOCITY_M_S / BOUNDARY_LAYER_DEPTH_M;
     let turning = vec2<f32>(friction_per_s, coriolis_per_s);
-    return turning / length(turning);
+    let turning_rate_squared = dot(turning, turning);
+    return vec3<f32>(
+        turning * inverseSqrt(turning_rate_squared),
+        friction_per_s * 2.0 * EARTH_ROTATION_RATE_RAD_S * cos(latitude_rad)
+            / turning_rate_squared,
+    );
 }
 
 fn resolved_surface_wind_m_s_from_pressure(
@@ -342,28 +424,27 @@ fn resolved_surface_wind_m_s_from_pressure(
     );
 }
 
-// Mirrors `resolved_surface_wind_gradient` in crates/game/src/lib.rs, its step,
-// and the converging pattern's evolution rate: the resolved surface wind's
+// Mirrors `resolved_surface_wind_gradient` in crates/game/src/lib.rs and the
+// converging pattern's evolution rate: the resolved surface wind's
 // convergence, then the magnitude of its strain, from the resolved pressure
-// gradient at `position_m`.
-const WIND_GRADIENT_STEP_M: f32 = 5.0;
+// at `position_m`.
 const RESOLVED_PRESSURE_EVOLUTION_PER_S: f32 = 6.0 / 960.0;
 
 fn resolved_surface_wind_gradient_at(
     position_m: vec2<f32>,
-    gradient_m_s: vec2<f32>,
+    pressure: PressureFieldSample,
 ) -> vec2<f32> {
     if environment_feature_visibility().x <= 0.0 {
         return vec2<f32>(0.0);
     }
-    let east_m = position_m + vec2<f32>(WIND_GRADIENT_STEP_M, 0.0);
-    let north_m = position_m + vec2<f32>(0.0, WIND_GRADIENT_STEP_M);
-    let centre = wind_from_pressure_gradient(
-        gradient_m_s / 6000.0,
-        surface_latitude_degrees_at(position_m),
-    );
-    let along_x = (resolved_surface_wind_m_s_at(east_m) - centre) / WIND_GRADIENT_STEP_M;
-    let along_y = (resolved_surface_wind_m_s_at(north_m) - centre) / WIND_GRADIENT_STEP_M;
+    let turning = cross_isobar_turning(radians(surface_latitude_degrees_at(position_m)));
+    let wind_m_s = turning.y * rotate_left(pressure.gradient_m_s)
+        - turning.x * pressure.gradient_m_s;
+    let along_x = turning.y * rotate_left(pressure.hessian_per_s.xy)
+        - turning.x * pressure.hessian_per_s.xy;
+    let along_y = turning.y * rotate_left(pressure.hessian_per_s.yz)
+        - turning.x * pressure.hessian_per_s.yz
+        - turning.z * surface_latitude_gradient_rad_per_m_at(position_m) * rotate_left(wind_m_s);
     return vec2<f32>(
         -(along_x.x + along_y.y),
         length(vec2<f32>(along_x.x - along_y.y, along_y.x + along_x.y)),
@@ -750,6 +831,7 @@ fn atmosphere_noise_sample_at(position_m: vec2<f32>) -> AtmosphereNoiseSample {
         PressureFieldSample(
             0.0,
             vec2<f32>(0.0),
+            vec3<f32>(0.0),
             vec2<f32>(0.0),
             vec2<f32>(0.0),
             0.0,
@@ -790,6 +872,7 @@ fn surface_atmosphere_sample_from_noise(
     var pressure = PressureFieldSample(
         0.0,
         vec2<f32>(0.0),
+        vec3<f32>(0.0),
         vec2<f32>(0.0),
         vec2<f32>(0.0),
         0.0,
@@ -1722,7 +1805,7 @@ fn cloud_weather_from_atmosphere(
     return cloud_weather_from_atmosphere_and_upper_air(
         atmosphere,
         upper_air_temperature,
-        resolved_surface_wind_gradient_at(position_m, atmosphere.pressure.gradient_m_s),
+        resolved_surface_wind_gradient_at(position_m, atmosphere.pressure),
         surface_glide_conditions(
             atmosphere,
             upper_air_temperature.value,

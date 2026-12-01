@@ -365,7 +365,7 @@ fn scaled_noise_time(time: NoiseTime, factor: i32) -> NoiseTime {
 }
 
 // The domain of `point` plus `time`, where `point`'s last coordinate is a time
-// offset. Mirrors `spatiotemporal_simplex_noise_sample_4d` in
+// offset. Mirrors `spatiotemporal_simplex_domain_4d` in
 // crates/game/src/lib.rs, which records why it translates the lattice.
 fn spatiotemporal_simplex_domain_4d(point: vec4<f32>, time: NoiseTime) -> Simplex4dDomain {
     let b = floor(1.309017 * point.w);
@@ -423,6 +423,64 @@ fn simplex_noise_sample_4d(key: u32, domain: Simplex4dDomain) -> Simplex4dSample
     // `simplex_noise_sample_4d` in crates/game/src/lib.rs.
     sample.value *= 83.1;
     sample.gradient *= 83.1;
+    return sample;
+}
+
+struct Simplex4dHessianSample {
+    value: f32,
+    gradient: vec4<f32>,
+    // The Hessian of the first three coordinates: xx, yy, zz, then xy, xz, yz.
+    hessian_diagonal: vec3<f32>,
+    hessian_off_diagonal: vec3<f32>,
+};
+
+// Mirrors `simplex_noise_hessian_sample_4d` in crates/game/src/lib.rs.
+fn simplex_noise_hessian_4d(key: u32, domain: Simplex4dDomain) -> Simplex4dHessianSample {
+    let unskew_factor = 0.1381966;
+    var sample: Simplex4dHessianSample;
+    sample.value = 0.0;
+    sample.gradient = vec4<f32>(0.0);
+    sample.hessian_diagonal = vec3<f32>(0.0);
+    sample.hessian_off_diagonal = vec3<f32>(0.0);
+    for (var vertex = 0i; vertex < 5i; vertex++) {
+        let threshold = 4i - vertex;
+        var lattice_offset = vec4<i32>(0);
+        if vertex > 0i {
+            lattice_offset = select(
+                vec4<i32>(0),
+                vec4<i32>(1),
+                domain.rank >= vec4<i32>(threshold),
+            );
+        }
+        let offset = domain.first - vec4<f32>(lattice_offset)
+            + vec4<f32>(f32(vertex) * unskew_factor);
+        let attenuation = 0.5 - dot(offset, offset);
+        if attenuation > 0.0 {
+            let gradient = terrain_simplex_lattice_gradient_4d(
+                key,
+                domain,
+                lattice_offset,
+            );
+            let ramp = dot(gradient, offset);
+            let attenuation_squared = attenuation * attenuation;
+            let attenuation_cubed = attenuation_squared * attenuation;
+            let attenuation_fourth = attenuation_squared * attenuation_squared;
+            sample.value += attenuation_fourth * ramp;
+            sample.gradient += attenuation_fourth * gradient
+                - 8.0 * attenuation_cubed * ramp * offset;
+            let spread = 48.0 * attenuation_squared * ramp;
+            sample.hessian_diagonal += spread * offset.xyz * offset.xyz
+                - 16.0 * attenuation_cubed * gradient.xyz * offset.xyz
+                - vec3<f32>(8.0 * attenuation_cubed * ramp);
+            sample.hessian_off_diagonal += spread * offset.xxy * offset.yzz
+                - 8.0 * attenuation_cubed
+                    * (gradient.xxy * offset.yzz + gradient.yzz * offset.xxy);
+        }
+    }
+    sample.value *= 83.1;
+    sample.gradient *= 83.1;
+    sample.hessian_diagonal *= 83.1;
+    sample.hessian_off_diagonal *= 83.1;
     return sample;
 }
 

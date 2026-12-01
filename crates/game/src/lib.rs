@@ -1701,6 +1701,8 @@ struct PressureSample {
     /// The climate band's and zonal belts' potential.
     climate_potential_m2_s: f32,
     gradient_m_s: Vector,
+    /// The derivatives of `gradient_m_s`: xx, xy, and yy.
+    hessian_per_s: [f32; 3],
     synoptic_gradient_m_s: Vector,
     surface_gust_signal: f32,
 }
@@ -2329,10 +2331,9 @@ fn procedural_atmosphere_primary_with_conditions(
     );
     let wind_gradient = resolved_surface_wind_gradient(
         world_geometry,
-        match_seed,
-        vector_time,
         position_m,
         pressure.gradient_m_s,
+        pressure.hessian_per_s,
     );
     let surface_temperature = sample_surface_air_temperature_anomaly_c(
         world_geometry,
@@ -2446,9 +2447,6 @@ fn climate_air_temperature_gradient_c_per_m(
     )
 }
 
-// Forward differences over this step resolve the wind gradient of the 960 m
-// local pressure band within 2% truncation error.
-const WIND_GRADIENT_STEP_M: f32 = 5.0;
 // The last pressure band supplies only gust timing.
 const RESOLVED_PRESSURE_BAND_COUNT: usize = WIND_BANDS.len() - 1;
 // The rate at which the converging pattern dissolves: its noise time advances
@@ -2462,39 +2460,34 @@ struct WindGradient {
     strain_per_s: f32,
 }
 
-/// The resolved surface wind's velocity gradient by forward differences from
-/// `gradient_m_s`, the resolved pressure gradient at `position_m`.
+/// The resolved surface wind's velocity gradient at `position_m` from the
+/// resolved pressure potential's gradient and Hessian there.
 /// `resolved_surface_wind_gradient_at` in
 /// `crates/browser/src/shader/components/environment.wgsl` mirrors it.
 fn resolved_surface_wind_gradient(
     world_geometry: WorldGeometry,
-    match_seed: u64,
-    time: VectorFieldTimeCoordinates,
     position_m: Vector,
     gradient_m_s: Vector,
+    hessian_per_s: [f32; 3],
 ) -> WindGradient {
-    let wind_m_s = |sample_position_m: Vector, sample_gradient_m_s: Vector| {
-        wind_from_pressure_gradient(
-            sample_gradient_m_s / PRESSURE_WIND_SCALE_M_S_PER_HPA_PER_M,
-            field_latitude_degrees(world_geometry, sample_position_m.y),
+    let latitude_rad = field_latitude_degrees(world_geometry, position_m.y).to_radians();
+    let latitude_gradient_rad_per_m =
+        field_latitude_gradient_degrees_per_m(world_geometry, position_m.y).to_radians();
+    let (cosine, sine, turning_gradient_per_rad) = cross_isobar_turning(latitude_rad);
+    let turn = |vector: Vector| {
+        Vector::new(
+            -cosine * vector.x - sine * vector.y,
+            sine * vector.x - cosine * vector.y,
         )
     };
-    let offset_wind_m_s = |offset_m: Vector| {
-        let sample_position_m = position_m + offset_m;
-        let pressure = procedural_pressure_sample_at_time(
-            world_geometry,
-            match_seed,
-            time,
-            sample_position_m,
-            RESOLVED_PRESSURE_BAND_COUNT,
-        );
-        wind_m_s(sample_position_m, pressure.gradient_m_s)
-    };
-    let centre_m_s = wind_m_s(position_m, gradient_m_s);
-    let along_x = (offset_wind_m_s(Vector::new(WIND_GRADIENT_STEP_M, 0.0)) - centre_m_s)
-        / WIND_GRADIENT_STEP_M;
-    let along_y = (offset_wind_m_s(Vector::new(0.0, WIND_GRADIENT_STEP_M)) - centre_m_s)
-        / WIND_GRADIENT_STEP_M;
+    let [xx, xy, yy] = hessian_per_s;
+    let wind_m_s = turn(gradient_m_s);
+    let along_x = turn(Vector::new(xx, xy));
+    // As latitude rises, the turning grows and swings the wind to its right.
+    let along_y = turn(Vector::new(xy, yy))
+        + turning_gradient_per_rad
+            * latitude_gradient_rad_per_m
+            * Vector::new(wind_m_s.y, -wind_m_s.x);
     WindGradient {
         convergence_per_s: -(along_x.x + along_y.y),
         strain_per_s: libm::hypotf(along_x.x - along_y.y, along_y.x + along_x.y),
@@ -2729,7 +2722,7 @@ fn wind_from_pressure_gradient(
     pressure_gradient_hpa_per_m: Vector,
     latitude_degrees: f32,
 ) -> Vector {
-    let (cosine, sine) = cross_isobar_turning(latitude_degrees.to_radians());
+    let (cosine, sine, _) = cross_isobar_turning(latitude_degrees.to_radians());
     PRESSURE_WIND_SCALE_M_S_PER_HPA_PER_M
         * (-cosine * pressure_gradient_hpa_per_m
             + sine
@@ -2740,8 +2733,9 @@ fn wind_from_pressure_gradient(
 }
 
 /// The cosine and sine of the angle by which the wind turns right from
-/// straight toward low pressure; the wind keeps the gradient's speed.
-fn cross_isobar_turning(latitude_rad: f32) -> (f32, f32) {
+/// straight toward low pressure, and that angle's derivative by latitude; the
+/// wind keeps the gradient's speed.
+fn cross_isobar_turning(latitude_rad: f32) -> (f32, f32, f32) {
     // A slab boundary layer balancing the pressure gradient, Coriolis, and
     // friction r crosses the isobars toward low pressure at atan(r / |f|),
     // continuously through the equator, where its flow runs down the gradient.
@@ -2756,6 +2750,8 @@ fn cross_isobar_turning(latitude_rad: f32) -> (f32, f32) {
     (
         friction_per_s / turning_rate_per_s,
         coriolis_per_s / turning_rate_per_s,
+        friction_per_s * 2.0 * EARTH_ROTATION_RATE_RAD_S * latitude_rad.cos()
+            / (turning_rate_per_s * turning_rate_per_s),
     )
 }
 
@@ -3402,7 +3398,8 @@ fn spatiotemporal_pressure_noise_4d(
     time_coordinate: f64,
     zonal_aspect: f32,
     zonal_aspect_gradient_per_m: f32,
-) -> (f32, Vector) {
+    zonal_aspect_curvature_per_m2: f32,
+) -> (f32, Vector, [f32; 3]) {
     let wrapped_x_m = field_wrapped_x_m(world_geometry, position_m.x);
     let orientation = key;
     let longitude_offset = std::f32::consts::TAU * (orientation & 0xff) as f32 / 256.0;
@@ -3412,26 +3409,62 @@ fn spatiotemporal_pressure_noise_4d(
     let time = NoiseTime::new(time_coordinate);
     let longitude =
         std::f32::consts::TAU * wrapped_x_m / (world_geometry.width_m() as f32) + longitude_offset;
+    let longitude_per_m = std::f32::consts::TAU / (world_geometry.width_m() as f32);
     let (sin_longitude, cos_longitude) = (libm::sinf(longitude), libm::cosf(longitude));
     let circle_radius = (world_geometry.width_m() as f32)
         / (std::f32::consts::TAU * zonal_wavelength_m * zonal_aspect);
     let circle_radius_gradient_per_m = -circle_radius * zonal_aspect_gradient_per_m / zonal_aspect;
+    let relative_aspect_gradient_per_m = zonal_aspect_gradient_per_m / zonal_aspect;
+    let circle_radius_curvature_per_m2 = circle_radius
+        * (2.0 * relative_aspect_gradient_per_m * relative_aspect_gradient_per_m
+            - zonal_aspect_curvature_per_m2 / zonal_aspect);
     let point = [
         circle_radius * cos_longitude,
         circle_radius * sin_longitude,
         latitude_sign * position_m.y / meridional_wavelength_m + latitude_offset,
         time_offset,
     ];
-    let (value, input_gradient) = spatiotemporal_simplex_noise_sample_4d(key, point, time);
+    let (point, lattice_shift) = spatiotemporal_simplex_domain_4d(point, time);
+    let (value, input_gradient, input_hessian) =
+        simplex_noise_hessian_sample_4d(key, point, lattice_shift);
+    let [xx, yy, zz, xy, xz, yz] = input_hessian;
+    // The circle's radial and tangential directions, along which the point
+    // moves as latitude and longitude change.
+    let radial_gradient = cos_longitude * input_gradient[0] + sin_longitude * input_gradient[1];
+    let tangential_gradient =
+        -sin_longitude * input_gradient[0] + cos_longitude * input_gradient[1];
+    let radial_hessian = cos_longitude * cos_longitude * xx
+        + 2.0 * sin_longitude * cos_longitude * xy
+        + sin_longitude * sin_longitude * yy;
+    let tangential_hessian = sin_longitude * sin_longitude * xx
+        - 2.0 * sin_longitude * cos_longitude * xy
+        + cos_longitude * cos_longitude * yy;
+    let radial_tangential_hessian = (cos_longitude * cos_longitude - sin_longitude * sin_longitude)
+        * xy
+        + sin_longitude * cos_longitude * (yy - xx);
+    let radial_meridional_hessian = cos_longitude * xz + sin_longitude * yz;
+    let tangential_meridional_hessian = -sin_longitude * xz + cos_longitude * yz;
+    let tangential_per_m = 1.0 / (zonal_wavelength_m * zonal_aspect);
+    let meridional_per_m = latitude_sign / meridional_wavelength_m;
     (
         value,
         Vector::new(
-            (-sin_longitude * input_gradient[0] + cos_longitude * input_gradient[1])
-                / (zonal_wavelength_m * zonal_aspect),
-            circle_radius_gradient_per_m
-                * (cos_longitude * input_gradient[0] + sin_longitude * input_gradient[1])
+            tangential_gradient / (zonal_wavelength_m * zonal_aspect),
+            circle_radius_gradient_per_m * radial_gradient
                 + latitude_sign * input_gradient[2] / meridional_wavelength_m,
         ),
+        [
+            tangential_per_m * tangential_per_m * tangential_hessian
+                - circle_radius * longitude_per_m * longitude_per_m * radial_gradient,
+            tangential_per_m
+                * (circle_radius_gradient_per_m * radial_tangential_hessian
+                    + meridional_per_m * tangential_meridional_hessian)
+                + circle_radius_gradient_per_m * longitude_per_m * tangential_gradient,
+            circle_radius_gradient_per_m * circle_radius_gradient_per_m * radial_hessian
+                + 2.0 * circle_radius_gradient_per_m * meridional_per_m * radial_meridional_hessian
+                + meridional_per_m * meridional_per_m * zz
+                + circle_radius_curvature_per_m2 * radial_gradient,
+        ],
     )
 }
 
@@ -3454,7 +3487,7 @@ pub struct NoiseTime {
 
 impl NoiseTime {
     pub fn new(coordinate: f64) -> Self {
-        // Picks the vertex as `spatiotemporal_simplex_noise_sample_4d` does.
+        // Picks the vertex as `spatiotemporal_simplex_domain_4d` does.
         // f64 keeps the offsets within about 1e-5 for coordinates up to 1e11.
         let b = libm::floor(1.309_017 * coordinate);
         let a = libm::floor(0.236_068 * b);
@@ -3477,13 +3510,19 @@ impl NoiseTime {
 }
 
 /// `simplex_noise_sample_4d` at `point` plus `time`; `point`'s last coordinate
-/// is a time offset. `spatiotemporal_simplex_domain_4d` in noise.wgsl mirrors
-/// it.
+/// is a time offset.
 fn spatiotemporal_simplex_noise_sample_4d(
     key: u32,
     point: [f32; 4],
     time: NoiseTime,
 ) -> (f32, [f32; 4]) {
+    let (point, lattice_shift) = spatiotemporal_simplex_domain_4d(point, time);
+    simplex_noise_sample_4d(key, point, lattice_shift)
+}
+
+/// The point and lattice translation at which simplex noise takes `point`
+/// plus `time`. `spatiotemporal_simplex_domain_4d` in noise.wgsl mirrors it.
+fn spatiotemporal_simplex_domain_4d(point: [f32; 4], time: NoiseTime) -> ([f32; 4], [i32; 4]) {
     // Translating by a lattice vertex leaves the noise unchanged. The vertex of
     // skewed index (a, a, a, b), with a the floor of (√5 − 2)b, lies within a
     // unit along each axis of (0, 0, 0, (3 − √5)b), so b the floor of the time
@@ -3496,8 +3535,7 @@ fn spatiotemporal_simplex_noise_sample_4d(
     let space_shift = a - unskew + time.space_shift;
     let [time_a, time_b] = time.lattice;
     let a = time_a.wrapping_add(a as i32);
-    simplex_noise_sample_4d(
-        key,
+    (
         [
             point[0] - space_shift,
             point[1] - space_shift,
@@ -3577,6 +3615,90 @@ fn simplex_noise_sample_4d(key: u32, point: [f32; 4], lattice_shift: [i32; 4]) -
     (
         NORMALIZATION * value,
         input_gradient.map(|component| NORMALIZATION * component),
+    )
+}
+
+/// `simplex_noise_sample_4d` with the Hessian of the first three coordinates:
+/// xx, yy, zz, then xy, xz, yz. It repeats that function's lattice setup,
+/// kernel, and normalization; keep the two synchronized.
+/// `simplex_noise_hessian_4d` in noise.wgsl mirrors it.
+fn simplex_noise_hessian_sample_4d(
+    key: u32,
+    point: [f32; 4],
+    lattice_shift: [i32; 4],
+) -> (f32, [f32; 4], [f32; 6]) {
+    const SKEW: f32 = 0.309_017;
+    const UNSKEW: f32 = SIMPLEX_4D_UNSKEW;
+    const NORMALIZATION: f32 = 83.1;
+    const HESSIAN_AXES: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)];
+
+    let skew = point.iter().sum::<f32>() * SKEW;
+    let lattice = point.map(|coordinate| libm::floorf(coordinate + skew) as i32);
+    let unskew = lattice.iter().sum::<i32>() as f32 * UNSKEW;
+    let first =
+        std::array::from_fn::<_, 4, _>(|axis| point[axis] - (lattice[axis] as f32 - unskew));
+    let mut rank = [0_u8; 4];
+    for first_axis in 0..4 {
+        for second_axis in first_axis + 1..4 {
+            if first[first_axis] > first[second_axis] {
+                rank[first_axis] += 1;
+            } else {
+                rank[second_axis] += 1;
+            }
+        }
+    }
+
+    let mut value = 0.0;
+    let mut input_gradient = [0.0; 4];
+    let mut hessian = [0.0; 6];
+    for vertex in 0..5 {
+        let threshold = 4_u8.saturating_sub(vertex as u8);
+        let offset_lattice = rank.map(|axis_rank| i32::from(vertex > 0 && axis_rank >= threshold));
+        let offset = std::array::from_fn::<_, 4, _>(|axis| {
+            first[axis] - offset_lattice[axis] as f32 + vertex as f32 * UNSKEW
+        });
+        let attenuation = 0.5
+            - offset
+                .iter()
+                .map(|component| component * component)
+                .sum::<f32>();
+        if attenuation <= 0.0 {
+            continue;
+        }
+        let gradient = terrain_simplex_lattice_gradient_4d(
+            key,
+            std::array::from_fn(|axis| {
+                lattice[axis]
+                    .wrapping_add(offset_lattice[axis])
+                    .wrapping_add(lattice_shift[axis])
+            }),
+        );
+        let ramp = (0..4)
+            .map(|axis| gradient[axis] * offset[axis])
+            .sum::<f32>();
+        let attenuation_squared = attenuation * attenuation;
+        let attenuation_cubed = attenuation_squared * attenuation;
+        let attenuation_fourth = attenuation_squared * attenuation_squared;
+        value += attenuation_fourth * ramp;
+        for axis in 0..4 {
+            input_gradient[axis] +=
+                attenuation_fourth * gradient[axis] - 8.0 * attenuation_cubed * ramp * offset[axis];
+        }
+        for (slot, (i, j)) in HESSIAN_AXES.into_iter().enumerate() {
+            hessian[slot] += 48.0 * attenuation_squared * ramp * offset[i] * offset[j]
+                - 8.0 * attenuation_cubed * (gradient[i] * offset[j] + gradient[j] * offset[i])
+                - if i == j {
+                    8.0 * attenuation_cubed * ramp
+                } else {
+                    0.0
+                };
+        }
+    }
+
+    (
+        NORMALIZATION * value,
+        input_gradient.map(|component| NORMALIZATION * component),
+        hessian.map(|component| NORMALIZATION * component),
     )
 }
 
@@ -3929,9 +4051,14 @@ fn procedural_pressure_sample_at_time(
         field_latitude_gradient_degrees_per_m(world_geometry, position_m.y).to_radians();
     let midlatitude_gradient_per_m =
         2.0 * libm::sinf(4.0 * latitude_rad) * latitude_gradient_rad_per_m;
+    let midlatitude_curvature_per_m2 = 8.0
+        * libm::cosf(4.0 * latitude_rad)
+        * latitude_gradient_rad_per_m
+        * latitude_gradient_rad_per_m;
     let mut potential_m2_s = 0.0_f32;
     let mut climate_potential_m2_s = 0.0_f32;
     let mut gradient_m_s = Vector::ZERO;
+    let mut hessian_per_s = [0.0; 3];
     let mut synoptic_gradient_m_s = Vector::ZERO;
     let mut surface_gust_signal = 0.0;
     for (band_index, band) in WIND_BANDS.into_iter().enumerate().take(band_count) {
@@ -3951,6 +4078,8 @@ fn procedural_pressure_sample_at_time(
         let zonal_aspect = 1.0 + (band.midlatitude_zonal_aspect - 1.0) * midlatitude;
         let zonal_aspect_gradient_per_m =
             (band.midlatitude_zonal_aspect - 1.0) * midlatitude_gradient_per_m;
+        let zonal_aspect_curvature_per_m2 =
+            (band.midlatitude_zonal_aspect - 1.0) * midlatitude_curvature_per_m2;
         let noise = spatiotemporal_pressure_noise_4d(
             world_geometry,
             noise_key(match_seed, PRESSURE_BAND_NOISE_FIELDS[band_index], 0),
@@ -3960,6 +4089,7 @@ fn procedural_pressure_sample_at_time(
             time.pressure[band_index],
             zonal_aspect,
             zonal_aspect_gradient_per_m,
+            zonal_aspect_curvature_per_m2,
         );
         if band_index == WIND_BANDS.len() - 1 {
             // Keep synchronized with environment.wgsl, whose
@@ -3982,8 +4112,36 @@ fn procedural_pressure_sample_at_time(
         let potential_scale_gradient_m_s = base_potential_scale_m2_s
             * (variance_scale_gradient_per_m * anisotropy_normalization
                 + variance_scale * anisotropy_normalization_gradient_per_m);
+        // The scale's relative gradient, the sum of its factors' logarithmic
+        // derivatives, and that sum's own derivative.
+        let relative_variance_gradient_per_m =
+            band.midlatitude_variance_transfer * midlatitude_gradient_per_m / variance_fraction;
+        let relative_variance_curvature_per_m2 =
+            band.midlatitude_variance_transfer * midlatitude_curvature_per_m2 / variance_fraction;
+        let relative_aspect_gradient_per_m = zonal_aspect_gradient_per_m / zonal_aspect;
+        let relative_aspect_curvature_per_m2 = zonal_aspect_curvature_per_m2 / zonal_aspect;
+        let aspect_weight = 1.0 / (zonal_aspect_squared + 1.0);
+        let relative_scale_gradient_per_m =
+            0.5 * relative_variance_gradient_per_m + relative_aspect_gradient_per_m * aspect_weight;
+        let relative_scale_gradient_derivative_per_m2 = 0.5
+            * (relative_variance_curvature_per_m2
+                - relative_variance_gradient_per_m * relative_variance_gradient_per_m)
+            + (relative_aspect_curvature_per_m2
+                - relative_aspect_gradient_per_m * relative_aspect_gradient_per_m)
+                * aspect_weight
+            - 2.0 * zonal_aspect_squared * (relative_aspect_gradient_per_m * aspect_weight).powi(2);
+        let potential_scale_curvature_per_s = potential_scale_m2_s
+            * (relative_scale_gradient_per_m * relative_scale_gradient_per_m
+                + relative_scale_gradient_derivative_per_m2);
         let band_gradient_m_s = potential_scale_m2_s * noise.1
             + Vector::new(0.0, potential_scale_gradient_m_s * noise.0);
+        let [noise_xx, noise_xy, noise_yy] = noise.2;
+        hessian_per_s[0] += potential_scale_m2_s * noise_xx;
+        hessian_per_s[1] +=
+            potential_scale_m2_s * noise_xy + potential_scale_gradient_m_s * noise.1.x;
+        hessian_per_s[2] += potential_scale_m2_s * noise_yy
+            + 2.0 * potential_scale_gradient_m_s * noise.1.y
+            + potential_scale_curvature_per_s * noise.0;
         potential_m2_s += potential_scale_m2_s * noise.0;
         if band_index == 0 {
             climate_potential_m2_s = potential_scale_m2_s * noise.0;
@@ -4005,11 +4163,14 @@ fn procedural_pressure_sample_at_time(
     potential_m2_s += zonal_potential_m2_s;
     climate_potential_m2_s += zonal_potential_m2_s;
     gradient_m_s += zonal_gradient_m_s;
+    hessian_per_s[2] +=
+        6.0 * PLANETARY_ZONAL_WIND_PEAK_M_S * libm::cosf(zonal_phase) * latitude_gradient_rad_per_m;
     synoptic_gradient_m_s += zonal_gradient_m_s;
     PressureSample {
         potential_m2_s: f64::from(potential_m2_s),
         climate_potential_m2_s,
         gradient_m_s,
+        hessian_per_s,
         synoptic_gradient_m_s,
         surface_gust_signal,
     }
@@ -4778,6 +4939,78 @@ mod tests {
             "q90 / median {q90_ratio}"
         );
         assert!((2.9..=3.4).contains(&q99_ratio), "q99 / median {q99_ratio}");
+    }
+
+    /// The resolved surface wind's convergence and strain against central
+    /// differences of the wind, across both hemispheres, at an ordinary clock
+    /// and some 2400 years on, where the pressure noise's time lattice is far
+    /// from the origin. The pole folds are left out: latitude's gradient
+    /// reverses there, so the wind has a kink that differences straddle.
+    #[test]
+    fn resolved_wind_gradient_matches_central_differences_of_the_wind() {
+        let world = WorldGeometry::default();
+        let step_m = 2.0;
+        for tick in [1_234_567, (7.5e10 * TICKS_PER_SECOND as f64) as u64] {
+            let time = vector_field_time_coordinates(world, tick);
+            let wind_m_s = |match_seed, position_m: Vector| {
+                wind_from_pressure_gradient(
+                    procedural_pressure_sample_at_time(
+                        world,
+                        match_seed,
+                        time,
+                        position_m,
+                        WIND_BANDS.len(),
+                    )
+                    .gradient_m_s
+                        / PRESSURE_WIND_SCALE_M_S_PER_HPA_PER_M,
+                    field_latitude_degrees(world, position_m.y),
+                )
+            };
+            let mut samples = Vec::new();
+            for index in 0..600 {
+                let match_seed = 0x5eed + (index % 24) * 7919;
+                let position_m = Vector::new(
+                    ((index as f32 * 0.618_034).fract() - 0.5) * world.width_m() as f32,
+                    ((index as f32 * 0.414_214).fract() - 0.5) * 0.98 * world.height_m() as f32,
+                );
+                let primary = procedural_atmosphere_primary(world, match_seed, tick, position_m);
+                let difference = |offset_m: Vector| {
+                    (wind_m_s(match_seed, position_m + offset_m)
+                        - wind_m_s(match_seed, position_m - offset_m))
+                        / (2.0 * step_m)
+                };
+                let along_x = difference(Vector::new(step_m, 0.0));
+                let along_y = difference(Vector::new(0.0, step_m));
+                samples.push((
+                    position_m,
+                    [
+                        primary.surface_wind_convergence_per_s,
+                        primary.surface_wind_strain_per_s,
+                    ],
+                    [
+                        -(along_x.x + along_y.y),
+                        libm::hypotf(along_x.x - along_y.y, along_y.x + along_x.y),
+                    ],
+                ));
+            }
+            for (component, name) in ["convergence", "strain"].into_iter().enumerate() {
+                let rms = libm::sqrtf(
+                    samples
+                        .iter()
+                        .map(|(_, _, differenced)| differenced[component].powi(2))
+                        .sum::<f32>()
+                        / samples.len() as f32,
+                );
+                for (position_m, resolved, differenced) in &samples {
+                    assert!(
+                        (resolved[component] - differenced[component]).abs() < 0.02 * rms,
+                        "{name} at {position_m:?}, tick {tick}: {}, differences {}, RMS {rms}",
+                        resolved[component],
+                        differenced[component],
+                    );
+                }
+            }
+        }
     }
 
     #[test]
