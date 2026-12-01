@@ -31,7 +31,7 @@ fn welcome_advertises_leave_to_new_decoders_and_remains_readable_by_old_decoders
         match_seed: 42,
         world_geometry: WorldGeometry::default(),
     };
-    let old = postcard::to_extend(&welcome, vec![22_u8]).unwrap();
+    let old = postcard::to_extend(&welcome, vec![protocol::PROTOCOL_VERSION]).unwrap();
     let new = encode_server_message(&welcome).unwrap();
 
     assert_eq!(
