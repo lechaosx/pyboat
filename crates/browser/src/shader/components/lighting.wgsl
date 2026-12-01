@@ -645,12 +645,13 @@ fn relative_air_mass(sine_height: f32) -> f32 {
     return 1.0 / (sine + 0.025 * exp(-11.0 * sine));
 }
 
-// Air mass through an ozone layer at 22 km over Earth's radius (Bird and
-// Riordan 1986).
+// Height of the ozone layer in Earth radii (Bird and Riordan 1986).
+const OZONE_LAYER_HEIGHT_RADII: f32 = 22.0 / 6370.0;
+
+// Air mass through the ozone layer.
 fn ozone_air_mass(sine_height: f32) -> f32 {
     let sine = clamp(sine_height, 0.0, 1.0);
-    let layer_height = 22.0 / 6370.0;
-    return (1.0 + layer_height) / sqrt(sine * sine + 2.0 * layer_height);
+    return (1.0 + OZONE_LAYER_HEIGHT_RADII) / sqrt(sine * sine + 2.0 * OZONE_LAYER_HEIGHT_RADII);
 }
 
 // Spectral transmittance of a beam through Rayleigh scattering, aerosol, and
@@ -766,14 +767,22 @@ fn beam_light_color(aerosol_optical_depth: f32, height_m: f32, sine_height: f32)
 // aerosol scatters after 1.5 air masses of Rayleigh extinction, both under
 // the ozone the beam crosses. Marine aerosol scatters nearly all it
 // extinguishes, and its asymmetry parameter is 0.7.
-// A compromise: below the horizon the colour holds its sunset value. For
-// sunlight's colour, level-ground light with the Sun 10 degrees up is redder
-// than every session Spitschan et al. (2016, Sci. Rep. 6) measured at a rural
-// and a city site: x 0.3378 against at most 0.3178. Below the horizon it
-// stays at sunset's 8,050 K while measured light turns bluer: a 12,300 K mean from the horizon
-// to 5 degrees down (Hernández-Andrés et al. 2001, J. Opt. Soc. Am. A 18),
-// and rural medians of 14,600 K 1 degree down and x 0.215 6 degrees down.
-// Single scattering alone does not reproduce that blue.
+// Below the horizon the sunset colour passes `twilight_ozone_transmittance`.
+// A compromise: for sunlight's colour, level-ground light with the Sun 10
+// degrees up is redder than every session Spitschan et al. (2016, Sci. Rep. 6)
+// measured at a rural and a city site: x 0.3378 against at most 0.3178.
+// Below the horizon sunlight's sky turns bluer more slowly than measured:
+// 8,140 K 1 degree down against a rural median of 14,600 K. It reaches
+// 14,900 K as the planet's shadow passes the ozone layer 4.75 degrees down,
+// against a 12,300 K mean from the horizon to 5 degrees down
+// (Hernández-Andrés et al. 2001, J. Opt. Soc. Am. A 18) and a rural median of
+// x 0.215 6 degrees down, and holds it: the layer is a thin shell at 22 km,
+// whereas Earth's ozone spans about 15 to 35 km and keeps bluing the light as
+// the shadow rises through it. Sampling the Chappuis band at the three
+// channels' wavelengths also understates the bluing and leaves the light
+// slightly below the Planckian locus, toward magenta, where the band's
+// spectrum moves it above, toward green. Colour temperatures follow
+// Hernández-Andrés et al.'s (1999, Appl. Opt. 38) formula.
 fn clear_sky_light_color(aerosol_optical_depth: f32, sine_height: f32, height_m: f32) -> vec3<f32> {
     let sine = clamp(sine_height, 0.0, 1.0);
     let air_mass = relative_air_mass(sine) * air_column_at_height(height_m);
@@ -781,11 +790,54 @@ fn clear_sky_light_color(aerosol_optical_depth: f32, sine_height: f32, height_m:
     let aerosol = exp(-air_mass * aerosol_optical_depth * AEROSOL_SPECTRAL_SCALES);
     // Bird and Riordan's Eqs. 3-11 to 3-14 for asymmetry 0.7.
     let forward = 1.0 - 0.5 * exp((-2.24599 + 0.37656 * sine) * sine);
-    let ozone = exp(-ozone_air_mass(sine) * OZONE_OPTICAL_DEPTHS);
+    let ozone = exp(-ozone_air_mass(sine) * OZONE_OPTICAL_DEPTHS)
+        * twilight_ozone_transmittance(sine_height);
     return unit_luminance(ozone * (
         0.5 * (1.0 - exp(-0.95 * rayleigh))
             + exp(-1.5 * rayleigh) * (1.0 - aerosol) * forward
     ));
+}
+
+// Ozone transmittance of the clear sky's light from a light below the
+// horizon, beyond the single crossing its sunset colour holds (Hulburt 1953,
+// J. Opt. Soc. Am. 43). That light comes from the air above the planet's
+// shadow, lit by rays that pass their lowest point on the light's side and
+// climb back up over the receiver. In an exponential atmosphere each height
+// scatters light as its density times its ray's transmittance, so the light
+// spreads over its ray's optical depth u as e^-u, from rays above the air to
+// the ray grazing sea level, whatever the shadow's height. Rays whose lowest
+// point lies within the shadow's height below the layer cross it again on the
+// climb, as steeply as on the way in; that light takes the slant of its
+// median ray. The rays' lowest points lie kilometres above the marine
+// aerosol, so only Rayleigh scattering dims them.
+// Compromises: the zenith column above the receiver stands for the whole
+// sky, and the receiver's height is ignored, as `twilight_clear_sky_light`
+// ignores it. The median ray understates the crossing, whose slant grows
+// without bound toward rays grazing the shell: integrating over the rays
+// instead gives 16,700 K rather than 14,900 K once the shadow passes the layer.
+fn twilight_ozone_transmittance(sine_height: f32) -> vec3<f32> {
+    if sine_height >= 0.0 && !EVALUATE_ALL_BRANCHES {
+        return vec3<f32>(1.0);
+    }
+    let shadow = PLANET_RADIUS_SCALE_HEIGHTS * planet_shadow_height_radii(sine_height);
+    let layer = PLANET_RADIUS_SCALE_HEIGHTS * OZONE_LAYER_HEIGHT_RADII;
+    // The grazing ray's optical depth from space to sea level and up through
+    // the shadow's height, as in `beam_transmittance_at_height`.
+    let climb = sqrt(1.0 - exp(-4.0 / PI * shadow));
+    let grazing = relative_air_mass(0.0) * (1.0 + climb) * RAYLEIGH_OPTICAL_DEPTHS;
+    // e^-u of the rays whose lowest points lie at the layer and the shadow's
+    // height below it.
+    let at_layer = exp(-grazing * exp(-layer));
+    let below_layer = exp(-grazing * exp(min(shadow - layer, 0.0)));
+    let share = (at_layer - below_layer) / (1.0 - exp(-grazing));
+    // The median ray's lowest point, in scale heights, and the air mass of a
+    // straight ray through the layer from there.
+    let lowest = log(grazing / -log(0.5 * (at_layer + below_layer)));
+    let mass = inverseSqrt(max(
+        2.0 * (layer - lowest) / PLANET_RADIUS_SCALE_HEIGHTS,
+        vec3<f32>(1e-12),
+    ));
+    return 1.0 - share + share * exp(-mass * OZONE_OPTICAL_DEPTHS);
 }
 
 // The Moon's own colour, which game::celestial_lighting mirrors as

@@ -154,6 +154,20 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
             1.0,
         );
     }
+    if LIGHTING_MODEL_REGRESSION_OUTPUT == 56u {
+        // Sweeps the Sun, with the Moon set, from 1 degree above sea level's
+        // horizontal on the left to 6 degrees below it on the right. The
+        // colour is the clear sky's light on level ground at half its unit
+        // luminance.
+        let css_view_width_px = scene.css_view_height_px_and_padding.x
+            * scene.camera_and_view_m.z / scene.camera_and_view_m.w;
+        let height = radians(mix(1.0, -6.0, input.css_position_px.x / css_view_width_px));
+        sun_light_direction = vec3<f32>(cos(height), 0.0, sin(height));
+        geocentric_moon_light_direction = vec3<f32>(0.0, 0.0, -1.0);
+        let receiver = celestial_receiver_light_at_height(0.0);
+        let ambient = calculate_atmospheric_ambient_light(RegionalCanopyConditions(0.0, 0.0), receiver);
+        return vec4<f32>(0.5 * unit_luminance(ambient.clear_sky_light), 1.0);
+    }
     if LIGHTING_MODEL_REGRESSION_OUTPUT == 29u {
         // Land relief under a Sun LIGHTING_MODEL_SUN_DEGREES high: red is the
         // direct light on a slope LIGHTING_MODEL_SLOPE_DEGREES steep facing the

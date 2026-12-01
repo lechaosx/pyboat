@@ -462,6 +462,12 @@ and verification details.
   world size.
 - **[Implicit]** Light scattered more than once into the planet's shadow keeps
   a fainter twilight after the shadow has risen through most of the air.
+- **[Explicit]** As a light sinks below the horizon, clear-sky diffuse light
+  turns continuously bluer toward the measured twilight colour, for the Sun
+  and the Moon alike.
+- **[Implicit]** That bluing comes from ozone: the rays still lighting the air
+  above the planet's shadow cross the layer's Chappuis absorption a second
+  time.
 - **[Explicit]** Lunar diffuse light follows the Moon's phase and eclipse.
 - **[Implicit]** A solar eclipse dims clear-sky light with the uncovered share
   of the Sun's disc, as it dims the beam, down to the light measured under
