@@ -161,7 +161,7 @@ fn solid_ice_sample(
         - 0.0065 * positive_bedrock.value;
     annual_temperature.gradient = vec2<f32>(
         0.0,
-        latitude_curve_gradient_y_per_m_at(CLIMATE_ANNUAL_MEAN_C, position_m),
+        climate_latitude_curve_gradient_y_per_m_at(CLIMATE_ANNUAL_MEAN_C, position_m),
     )
         - 0.0065 * positive_bedrock.gradient;
     // Far below the 3 °C onset of autumn colour, which texels of the baked
