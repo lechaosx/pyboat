@@ -24,7 +24,13 @@ const SCENE_COMPONENTS: &[&str] = &[
 ];
 
 fn main() {
-    let scene = read_components(SCENE_COMPONENTS);
+    let scene_without_water_surface = read_components(SCENE_COMPONENTS);
+    let scene = compose(&[
+        &scene_without_water_surface,
+        &read_component("src/shader/components/water-surface.wgsl"),
+    ]);
+    let water_surface_disabled =
+        read_component("src/shader/components/water-surface-disabled.wgsl");
     let wave_tiles = read_component("src/shader/components/wave-tiles.wgsl");
     let wave_tiles_disabled = read_component("src/shader/components/wave-tiles-disabled.wgsl");
     let occluder_fields = read_component("src/shader/components/occluder-fields.wgsl");
@@ -174,7 +180,8 @@ fn main() {
         "terrain-cache.wgsl",
     );
     let production_baked_surface_generate = compose(&[
-        &scene,
+        &scene_without_water_surface,
+        &water_surface_disabled,
         &wave_tiles_disabled,
         &direct_occluder_fields,
         &terrain_cache,
@@ -321,7 +328,8 @@ fn main() {
         "landform-horizons-playground.wgsl",
     );
     let playground_baked_surface_generate = compose(&[
-        &scene,
+        &scene_without_water_surface,
+        &water_surface_disabled,
         &wave_tiles_disabled,
         &direct_occluder_fields,
         &terrain_cache,
