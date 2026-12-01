@@ -1409,6 +1409,84 @@ fn diffuse_light_under_a_deck_stays_continuous_where_a_raised_receivers_beam_end
     }
 }
 
+/// CIE 1931 chromaticity x and the correlated colour temperature of a linear
+/// sRGB colour, by Hernández-Andrés et al.'s (1999, Appl. Opt. 38) formula for
+/// 3,000 to 50,000 K.
+fn chromaticity_x_and_colour_temperature_k(rgb: [f32; 3]) -> (f32, f32) {
+    let [r, g, b] = rgb;
+    let x = 0.4124 * r + 0.3576 * g + 0.1805 * b;
+    let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let z = 0.0193 * r + 0.1192 * g + 0.9505 * b;
+    let (x, y) = (x / (x + y + z), y / (x + y + z));
+    let n = f64::from((x - 0.3366) / (y - 0.1735));
+    let colour_temperature_k = -949.86315
+        + 6253.80338 * (-n / 0.92159).exp()
+        + 28.70599 * (-n / 0.20039).exp()
+        + 0.00004 * (-n / 0.07125).exp();
+    (x, colour_temperature_k as f32)
+}
+
+/// Below the horizon the clear sky's light turns continuously bluer as the
+/// planet's shadow rises toward the ozone layer, whose Chappuis absorption the
+/// light still lighting the air above it crosses a second time (Hulburt 1953,
+/// J. Opt. Soc. Am. 43). Once the shadow has passed the layer, 4.75 degrees
+/// down, the light is at least as blue as the 12,300 K mean measured from the
+/// horizon to 5 degrees down (Hernández-Andrés et al. 2001, J. Opt. Soc. Am. A
+/// 18), and no bluer than the x 0.215 measured 6 degrees down (Spitschan et
+/// al. 2016, Sci. Rep. 6).
+#[test]
+fn clear_sky_light_turns_bluer_through_twilight() {
+    let width = 700;
+    // A centimetre-wide view keeps every column in the same weather.
+    let image = render_diagnostic_image_with_view_at(
+        WorldGeometry::default(),
+        Vector::ZERO,
+        0.0,
+        0.01 / width as f32,
+        "lighting_clear_sky_colour_sweep",
+        width,
+        1,
+    );
+    let sun_degrees = |column: usize| 1.0 - 7.0 * (column as f32 + 0.5) / width as f32;
+    let colours: Vec<[f32; 3]> = image
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|pixel| [0, 1, 2].map(|channel| 2.0 * srgb_channel_to_linear(pixel[channel])))
+        .collect();
+    let blue_share: Vec<f32> = colours.iter().map(|[r, g, b]| b / (r + g + b)).collect();
+    // Coincident 8-bit level flips move the blue share by up to about 0.005;
+    // switching to a twilight colour at the horizon would step it by about 0.07.
+    let (noise, step) = (0.0075, 0.02);
+    let horizon = (0..colours.len())
+        .find(|column| sun_degrees(*column) < 0.0)
+        .unwrap();
+    for column in 0..colours.len() - 1 {
+        assert!(
+            (blue_share[column + 1] - blue_share[column]).abs() <= step,
+            "the blue share steps from {} to {} at the Sun's {} degrees",
+            blue_share[column],
+            blue_share[column + 1],
+            sun_degrees(column),
+        );
+    }
+    for column in horizon..colours.len() - 1 {
+        assert!(
+            blue_share[column + 1] >= blue_share[column] - noise,
+            "the blue share falls at the Sun's {} degrees",
+            sun_degrees(column),
+        );
+    }
+    for column in (0..colours.len()).filter(|column| sun_degrees(*column) <= -5.0) {
+        let (x, colour_temperature_k) = chromaticity_x_and_colour_temperature_k(colours[column]);
+        assert!(
+            colour_temperature_k >= 12_300.0 && x >= 0.215,
+            "{colour_temperature_k} K, x {x} at the Sun's {} degrees",
+            sun_degrees(column),
+        );
+    }
+}
+
 /// At sea level direct light on level ground ends at the horizontal, where
 /// the beam stands edge-on to the ground.
 #[test]
