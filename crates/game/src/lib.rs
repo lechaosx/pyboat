@@ -963,14 +963,19 @@ pub fn current_air_temperature_c(
     climate: ClimateConditions,
     conditions: CelestialConditions,
 ) -> f32 {
-    let seasonal_phase = std::f64::consts::TAU * (f64::from(conditions.season_phase) - 0.34);
     let latitude_factor = seasonal_latitude_factor(conditions.geographic_latitude_degrees);
     climate.annual_mean_air_temperature_c
         + 0.5
             * climate.seasonal_temperature_range_c
             * latitude_factor
-            * libm::sin(seasonal_phase) as f32
+            * seasonal_temperature_phase_factor(conditions)
         + 0.5 * climate.diurnal_temperature_range_c * diurnal_temperature_factor(conditions)
+}
+
+/// The seasonal temperature cycle's sine of the season, which lags the
+/// solstices.
+fn seasonal_temperature_phase_factor(conditions: CelestialConditions) -> f32 {
+    libm::sin(std::f64::consts::TAU * (f64::from(conditions.season_phase) - 0.34)) as f32
 }
 
 fn diurnal_temperature_factor(conditions: CelestialConditions) -> f32 {
@@ -1014,7 +1019,6 @@ pub fn current_500_hpa_air_temperature_c(
     climate: ClimateConditions,
     conditions: CelestialConditions,
 ) -> f32 {
-    let seasonal_phase = std::f64::consts::TAU * (f64::from(conditions.season_phase) - 0.34);
     let latitude_factor = seasonal_latitude_factor(conditions.geographic_latitude_degrees);
     // The offset approximates the standard-atmosphere lapse from sea level to
     // 500 hPa. The mid-troposphere follows half the surface seasonal amplitude.
@@ -1022,7 +1026,7 @@ pub fn current_500_hpa_air_temperature_c(
         + AIR_TEMPERATURE_500_HPA_SEASONAL_RANGE_FRACTION
             * climate.seasonal_temperature_range_c
             * latitude_factor
-            * libm::sin(seasonal_phase) as f32
+            * seasonal_temperature_phase_factor(conditions)
 }
 
 fn seasonal_latitude_factor(geographic_latitude_degrees: f32) -> f32 {
@@ -1120,21 +1124,66 @@ pub fn world_climate_conditions(geographic_latitude_degrees: f32) -> ClimateCond
     let normalized_latitude = (geographic_latitude_degrees.abs() / 90.0).clamp(0.0, 1.0);
     let polar_fraction = libm::powf(normalized_latitude, 1.5);
     ClimateConditions {
-        annual_mean_air_temperature_c: latitude_curve_value(
+        annual_mean_air_temperature_c: climate_latitude_curve(
             CLIMATE_ANNUAL_MEAN_C,
             geographic_latitude_degrees,
-        ),
-        seasonal_temperature_range_c: latitude_curve_value(
+        )
+        .0,
+        seasonal_temperature_range_c: climate_latitude_curve(
             CLIMATE_SEASONAL_RANGE_C,
             geographic_latitude_degrees,
-        ),
-        diurnal_temperature_range_c: latitude_curve_value(
+        )
+        .0,
+        diurnal_temperature_range_c: climate_latitude_curve(
             CLIMATE_DIURNAL_RANGE_C,
             geographic_latitude_degrees,
-        ),
+        )
+        .0,
         annual_mean_water_temperature_c: 27.0 - 45.0 * polar_fraction,
         seasonal_water_temperature_range_c: 3.0 + 41.0 * libm::powf(polar_fraction, 0.9),
     }
+}
+
+/// The value of a climate table's curve at a latitude, and its slope per
+/// degree of the latitude's magnitude. The curve passes through the knots as
+/// a monotone cubic (PCHIP, Fritsch–Butland tangents), mirrored at the equator
+/// and the poles. Monotone, it invents no extremes between calibrated knots,
+/// as a Catmull-Rom spline would. Its slope runs on through every knot inside
+/// a monotone run and vanishes only at the data's extremes and the mirrors, so
+/// the glide across the climate's isotherms, which reads that slope, does not
+/// fade at each knot. The mirrors keep it smooth through the equator and
+/// poles. `climate_latitude_curve` in
+/// `crates/browser/src/shader/components/environment.wgsl` mirrors it.
+fn climate_latitude_curve(knots: [f32; 10], geographic_latitude_degrees: f32) -> (f32, f32) {
+    let knot_position = (geographic_latitude_degrees.abs() / 10.0).clamp(0.0, 9.0);
+    let lower = (libm::floorf(knot_position) as usize).min(8);
+    let fraction = knot_position - lower as f32;
+    // Mirrored at 0° and 90°, as climate is: the knot a step beyond either end
+    // is the one a step inside it.
+    let knot = |index: usize| knots[if index > 9 { 18 - index } else { index }];
+    let tangent = |index: usize| {
+        let before = knot(index) - knot(index.abs_diff(1));
+        let after = knot(index + 1) - knot(index);
+        if before * after > 0.0 {
+            2.0 * before * after / (before + after)
+        } else {
+            0.0
+        }
+    };
+    let (start, end) = (knot(lower), knot(lower + 1));
+    let (start_tangent, end_tangent) = (tangent(lower), tangent(lower + 1));
+    let fraction_squared = fraction * fraction;
+    let fraction_cubed = fraction_squared * fraction;
+    (
+        (2.0 * fraction_cubed - 3.0 * fraction_squared + 1.0) * start
+            + (fraction_cubed - 2.0 * fraction_squared + fraction) * start_tangent
+            + (3.0 * fraction_squared - 2.0 * fraction_cubed) * end
+            + (fraction_cubed - fraction_squared) * end_tangent,
+        (6.0 * (fraction_squared - fraction) * (start - end)
+            + (3.0 * fraction_squared - 4.0 * fraction + 1.0) * start_tangent
+            + (3.0 * fraction_squared - 2.0 * fraction) * end_tangent)
+            / 10.0,
+    )
 }
 
 fn latitude_curve_value(knots: [f32; 10], geographic_latitude_degrees: f32) -> f32 {
@@ -2416,34 +2465,31 @@ fn procedural_atmosphere_primary_with_conditions(
     }
 }
 
-// Central differences over this step resolve the 10° climate knots.
-const CLIMATE_GRADIENT_STEP_M: f32 = 30.0;
-
 /// The meridional gradient of the climatological air temperature without its
-/// daily cycle. `climate_air_temperature_gradient_at` in
+/// daily cycle, `current_air_temperature_c`'s other terms differentiated.
+/// `climate_air_temperature_gradient_at` in
 /// `crates/browser/src/shader/components/environment.wgsl` mirrors it.
 fn climate_air_temperature_gradient_c_per_m(
     world_geometry: WorldGeometry,
     celestial: CelestialConditions,
     position_m: Vector,
 ) -> Vector {
-    let temperature_c = |offset_m: f32| {
-        let latitude_degrees = field_latitude_degrees(world_geometry, position_m.y + offset_m);
-        current_air_temperature_c(
-            ClimateConditions {
-                diurnal_temperature_range_c: 0.0,
-                ..world_climate_conditions(latitude_degrees)
-            },
-            CelestialConditions {
-                geographic_latitude_degrees: latitude_degrees,
-                ..celestial
-            },
-        )
-    };
+    let latitude_degrees = field_latitude_degrees(world_geometry, position_m.y);
+    let hemisphere = if latitude_degrees < 0.0 { -1.0 } else { 1.0 };
+    let (_, annual_mean_slope_c) = climate_latitude_curve(CLIMATE_ANNUAL_MEAN_C, latitude_degrees);
+    let (seasonal_range_c, seasonal_range_slope_c) =
+        climate_latitude_curve(CLIMATE_SEASONAL_RANGE_C, latitude_degrees);
+    // The slope of `seasonal_latitude_factor`, the same in both hemispheres.
+    let seasonal_fraction = (latitude_degrees.abs() / 45.0).min(1.0);
+    let seasonal_factor_slope = 6.0 * seasonal_fraction * (1.0 - seasonal_fraction) / 45.0;
+    let gradient_c_per_degree = hemisphere * annual_mean_slope_c
+        + 0.5
+            * seasonal_temperature_phase_factor(celestial)
+            * (seasonal_range_slope_c * seasonal_latitude_factor(latitude_degrees).abs()
+                + seasonal_range_c * seasonal_factor_slope);
     Vector::new(
         0.0,
-        (temperature_c(CLIMATE_GRADIENT_STEP_M) - temperature_c(-CLIMATE_GRADIENT_STEP_M))
-            / (2.0 * CLIMATE_GRADIENT_STEP_M),
+        gradient_c_per_degree * field_latitude_gradient_degrees_per_m(world_geometry, position_m.y),
     )
 }
 

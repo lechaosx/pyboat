@@ -570,18 +570,44 @@ fn latitude_curve_value(knots: array<f32, 10>, latitude_degrees: f32) -> f32 {
     return mix(knots[lower], knots[lower + 1u], amount);
 }
 
-fn latitude_curve_gradient_y_per_m_at(
+// Mirrors `climate_latitude_curve` in crates/game/src/lib.rs: the value, then
+// the slope per degree of the latitude's magnitude.
+fn climate_latitude_curve(knots: array<f32, 10>, latitude_degrees: f32) -> vec2<f32> {
+    let knot_position = clamp(abs(latitude_degrees) / 10.0, 0.0, 9.0);
+    let lower = min(u32(floor(knot_position)), 8u);
+    let fraction = knot_position - f32(lower);
+    // Mirrored at 0° and 90°.
+    let before = knots[select(lower - 1u, 1u, lower == 0u)];
+    let after = knots[select(lower + 2u, 8u, lower == 8u)];
+    let start = knots[lower];
+    let end = knots[lower + 1u];
+    let start_tangent = monotone_tangent(start - before, end - start);
+    let end_tangent = monotone_tangent(end - start, after - end);
+    let fraction_squared = fraction * fraction;
+    let fraction_cubed = fraction_squared * fraction;
+    return vec2<f32>(
+        (2.0 * fraction_cubed - 3.0 * fraction_squared + 1.0) * start
+            + (fraction_cubed - 2.0 * fraction_squared + fraction) * start_tangent
+            + (3.0 * fraction_squared - 2.0 * fraction_cubed) * end
+            + (fraction_cubed - fraction_squared) * end_tangent,
+        (6.0 * (fraction_squared - fraction) * (start - end)
+            + (3.0 * fraction_squared - 4.0 * fraction + 1.0) * start_tangent
+            + (3.0 * fraction_squared - 2.0 * fraction) * end_tangent) / 10.0,
+    );
+}
+
+fn monotone_tangent(before: f32, after: f32) -> f32 {
+    return select(0.0, 2.0 * before * after / (before + after), before * after > 0.0);
+}
+
+// The gradient along y of a climate table's curve at `position_m`.
+fn climate_latitude_curve_gradient_y_per_m_at(
     knots: array<f32, 10>,
     position_m: vec2<f32>,
 ) -> f32 {
     let latitude = surface_latitude_degrees_at(position_m);
-    let knot_position = clamp(abs(latitude) / 10.0, 0.0, 9.0);
-    let lower = min(u32(floor(knot_position)), 8u);
-    let fraction = knot_position - f32(lower);
-    let gradient_c_per_degree = (knots[lower + 1u] - knots[lower])
-        * 0.6 * fraction * (1.0 - fraction);
     let hemisphere_sign = select(-1.0, 1.0, latitude >= 0.0);
-    return gradient_c_per_degree * hemisphere_sign
+    return climate_latitude_curve(knots, latitude).y * hemisphere_sign
         * degrees(surface_latitude_gradient_rad_per_m_at(position_m));
 }
 
@@ -600,7 +626,7 @@ fn surface_polar_fraction_at(position_m: vec2<f32>) -> f32 {
 }
 
 fn surface_annual_mean_air_temperature_c_at(position_m: vec2<f32>) -> f32 {
-    return latitude_curve_value(CLIMATE_ANNUAL_MEAN_C, surface_latitude_degrees_at(position_m));
+    return climate_latitude_curve(CLIMATE_ANNUAL_MEAN_C, surface_latitude_degrees_at(position_m)).x;
 }
 
 fn surface_annual_mean_air_temperature_c() -> f32 {
@@ -608,7 +634,7 @@ fn surface_annual_mean_air_temperature_c() -> f32 {
 }
 
 fn surface_seasonal_temperature_range_c_at(position_m: vec2<f32>) -> f32 {
-    return latitude_curve_value(CLIMATE_SEASONAL_RANGE_C, surface_latitude_degrees_at(position_m));
+    return climate_latitude_curve(CLIMATE_SEASONAL_RANGE_C, surface_latitude_degrees_at(position_m)).x;
 }
 
 fn surface_seasonal_temperature_range_c() -> f32 {
@@ -616,7 +642,7 @@ fn surface_seasonal_temperature_range_c() -> f32 {
 }
 
 fn surface_diurnal_temperature_range_c_at(position_m: vec2<f32>) -> f32 {
-    return latitude_curve_value(CLIMATE_DIURNAL_RANGE_C, surface_latitude_degrees_at(position_m));
+    return climate_latitude_curve(CLIMATE_DIURNAL_RANGE_C, surface_latitude_degrees_at(position_m)).x;
 }
 
 fn surface_diurnal_temperature_range_c() -> f32 {
@@ -669,42 +695,28 @@ fn surface_climate_sample_at(position_m: vec2<f32>) -> SurfaceClimateSample {
     return SurfaceClimateSample(
         latitude_degrees,
         select(seasonal_magnitude, -seasonal_magnitude, latitude_degrees < 0.0),
-        latitude_curve_value(CLIMATE_ANNUAL_MEAN_C, latitude_degrees),
-        latitude_curve_value(CLIMATE_SEASONAL_RANGE_C, latitude_degrees),
-        latitude_curve_value(CLIMATE_DIURNAL_RANGE_C, latitude_degrees),
+        climate_latitude_curve(CLIMATE_ANNUAL_MEAN_C, latitude_degrees).x,
+        climate_latitude_curve(CLIMATE_SEASONAL_RANGE_C, latitude_degrees).x,
+        climate_latitude_curve(CLIMATE_DIURNAL_RANGE_C, latitude_degrees).x,
         surface_local_solar_phase_at(position_m),
         surface_diurnal_temperature_factor_at(position_m),
     );
 }
 
-// The climatological air temperature without its daily cycle, as
-// `current_air_temperature_c` in crates/game/src/lib.rs gives it without its
-// diurnal range.
-fn climate_air_temperature_c_at_latitude(latitude_degrees: f32) -> f32 {
-    let seasonal_magnitude = smoothstep(0.0, 45.0, abs(latitude_degrees));
-    let seasonal_latitude_factor = select(
-        seasonal_magnitude,
-        -seasonal_magnitude,
-        latitude_degrees < 0.0,
-    );
-    return latitude_curve_value(CLIMATE_ANNUAL_MEAN_C, latitude_degrees)
-        + 0.5 * latitude_curve_value(CLIMATE_SEASONAL_RANGE_C, latitude_degrees)
-            * seasonal_latitude_factor
-            * scene.seasonal_phase_factors.x;
-}
-
-// Mirrors `climate_air_temperature_gradient_c_per_m` in crates/game/src/lib.rs
-// and its step.
-const CLIMATE_GRADIENT_STEP_M: f32 = 30.0;
-
+// Mirrors `climate_air_temperature_gradient_c_per_m` in crates/game/src/lib.rs.
 fn climate_air_temperature_gradient_at(position_m: vec2<f32>) -> vec2<f32> {
-    let step = vec2<f32>(0.0, CLIMATE_GRADIENT_STEP_M);
+    let latitude_degrees = surface_latitude_degrees_at(position_m);
+    let seasonal_range = climate_latitude_curve(CLIMATE_SEASONAL_RANGE_C, latitude_degrees);
+    let seasonal_fraction = min(abs(latitude_degrees) / 45.0, 1.0);
+    let seasonal_factor_slope = 6.0 * seasonal_fraction * (1.0 - seasonal_fraction) / 45.0;
+    let seasonal_gradient_c_per_degree = 0.5 * scene.seasonal_phase_factors.x
+        * (seasonal_range.y * smoothstep(0.0, 45.0, abs(latitude_degrees))
+            + seasonal_range.x * seasonal_factor_slope);
     return vec2<f32>(
         0.0,
-        (climate_air_temperature_c_at_latitude(surface_latitude_degrees_at(position_m + step))
-            - climate_air_temperature_c_at_latitude(
-                surface_latitude_degrees_at(position_m - step),
-            )) / (2.0 * CLIMATE_GRADIENT_STEP_M),
+        climate_latitude_curve_gradient_y_per_m_at(CLIMATE_ANNUAL_MEAN_C, position_m)
+            + seasonal_gradient_c_per_degree
+                * degrees(surface_latitude_gradient_rad_per_m_at(position_m)),
     );
 }
 
