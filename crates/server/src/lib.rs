@@ -1345,17 +1345,20 @@ mod tests {
                 assert!(
                     forward.dot(sample.environment.true_wind_velocity_m_s.normalize()) > 0.999_99
                 );
-                assert_eq!(
+                // The boat stores its heading as a rotation, so the heading read
+                // back returns only to f64 round-off.
+                let water_velocity_m_s = procedural_match_environment(
+                    game_match.world_geometry,
+                    game_match.match_seed,
+                    game_match.tick,
+                    spawned.position_m,
+                    spawned.angle_rad,
+                )
+                .true_water_velocity_m_s;
+                assert!(
+                    (spawned.velocity_m_s - water_velocity_m_s).length() < 1.0e-12,
+                    "seed {seed}, player {player_number}: {:?} against {water_velocity_m_s:?}",
                     spawned.velocity_m_s,
-                    procedural_match_environment(
-                        game_match.world_geometry,
-                        game_match.match_seed,
-                        game_match.tick,
-                        spawned.position_m,
-                        spawned.angle_rad,
-                    )
-                    .true_water_velocity_m_s,
-                    "seed {seed}, player {player_number}"
                 );
             }
         }
