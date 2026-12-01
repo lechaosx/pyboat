@@ -37,7 +37,7 @@ fn procedural_environment_field_sample(position_m: vec2<f32>) -> EnvironmentFiel
     let surface = surface_atmosphere_sample_from_noise(position_m, atmosphere);
     return EnvironmentFieldSample(
         atmosphere,
-        resolved_surface_wind_gradient_at(position_m, atmosphere.pressure.gradient_m_s),
+        resolved_surface_wind_gradient_at(position_m, atmosphere.pressure),
         surface_glide_conditions(
             surface,
             upper_air_temperature_500_hpa_field_from_noise(
@@ -85,12 +85,14 @@ fn environment_field_sample_from_layers(
 ) -> EnvironmentFieldSample {
     return EnvironmentFieldSample(
         AtmosphereNoiseSample(
-            // The stored pressure omits the surface-gust band and the
-            // broad-synoptic gradient and per-band potentials, which only
-            // diagnostics read, through direct evaluation.
+            // The stored pressure omits the surface-gust band, the Hessian,
+            // and the broad-synoptic gradient and per-band potentials, which
+            // only the stored wind gradient and diagnostics read, through
+            // direct evaluation.
             PressureFieldSample(
                 layers[0].x,
                 layers[0].yz,
+                vec3<f32>(0.0),
                 layers[1].xy,
                 vec2<f32>(0.0),
                 layers[0].w,
