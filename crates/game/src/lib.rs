@@ -2729,10 +2729,19 @@ fn wind_from_pressure_gradient(
     pressure_gradient_hpa_per_m: Vector,
     latitude_degrees: f32,
 ) -> Vector {
-    let gradient_length = pressure_gradient_hpa_per_m.length();
-    if gradient_length == 0.0 {
-        return Vector::ZERO;
-    }
+    let (cosine, sine) = cross_isobar_turning(latitude_degrees.to_radians());
+    PRESSURE_WIND_SCALE_M_S_PER_HPA_PER_M
+        * (-cosine * pressure_gradient_hpa_per_m
+            + sine
+                * Vector::new(
+                    -pressure_gradient_hpa_per_m.y,
+                    pressure_gradient_hpa_per_m.x,
+                ))
+}
+
+/// The cosine and sine of the angle by which the wind turns right from
+/// straight toward low pressure; the wind keeps the gradient's speed.
+fn cross_isobar_turning(latitude_rad: f32) -> (f32, f32) {
     // A slab boundary layer balancing the pressure gradient, Coriolis, and
     // friction r crosses the isobars toward low pressure at atan(r / |f|),
     // continuously through the equator, where its flow runs down the gradient.
@@ -2741,15 +2750,13 @@ fn wind_from_pressure_gradient(
     // this latitude for the Earth system each pressure band stands for under
     // the world's 1:625 reduction. The upper wind turns alike, though the
     // frictionless air aloft would be nearly geostrophic.
-    let coriolis_per_s = 2.0 * EARTH_ROTATION_RATE_RAD_S * latitude_degrees.to_radians().sin();
+    let coriolis_per_s = 2.0 * EARTH_ROTATION_RATE_RAD_S * latitude_rad.sin();
     let friction_per_s = BOUNDARY_LAYER_FRICTION_VELOCITY_M_S / BOUNDARY_LAYER_DEPTH_M;
-    let toward_low = -pressure_gradient_hpa_per_m;
-    let along_isobar = Vector::new(
-        -pressure_gradient_hpa_per_m.y,
-        pressure_gradient_hpa_per_m.x,
-    );
-    let flow = coriolis_per_s * along_isobar + friction_per_s * toward_low;
-    PRESSURE_WIND_SCALE_M_S_PER_HPA_PER_M * gradient_length * flow.normalize()
+    let turning_rate_per_s = libm::hypotf(coriolis_per_s, friction_per_s);
+    (
+        friction_per_s / turning_rate_per_s,
+        coriolis_per_s / turning_rate_per_s,
+    )
 }
 
 pub fn procedural_terrain_elevation_m(

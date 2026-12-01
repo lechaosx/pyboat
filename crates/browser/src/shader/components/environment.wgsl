@@ -309,7 +309,7 @@ fn pressure_at(position_m: vec2<f32>) -> vec3<f32> {
     );
 }
 
-// Mirror the slab turning of `wind_from_pressure_gradient` in
+// Mirror the slab turning of `cross_isobar_turning` in
 // crates/game/src/lib.rs, which records its sources.
 const EARTH_ROTATION_RATE_RAD_S: f32 = 7.292e-5;
 const BOUNDARY_LAYER_FRICTION_VELOCITY_M_S: f32 = 0.018;
@@ -318,15 +318,18 @@ fn wind_from_pressure_gradient(
     pressure_gradient_hpa_per_m: vec2<f32>,
     latitude_degrees: f32,
 ) -> vec2<f32> {
-    let gradient_length = length(pressure_gradient_hpa_per_m);
-    if gradient_length == 0.0 {
-        return vec2<f32>(0.0);
-    }
-    let coriolis_per_s = 2.0 * EARTH_ROTATION_RATE_RAD_S * sin(radians(latitude_degrees));
+    let turning = cross_isobar_turning(radians(latitude_degrees));
+    return 6000.0 * (turning.y * rotate_left(pressure_gradient_hpa_per_m)
+        - turning.x * pressure_gradient_hpa_per_m);
+}
+
+// The cosine and sine of the angle by which the wind turns right from
+// straight toward low pressure.
+fn cross_isobar_turning(latitude_rad: f32) -> vec2<f32> {
+    let coriolis_per_s = 2.0 * EARTH_ROTATION_RATE_RAD_S * sin(latitude_rad);
     let friction_per_s = BOUNDARY_LAYER_FRICTION_VELOCITY_M_S / BOUNDARY_LAYER_DEPTH_M;
-    let flow = coriolis_per_s * rotate_left(pressure_gradient_hpa_per_m)
-        - friction_per_s * pressure_gradient_hpa_per_m;
-    return 6000.0 * gradient_length * normalize(flow);
+    let turning = vec2<f32>(friction_per_s, coriolis_per_s);
+    return turning / length(turning);
 }
 
 fn resolved_surface_wind_m_s_from_pressure(
