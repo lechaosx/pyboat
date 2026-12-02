@@ -553,6 +553,10 @@ const CLIMATE_SEASONAL_RANGE_C: array<f32, 10> = array<f32, 10>(
 const CLIMATE_DIURNAL_RANGE_C: array<f32, 10> = array<f32, 10>(
     4.4, 5.6, 5.2, 9.5, 9.6, 6.1, 6.3, 4.5, 3.2, 2.5,
 );
+// Mirrors `MARINE_DIURNAL_RANGE_C` in crates/game/src/lib.rs.
+const MARINE_DIURNAL_RANGE_C: array<f32, 10> = array<f32, 10>(
+    0.21, 0.23, 0.24, 0.19, 0.12, 0.11, 0.26, 0.43, 0.38, 0.29,
+);
 const DIURNAL_THERMAL_TIME_CONSTANT_DAYS: f32 = 4.0 / 24.0;
 const DIURNAL_DAYLIGHT_HARMONIC_SATURATION: f32 = 0.05;
 const TEMPERATURE_ANOMALY_P99_C: array<f32, 10> = array<f32, 10>(
@@ -701,6 +705,12 @@ fn surface_climate_sample_at(position_m: vec2<f32>) -> SurfaceClimateSample {
         surface_local_solar_phase_at(position_m),
         surface_diurnal_temperature_factor_at(position_m),
     );
+}
+
+// The daily temperature range of the weather's surface air, the open ocean's,
+// as `weather_climate_conditions` in crates/game/src/lib.rs gives it.
+fn weather_diurnal_temperature_range_c(climate: SurfaceClimateSample) -> f32 {
+    return latitude_curve_value(MARINE_DIURNAL_RANGE_C, climate.latitude_degrees);
 }
 
 // Mirrors `climate_air_temperature_gradient_c_per_m` in crates/game/src/lib.rs.
@@ -1149,8 +1159,8 @@ fn low_cloud(
 // crates/game/src/lib.rs maps it; keep the two and their constants
 // synchronized.
 const RAIN_INDEX_NORMAL_SCORES: array<f32, 19> = array<f32, 19>(
-    -1.751, -1.389, -1.155, -0.955, -0.777, -0.618, -0.459, -0.307, -0.154, 0.015, 0.191, 0.377,
-    0.586, 0.839, 1.138, 1.485, 1.882, 2.426, 3.235,
+    -1.762, -1.414, -1.163, -0.962, -0.788, -0.626, -0.473, -0.317, -0.161, 0.015, 0.201, 0.399,
+    0.627, 0.869, 1.141, 1.464, 1.837, 2.373, 3.196,
 );
 const RAIN_INDEX_KNOT_SPACING: f32 = 0.05;
 const OCEAN_RAIN_RATE_LOG_MEAN: f32 = -1.438;
@@ -1255,23 +1265,6 @@ fn surface_water_vapor_g_kg() -> f32 {
     return surface_water_vapor_g_kg_at(surface_position_m);
 }
 
-fn surface_current_air_temperature_c_at(position_m: vec2<f32>) -> f32 {
-    return surface_current_air_temperature_c_from_anomaly(
-        position_m,
-        surface_air_temperature_anomaly_c_at(position_m),
-    );
-}
-
-fn surface_current_air_temperature_c_from_anomaly(
-    position_m: vec2<f32>,
-    surface_anomaly_c: f32,
-) -> f32 {
-    return surface_current_air_temperature_c_from_atmosphere(
-        surface_anomaly_c,
-        surface_climate_sample_at(position_m),
-    );
-}
-
 fn surface_current_air_temperature_c_from_atmosphere(
     surface_anomaly_c: f32,
     climate: SurfaceClimateSample,
@@ -1285,8 +1278,18 @@ fn surface_current_air_temperature_c_from_atmosphere(
         + surface_anomaly_c;
 }
 
-fn surface_current_air_temperature_c() -> f32 {
-    return surface_current_air_temperature_c_at(surface_position_m);
+// The weather's surface air temperature. It offsets the land climate's air,
+// which the scene shader also computes for the ground and snow: built from the
+// weather's daily range directly, it raised the forced scene shader's register
+// use enough to cost it occupancy.
+fn weather_air_temperature_c_from_atmosphere(
+    surface_anomaly_c: f32,
+    climate: SurfaceClimateSample,
+) -> f32 {
+    return surface_current_air_temperature_c_from_atmosphere(surface_anomaly_c, climate)
+        + 0.5 * (weather_diurnal_temperature_range_c(climate)
+            - climate.diurnal_temperature_range_c)
+            * climate.diurnal_temperature_factor;
 }
 
 fn ground_temperature_c_from_anomaly(
@@ -1844,7 +1847,7 @@ fn cloud_weather_from_atmosphere_and_upper_air(
         pressure_sample.gradient_m_s / 6000.0,
     );
     let surface_anomaly = atmosphere.temperature_anomaly;
-    let air_temperature_c = surface_current_air_temperature_c_from_atmosphere(
+    let air_temperature_c = weather_air_temperature_c_from_atmosphere(
         surface_anomaly.value,
         atmosphere.climate,
     );
@@ -1936,17 +1939,20 @@ fn cloud_weather_from_atmosphere_and_upper_air(
     // Over land, the day's warming grows a convective mixed layer into the
     // free troposphere, and thermals lift surface air to its top. By
     // Tennekes's (1973) zero-order-jump model with entrainment flux ratio A,
-    // the top stands (1 + 2A) / (1 + A) times the warming since the daily
-    // minimum over the potential-temperature lapse γθ = Γd − Γ above it, with
-    // Γ the daily-mean lapse rate to 500 hPa, beyond which that γθ no longer
-    // holds. Compromise: the warming is taken from the full half range below
-    // the daily mean, which overstates it where polar night's margins damp the
-    // daily cycle. Compromise: only rendered cumulus take this lift, so
-    // afternoon land has no thermal low cloud or showers; ARCHITECTURE.md
-    // records why.
+    // the top stands (1 + 2A) / (1 + A) times the land's warming since the
+    // daily minimum over the potential-temperature lapse γθ = Γd − Γ above it,
+    // with Γ the daily-mean lapse rate to 500 hPa, beyond which that γθ no
+    // longer holds. Compromise: the warming is taken from the full half range
+    // below the daily mean, which overstates it where polar night's margins
+    // damp the daily cycle. Compromise: the thermals lift the weather's air,
+    // which follows the open ocean's daily cycle. Compromise: only rendered
+    // cumulus take this lift, so afternoon land has no thermal low cloud or
+    // showers; ARCHITECTURE.md records why.
     let diurnal_departure_c = 0.5 * atmosphere.climate.diurnal_temperature_range_c
         * atmosphere.climate.diurnal_temperature_factor;
-    let daily_mean_air_temperature_c = air_temperature_c - diurnal_departure_c;
+    let daily_mean_air_temperature_c = air_temperature_c
+        - 0.5 * weather_diurnal_temperature_range_c(atmosphere.climate)
+            * atmosphere.climate.diurnal_temperature_factor;
     let height_500_hpa_m = DRY_AIR_SCALE_HEIGHT_M_PER_K
         * (0.5 * (daily_mean_air_temperature_c + upper_air_temperature.value) + 273.15)
         * log(pressure.x / 500.0);

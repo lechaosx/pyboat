@@ -152,7 +152,7 @@ fn summer_ice_edge() -> View {
 /// Heavy daytime rain over deep water, scanning 500 m apart outward from the
 /// origin.
 fn storm() -> View {
-    let world_time_seconds = 63_037.0;
+    let world_time_seconds = 63_637.0;
     let tick = (world_time_seconds * TICKS_PER_SECOND as f64) as u64;
     let camera_m = rings(500.0)
         .find(|&position_m| {

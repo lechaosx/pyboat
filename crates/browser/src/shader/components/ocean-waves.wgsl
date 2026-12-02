@@ -679,7 +679,7 @@ fn visual_water_slopes_from_surface(
         shape.x + shape.y > 0.0,
     ) + max(decorative.short_wave_slope_variance - left, 0.0) * total / (total.x + total.y);
     let rain = 0.5 * liquid_precipitation_share(
-        surface_current_air_temperature_c_from_atmosphere(
+        weather_air_temperature_c_from_atmosphere(
             atmosphere.temperature_anomaly.value,
             atmosphere.climate,
         ),

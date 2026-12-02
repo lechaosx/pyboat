@@ -188,6 +188,10 @@ and verification details.
   cloud and rain vary continuously as air cools through freezing.
 - **[Implicit]** Total water scales with saturation at its air mass's
   temperature, without the daily cycle.
+- **[Implicit]** The weather's surface air follows the open ocean's daily
+  temperature range, over islands too, since the weather has no land flag.
+- **[Implicit]** The ground keeps the land's daily temperature range: ground
+  temperature, snow, ground wetness and the thermals' warming.
 - **[Explicit]** Total water's ratio to saturation has the mean and spread of
   observed marine surface humidity by latitude.
 - **[Implicit]** Low cloud cover and cloud water come from a statistical cloud
@@ -923,6 +927,7 @@ and verification details.
 | Bake memory | How the baked surface's colour and height textures shrink: on integrated GPUs with a small dedicated memory carve-out they spill out of video memory, so views that read the bed, such as storms over shallow water, cost more |
 | Stratus calibration | Whether thick stratus matches measured transmittance, given how uncertain the conversion from measured cloud thickness to optical depth is |
 | Subtropical low cloud | How low cloud under the subtropical highs reaches observed stratocumulus amounts, which follow the lower troposphere's stability (Klein and Hartmann 1993) that the model lacks |
+| Midlatitude low cloud | How low cloud over the 40–60° oceans reaches observed amounts, where CALIPSO sees low-cloud amounts exceeding 0.6 (Chepfer et al. 2010): whether it needs cold air flowing over warmer water and the lower troposphere's stability, which the model lacks |
 | Grazing deck light | Whether decks need sunlight entering through their breaks and edges while the Sun is near the canopy's level, where a plane-parallel layer passes almost none |
 | Vertical cloud structure | How the model gains cloud depth, entrainment and upper-air humidity, which rain onset and optical depth need |
 | Glare | Whether intraocular scatter, CIE 180:2010's glare spread function pooled on the adapting field's grid, should veil the view around glint and snow, and whether adaptation should respond to their luminance |

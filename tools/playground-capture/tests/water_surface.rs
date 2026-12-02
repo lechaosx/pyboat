@@ -22,8 +22,8 @@ const OPEN_OCEAN_M: [f64; 2] = [-14_900.0, -5_330.0];
 const OPEN_OCEAN_WORLD_TIME_SECONDS: f64 = 37.0;
 /// Open ocean where gusts blow at that time.
 const GUSTY_OPEN_OCEAN_M: [f64; 2] = [-12_000.0, -21_000.0];
-/// Open ocean in heavy rain, about 27 mm/h, at this time.
-const RAINY_OPEN_OCEAN_M: [f64; 2] = [-21_000.0, -23_500.0];
+/// Open ocean in heavy rain, about 59 mm/h at the centre, at this time.
+const RAINY_OPEN_OCEAN_M: [f64; 2] = [-18_500.0, -26_000.0];
 const RAINY_OPEN_OCEAN_WORLD_TIME_SECONDS: f64 = 7237.0;
 /// Water's refractive index, written out here so the oracle shares no code
 /// with the shader.

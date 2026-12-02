@@ -19,7 +19,8 @@ use futures_util::{
 use game::{
     OCEAN_WAVE_BAND_COUNT, OCEAN_WAVE_DIRECTIONS, celestial_lighting, celestial_orbit, moon_phase,
     procedural_world_environment_interpolated, scalar_field_time_coordinates_interpolated,
-    vector_field_time_coordinates_interpolated, world_celestial_conditions,
+    vector_field_time_coordinates_interpolated, weather_climate_conditions,
+    world_celestial_conditions,
 };
 use protocol::{ServerMessage, decode_server_message_with_leave_support, encode_client_message};
 use rapier2d_f64::glamx::Vec2 as Vector;
@@ -720,7 +721,10 @@ pub fn sample_playground_environment(
         moon_phase: moon_phase(sample.celestial),
         annual_mean_air_temperature_c: sample.climate.annual_mean_air_temperature_c,
         seasonal_temperature_range_c: sample.climate.seasonal_temperature_range_c,
-        diurnal_temperature_range_c: sample.climate.diurnal_temperature_range_c,
+        diurnal_temperature_range_c: weather_climate_conditions(
+            sample.celestial.geographic_latitude_degrees,
+        )
+        .diurnal_temperature_range_c,
         pressure_hpa: primary.pressure_hpa,
         pressure_gradient_x_hpa_per_m: primary.pressure_gradient_hpa_per_m.x,
         pressure_gradient_y_hpa_per_m: primary.pressure_gradient_hpa_per_m.y,

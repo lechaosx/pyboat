@@ -46,7 +46,12 @@ fn diagnostic_temperature_gradient(input: VertexOutput) -> vec4<f32> {
 }
 
 fn diagnostic_surface_air_temperature(input: VertexOutput) -> vec4<f32> {
-    return vec4<f32>(signed_debug_color(surface_current_air_temperature_c() / 40.0), 1.0);
+    let atmosphere = surface_atmosphere_sample_at(input.world_position_m);
+    let air_temperature_c = weather_air_temperature_c_from_atmosphere(
+        atmosphere.temperature_anomaly.value,
+        atmosphere.climate,
+    );
+    return vec4<f32>(signed_debug_color(air_temperature_c / 40.0), 1.0);
 }
 
 fn diagnostic_atmosphere_condition(input: VertexOutput, output: u32) -> vec4<f32> {
