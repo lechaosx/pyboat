@@ -720,33 +720,20 @@ fn climate_air_temperature_gradient_at(position_m: vec2<f32>) -> vec2<f32> {
     );
 }
 
-// Warm advection and static stability of surface air, from which
-// `derive_weather` in crates/game/src/lib.rs glides it across the isotherms.
+// Warm advection of surface air and the temperature gradient's magnitude,
+// from which `derive_weather` in crates/game/src/lib.rs glides it across the
+// isotherms.
 fn surface_glide_conditions(
     atmosphere: SurfaceAtmosphereSample,
-    upper_air_temperature_c: f32,
     climate_temperature_gradient: vec2<f32>,
 ) -> vec2<f32> {
-    let air_temperature_c = surface_current_air_temperature_c_from_atmosphere(
-        atmosphere.temperature_anomaly.value,
-        atmosphere.climate,
-    );
-    let pressure_hpa = 1013.25 + atmosphere.pressure.potential_m2_s / 6000.0;
-    let column_temperature_k = 0.5 * (air_temperature_c + upper_air_temperature_c) + 273.15;
-    let height_500_hpa_m = DRY_AIR_SCALE_HEIGHT_M_PER_K * column_temperature_k
-        * log(pressure_hpa / 500.0);
     let resolved_wind_m_s = wind_from_pressure_gradient(
         atmosphere.pressure.gradient_m_s / 6000.0,
         atmosphere.climate.latitude_degrees,
     );
-    return vec2<f32>(
-        -dot(
-            resolved_wind_m_s,
-            atmosphere.temperature_anomaly.gradient + climate_temperature_gradient,
-        ),
-        DRY_ADIABATIC_LAPSE_RATE_C_PER_M
-            - (air_temperature_c - upper_air_temperature_c) / height_500_hpa_m,
-    );
+    let temperature_gradient = atmosphere.temperature_anomaly.gradient
+        + climate_temperature_gradient;
+    return vec2<f32>(-dot(resolved_wind_m_s, temperature_gradient), length(temperature_gradient));
 }
 
 fn surface_air_temperature_anomaly_c_at(position_m: vec2<f32>) -> f32 {
@@ -1161,9 +1148,9 @@ fn low_cloud(
 // The rain rate where the rain index is `rain_index`, as `rain_rate_mm_h` in
 // crates/game/src/lib.rs maps it; keep the two and their constants
 // synchronized.
-const RAIN_INDEX_NORMAL_SCORES: array<f32, 17> = array<f32, 17>(
-    -1.572, -1.177, -0.911, -0.691, -0.498, -0.316, -0.145, 0.035, 0.209, 0.392, 0.597, 0.829,
-    1.102, 1.441, 1.935, 2.529, 3.383,
+const RAIN_INDEX_NORMAL_SCORES: array<f32, 19> = array<f32, 19>(
+    -1.751, -1.389, -1.155, -0.955, -0.777, -0.618, -0.459, -0.307, -0.154, 0.015, 0.191, 0.377,
+    0.586, 0.839, 1.138, 1.485, 1.882, 2.426, 3.235,
 );
 const RAIN_INDEX_KNOT_SPACING: f32 = 0.05;
 const OCEAN_RAIN_RATE_LOG_MEAN: f32 = -1.438;
@@ -1171,8 +1158,8 @@ const OCEAN_RAIN_RATE_LOG_DEVIATION: f32 = 1.901;
 
 fn rain_rate_mm_h(rain_index: f32) -> f32 {
     let knots = RAIN_INDEX_NORMAL_SCORES;
-    let position = min(rain_index / RAIN_INDEX_KNOT_SPACING - 1.0, 16.0);
-    let lower = clamp(floor(position), 0.0, 15.0);
+    let position = min(rain_index / RAIN_INDEX_KNOT_SPACING - 1.0, 18.0);
+    let lower = clamp(floor(position), 0.0, 17.0);
     let index = u32(lower);
     let score = mix(knots[index], knots[index + 1u], position - lower);
     return select(
@@ -1818,11 +1805,7 @@ fn cloud_weather_from_atmosphere(
         atmosphere,
         upper_air_temperature,
         resolved_surface_wind_gradient_at(position_m, atmosphere.pressure),
-        surface_glide_conditions(
-            atmosphere,
-            upper_air_temperature.value,
-            climate_air_temperature_gradient_at(position_m),
-        ),
+        surface_glide_conditions(atmosphere, climate_air_temperature_gradient_at(position_m)),
     );
 }
 
@@ -1892,17 +1875,64 @@ fn cloud_weather_from_atmosphere_and_upper_air(
         0.0,
         1.0,
     );
-    // As `derive_weather` in crates/game/src/lib.rs lifts and glides surface air.
+    // As `derive_weather` in crates/game/src/lib.rs lifts and glides surface
+    // air through the boundary layer and on along the moist isentropes.
+    let column_height_500_hpa_m = DRY_AIR_SCALE_HEIGHT_M_PER_K
+        * (0.5 * (air_temperature_c + upper_air_temperature.value) + 273.15)
+        * log(pressure.x / 500.0);
+    let static_stability_c_per_m = DRY_ADIABATIC_LAPSE_RATE_C_PER_M
+        - (air_temperature_c - upper_air_temperature.value) / column_height_500_hpa_m;
     var stretching_per_s = wind_gradient.x;
-    if glide.y > 0.0 {
-        stretching_per_s += glide.x / (glide.y * BOUNDARY_LAYER_DEPTH_M);
+    if static_stability_c_per_m > 0.0 {
+        stretching_per_s += glide.x / (static_stability_c_per_m * BOUNDARY_LAYER_DEPTH_M);
     }
     var ascent_m = BOUNDARY_LAYER_DEPTH_M * stretching_per_s
         / length(vec3<f32>(stretching_per_s, wind_gradient.y, RESOLVED_PRESSURE_EVOLUTION_PER_S));
-    if glide.y <= 0.0 && glide.x != 0.0 {
+    if static_stability_c_per_m <= 0.0 && glide.x != 0.0 {
         ascent_m = BOUNDARY_LAYER_DEPTH_M * sign(glide.x);
     }
-    let low = low_cloud(atmosphere.water_vapor_g_kg, air_temperature_c, max(ascent_m, 0.0));
+    // Espy's lifting condensation level of the surface air.
+    let condensation_level_m = CONDENSATION_LEVEL_M_PER_C
+        * max(air_temperature_c - dew_point_c(air_temperature_c, relative_humidity), 0.0);
+    var lifted_m = ascent_m;
+    if ascent_m > 0.0 && glide.x > 0.0 {
+        var condensation_level_reach = 1.0;
+        if ascent_m < condensation_level_m {
+            condensation_level_reach = ascent_m / condensation_level_m;
+        }
+        let condensation_temperature_c = air_temperature_c
+            - DRY_ADIABATIC_LAPSE_RATE_C_PER_M * condensation_level_m;
+        let layer_temperature_c = 0.5
+            * (condensation_temperature_c + upper_air_temperature.value);
+        let layer_pressure_hpa = 0.5 * (
+            pressure_at_height_hpa(
+                condensation_level_m,
+                0.5 * (air_temperature_c + condensation_temperature_c),
+            ) + 500.0
+        );
+        let latent_warming_c = LATENT_WARMING_C_PER_G_KG * specific_humidity_g_kg(
+            magnus_vapor_pressure_hpa(WATER_MAGNUS_COEFFICIENTS, layer_temperature_c),
+            layer_pressure_hpa,
+        );
+        let moist_adiabatic_lapse_rate_c_per_m = DRY_ADIABATIC_LAPSE_RATE_C_PER_M
+            * (1.0 + latent_warming_c / (
+                DRY_ADIABATIC_LAPSE_RATE_C_PER_M * DRY_AIR_SCALE_HEIGHT_M_PER_K
+                    * (layer_temperature_c + 273.15)
+            ))
+            / (1.0 + latent_warming_c
+                * magnus_growth_per_c(WATER_MAGNUS_COEFFICIENTS, layer_temperature_c));
+        let moist_stability_c_per_m = max(
+            moist_adiabatic_lapse_rate_c_per_m - DRY_ADIABATIC_LAPSE_RATE_C_PER_M
+                + static_stability_c_per_m,
+            0.0,
+        );
+        let glide_m = glide.x / length(vec2<f32>(moist_stability_c_per_m, glide.y))
+            / length(vec3<f32>(wind_gradient, RESOLVED_PRESSURE_EVOLUTION_PER_S));
+        let headroom_m = column_height_500_hpa_m - ascent_m;
+        lifted_m += condensation_level_reach * headroom_m * glide_m
+            / length(vec2<f32>(headroom_m, glide_m));
+    }
+    let low = low_cloud(atmosphere.water_vapor_g_kg, air_temperature_c, max(lifted_m, 0.0));
     // Over land, the day's warming grows a convective mixed layer into the
     // free troposphere, and thermals lift surface air to its top. By
     // Tennekes's (1973) zero-order-jump model with entrainment flux ratio A,
@@ -1935,9 +1965,7 @@ fn cloud_weather_from_atmosphere_and_upper_air(
 
     var weather: CloudWeatherSample;
     weather.relative_humidity = relative_humidity;
-    // Espy's lifting condensation level of the surface air.
-    weather.condensation_level_m = CONDENSATION_LEVEL_M_PER_C
-        * max(air_temperature_c - dew_point_c(air_temperature_c, relative_humidity), 0.0);
+    weather.condensation_level_m = condensation_level_m;
     weather.instability = instability;
     weather.lift = lift;
     weather.ascent_m = ascent_m;
@@ -1945,7 +1973,7 @@ fn cloud_weather_from_atmosphere_and_upper_air(
     weather.thermal_coverage = low_cloud(
         atmosphere.water_vapor_g_kg,
         air_temperature_c,
-        max(ascent_m, mixed_layer_top_m),
+        max(lifted_m, mixed_layer_top_m),
     ).x;
     weather.rain = low.y;
     weather.stratiform = clamp(
