@@ -205,6 +205,8 @@ and verification details.
 - **[Explicit]** Air advancing across the isotherms of the weather and the
   climate glides up or down sloping isentropes, which stretch or squash the
   boundary layer as convergence does.
+- **[Implicit]** Surface air lifted to its condensation level glides on along
+  the moist isentropes above it.
 - **[Explicit]** Moist convection, which mixes upper wind into surface gusts,
   needs surface air lifted toward its condensation level.
 - **[Implicit]** Over land, afternoon thermals lift surface air to the top of a

@@ -356,7 +356,8 @@ pub struct ProceduralWeather {
     pub wind_shear_m_s: Vector,
     pub relative_humidity: f32,
     pub lift: f32,
-    /// Vertical displacement of surface air by unresolved ascent.
+    /// Vertical displacement of surface air through the boundary layer by
+    /// unresolved ascent.
     pub ascent_m: f32,
     pub cloudiness: f32,
     pub instability: f32,
@@ -1603,15 +1604,15 @@ fn low_cloud(total_water_g_kg: f32, surface_air_temperature_c: f32, lifted_m: f3
 }
 
 // Calibrated: the standard normal scores of the rain index's distribution
-// where it rains, at indices 0.05, 0.10, …, 0.85, over 512 seeded worlds,
+// where it rains, at indices 0.05, 0.10, …, 0.95, over 512 seeded worlds,
 // each sampled across its surface at a different time as the 64 of
 // `procedural_rain_rates_follow_observed_ocean_rain_rates` in
-// crates/game/tests/tuning.rs are: 30 765 of 294 912 samples rain, the
-// largest index is 0.894, and 11 exceed 0.85. Keep these synchronized with
+// crates/game/tests/tuning.rs are: 42 749 of 294 912 samples rain, the
+// largest index is 0.968, and 26 exceed 0.95. Keep these synchronized with
 // `crates/browser/src/shader/components/environment.wgsl`.
-const RAIN_INDEX_NORMAL_SCORES: [f32; 17] = [
-    -1.572, -1.177, -0.911, -0.691, -0.498, -0.316, -0.145, 0.035, 0.209, 0.392, 0.597, 0.829,
-    1.102, 1.441, 1.935, 2.529, 3.383,
+const RAIN_INDEX_NORMAL_SCORES: [f32; 19] = [
+    -1.751, -1.389, -1.155, -0.955, -0.777, -0.618, -0.459, -0.307, -0.154, 0.015, 0.191, 0.377,
+    0.586, 0.839, 1.138, 1.485, 1.882, 2.426, 3.235,
 ];
 const RAIN_INDEX_KNOT_SPACING: f32 = 0.05;
 // Published: Kedem and Chiu's (1987, Proc. Natl. Acad. Sci. 84) lognormal
@@ -1627,7 +1628,7 @@ const OCEAN_RAIN_RATE_LOG_DEVIATION: f32 = 1.901;
 /// clouds gain the depth that sets a rate, and the observed rates are means
 /// over areas larger than the weather resolves, which understate the heaviest
 /// rain. Above the top knot the score holds, so the rate stays at the
-/// population's top fitted quantile, about 150 mm/h, standing in for a
+/// population's top fitted quantile, about 110 mm/h, standing in for a
 /// saturation that no source gives within natural rates; ring-wave roughness
 /// is measured only up to 50 mm/h.
 ///
@@ -2612,10 +2613,9 @@ pub fn derive_weather(
         * libm::logf(primary.pressure_hpa / 500.0);
     let static_stability_c_per_m = DRY_ADIABATIC_LAPSE_RATE_C_PER_M
         - (surface_air_temperature_c - primary.air_temperature_500_hpa_c) / height_500_hpa_m;
-    let warm_advection_c_per_s = -resolved_surface_wind_m_s.dot(
-        primary.local_temperature_gradient_c_per_m
-            + primary.climate_air_temperature_gradient_c_per_m,
-    );
+    let temperature_gradient_c_per_m = primary.local_temperature_gradient_c_per_m
+        + primary.climate_air_temperature_gradient_c_per_m;
+    let warm_advection_c_per_s = -resolved_surface_wind_m_s.dot(temperature_gradient_c_per_m);
     let removal_per_s = |stretching_per_s: f32| {
         libm::sqrtf(
             stretching_per_s * stretching_per_s
@@ -2656,6 +2656,61 @@ pub fn derive_weather(
     } else {
         ascent_m / condensation_level_m
     };
+    // Air lifted to its condensation level glides on along the moist
+    // isentropes above it, which slope by the horizontal temperature gradient
+    // over the moist static stability σm = Γm − Γ; Γm is the saturated
+    // adiabat's lapse rate halfway between the condensation level and 500 hPa.
+    // Slantwise ascent adjusts saturated air to moist neutrality, so σm stays
+    // at or above zero. Compromise: the air rises at
+    // w = −u·∇T / √(σm² + |∇T|²), no faster than the wind crosses the
+    // isotherms, where −u·∇T / σm would grow without bound toward neutrality.
+    // It glides for one e-folding of the convergence, strain and pattern
+    // evolution that carry it out of the zone or dissolve it, saturating
+    // smoothly toward 500 hPa. Sinking air leaves saturation, so only rising
+    // air glides on. Compromise: conditionally unstable air, where σm is zero,
+    // glides rather than overturning upright. Compromise: partial lift toward
+    // the condensation level carries that share of the air on. Compromise: Γm
+    // takes saturation and latent heat over water at every temperature.
+    let lifted_m = if condensation_level_reach > 0.0 && warm_advection_c_per_s > 0.0 {
+        let condensation_temperature_c =
+            surface_air_temperature_c - DRY_ADIABATIC_LAPSE_RATE_C_PER_M * condensation_level_m;
+        let layer_temperature_c =
+            0.5 * (condensation_temperature_c + primary.air_temperature_500_hpa_c);
+        let layer_pressure_hpa = 0.5
+            * (pressure_at_height_hpa(
+                condensation_level_m,
+                0.5 * (surface_air_temperature_c + condensation_temperature_c),
+            ) + 500.0);
+        let saturation_g_kg = specific_humidity_g_kg(
+            magnus_vapor_pressure_hpa(WATER_MAGNUS_COEFFICIENTS, layer_temperature_c),
+            layer_pressure_hpa,
+        );
+        let latent_warming_c = LATENT_WARMING_C_PER_G_KG * saturation_g_kg;
+        let moist_adiabatic_lapse_rate_c_per_m = DRY_ADIABATIC_LAPSE_RATE_C_PER_M
+            * (1.0
+                + latent_warming_c
+                    / (DRY_ADIABATIC_LAPSE_RATE_C_PER_M
+                        * DRY_AIR_SCALE_HEIGHT_M_PER_K
+                        * (layer_temperature_c + 273.15)))
+            / (1.0
+                + latent_warming_c
+                    * magnus_growth_per_c(WATER_MAGNUS_COEFFICIENTS, layer_temperature_c));
+        let moist_stability_c_per_m = (moist_adiabatic_lapse_rate_c_per_m
+            - DRY_ADIABATIC_LAPSE_RATE_C_PER_M
+            + static_stability_c_per_m)
+            .max(0.0);
+        let glide_m = warm_advection_c_per_s
+            / libm::hypotf(
+                moist_stability_c_per_m,
+                temperature_gradient_c_per_m.length(),
+            )
+            / removal_per_s(primary.surface_wind_convergence_per_s);
+        let headroom_m = height_500_hpa_m - ascent_m;
+        ascent_m
+            + condensation_level_reach * headroom_m * glide_m / libm::hypotf(headroom_m, glide_m)
+    } else {
+        ascent_m
+    };
     let convective_activity = instability * condensation_level_reach;
     let convective_gust_speed_m_s = CONVECTIVE_GUST_SHEAR_FRACTION
         * convective_activity
@@ -2680,7 +2735,7 @@ pub fn derive_weather(
     let low_cloud = low_cloud(
         primary.water_vapor_g_kg,
         surface_air_temperature_c,
-        ascent_m.max(0.0),
+        lifted_m.max(0.0),
     );
     let upper_cloudiness = regional_deck_cover(primary.regional, climate, conditions);
 

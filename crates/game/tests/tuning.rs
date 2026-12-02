@@ -595,8 +595,14 @@ fn procedural_cloud_cover_is_seeded_and_continuous_in_spacetime() {
 /// temperature cycle observed over land, and half of that rise.
 #[test]
 fn procedural_weather_population_rains_and_clouds_as_often_as_observed_oceans() {
+    // COSP's CloudSat simulator flags rain as heavy where the radar's two-way
+    // attenuation exceeds 40 dB (quickbeam.F90 in CFMIP/COSPv2.0). Rain at
+    // 94 GHz attenuates by 1.32 R^0.686 dB/km for R in mm/h (ITU-R P.838-3),
+    // so through rain below a tropical freezing level of about 5 km that is
+    // about 5 mm/h; a 3 km column puts it near 11 mm/h.
+    const HEAVY_RAIN_MM_H: f32 = 5.0;
     let geometry = WorldGeometry::default();
-    let (mut cover, mut raining, mut storm, mut samples) = (0.0, 0, 0, 0);
+    let (mut cover, mut raining, mut heavy, mut samples) = (0.0, 0, 0, 0);
     let (mut humidity, mut humidity_squared) = (0.0, 0.0);
     // Raining count, relative humidity and sample count under the convergence
     // zone, the subtropics, the midlatitudes and the polar latitudes.
@@ -621,7 +627,7 @@ fn procedural_weather_population_rains_and_clouds_as_often_as_observed_oceans() 
                 let rains = weather.rain_intensity > 0.0;
                 cover += weather.cloudiness;
                 raining += usize::from(rains);
-                storm += usize::from(weather.rain_intensity >= 0.75);
+                heavy += usize::from(rain_rate_mm_h(weather.rain_intensity) >= HEAVY_RAIN_MM_H);
                 humidity += weather.relative_humidity;
                 humidity_squared += weather.relative_humidity * weather.relative_humidity;
                 samples += 1;
@@ -633,7 +639,7 @@ fn procedural_weather_population_rains_and_clouds_as_often_as_observed_oceans() 
     }
     let share = |count: usize| count as f32 / samples as f32;
     let mean_cover = cover / samples as f32;
-    let heavy_share = storm as f32 / raining as f32;
+    let heavy_share = heavy as f32 / raining as f32;
     let mean_humidity = humidity / samples as f32;
     let humidity_deviation =
         (humidity_squared / samples as f32 - mean_humidity * mean_humidity).sqrt();
@@ -647,7 +653,10 @@ fn procedural_weather_population_rains_and_clouds_as_often_as_observed_oceans() 
         "raining {}",
         share(raining)
     );
-    assert!(heavy_share <= 0.1, "heavy share of rain {heavy_share}");
+    assert!(
+        (0.025..=0.10).contains(&heavy_share),
+        "heavy share of rain {heavy_share}"
+    );
     assert!(
         (0.27..=0.40).contains(&mean_cover),
         "mean cover {mean_cover}"
@@ -669,7 +678,6 @@ fn procedural_weather_population_rains_and_clouds_as_often_as_observed_oceans() 
         polar_humidity > tropical_humidity + 0.06,
         "relative humidity {tropical_humidity} within 30° and {polar_humidity} poleward of 60°"
     );
-    assert!(storm > 0, "no sampled rain reached storm strength");
 }
 
 /// Where the weather population of
@@ -722,16 +730,16 @@ fn procedural_rain_rates_follow_observed_ocean_rain_rates() {
     );
 }
 
-/// Rain rate stays at its top fitted quantile's, about 150 mm/h, for any rain
+/// Rain rate stays at its top fitted quantile's, about 110 mm/h, for any rain
 /// index beyond the population's, rather than growing without bound.
 #[test]
 fn rain_rate_stays_within_the_fitted_quantiles() {
-    let top_mm_h = rain_rate_mm_h(0.85);
-    for index in [0.9, 0.95, 1.0] {
+    let top_mm_h = rain_rate_mm_h(0.95);
+    for index in [0.96, 0.98, 1.0] {
         let rate_mm_h = rain_rate_mm_h(index);
         assert!(
             rate_mm_h.is_finite() && rate_mm_h <= top_mm_h,
-            "rain rate {rate_mm_h} mm/h at index {index}, {top_mm_h} mm/h at 0.85"
+            "rain rate {rate_mm_h} mm/h at index {index}, {top_mm_h} mm/h at 0.95"
         );
     }
 }
@@ -1140,6 +1148,72 @@ fn warm_advection_lifts_surface_air_and_cold_advection_lowers_it() {
     ] {
         assert!(warm > 0.0, "{label} warm advection moved air {warm} m");
         assert!(cold < 0.0, "{label} cold advection moved air {cold} m");
+    }
+}
+
+/// Saturated surface air advancing toward colder air glides on along the moist
+/// isentropes above the boundary layer, so its cloud rains more than the same
+/// air lifted through the layer's depth. Its lift changes continuously as the
+/// column's lapse rate passes the moist adiabat's.
+#[test]
+fn saturated_air_advancing_toward_colder_air_rises_past_the_boundary_layer() {
+    let saturated_g_kg = surface_saturation_g_kg();
+    let primary = AtmospherePrimary {
+        pressure_hpa: 1010.0,
+        pressure_gradient_hpa_per_m: Vector::new(0.001, 0.0),
+        synoptic_pressure_gradient_hpa_per_m: Vector::new(0.001, 0.0),
+        surface_gust_signal: 0.0,
+        surface_air_temperature_anomaly_c: 0.0,
+        air_temperature_500_hpa_c: -15.0,
+        // Colder to the north, which the 45° N wind mostly blows toward.
+        local_temperature_gradient_c_per_m: Vector::new(0.0, -0.001),
+        water_vapor_g_kg: saturated_g_kg,
+        surface_wind_convergence_per_s: 0.0,
+        surface_wind_strain_per_s: 0.0,
+        climate_air_temperature_gradient_c_per_m: Vector::ZERO,
+        regional: Default::default(),
+    };
+    let rain = |air_temperature_500_hpa_c| {
+        derive_weather_at_surface_temperature(
+            AtmospherePrimary {
+                air_temperature_500_hpa_c,
+                ..primary
+            },
+            20.0,
+        )
+        .rain_intensity
+    };
+    // Strong, lasting convergence lifts the air by the layer's depth.
+    let through_layer = derive_weather_at_surface_temperature(
+        AtmospherePrimary {
+            local_temperature_gradient_c_per_m: Vector::ZERO,
+            surface_wind_convergence_per_s: 1.0,
+            ..primary
+        },
+        20.0,
+    )
+    .rain_intensity;
+    assert!(
+        rain(-15.0) > through_layer,
+        "rain {} gliding, {through_layer} lifted through the boundary layer",
+        rain(-15.0),
+    );
+
+    // Lapse rates of about 4.3 to 8.1 K/km to 500 hPa, across the moist
+    // adiabat's and short of the dry one's.
+    let sweep: Vec<f32> = (0..=200)
+        .map(|step| rain(-5.0 - 0.1 * step as f32))
+        .collect();
+    let steps: Vec<f32> = sweep
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).abs())
+        .collect();
+    for (index, around) in steps.windows(3).enumerate() {
+        assert!(
+            around[1] <= 2.0 * around[0].max(around[2]),
+            "rain changed by {around:?} over successive 0.1 K steps from {} °C",
+            -5.0 - 0.1 * index as f32,
+        );
     }
 }
 
