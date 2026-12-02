@@ -107,6 +107,19 @@ const TEMPERATURE_ANOMALY_P99_C: [f32; 10] =
     [9.5, 5.4, 5.5, 13.7, 14.0, 16.2, 12.4, 13.3, 6.6, 6.0];
 const TEMPERATURE_ANOMALY_SCALE_C: [f32; 10] =
     [19.5, 11.1, 11.3, 28.1, 28.7, 33.2, 25.4, 27.3, 13.5, 12.3];
+// Calibrated from 2011–2020 NASA POWER/MERRA-2 hourly T2M at the open-ocean
+// points that calibrate `WATER_VAPOR_SATURATION_RATIO_MEAN`: twice the
+// amplitude of the first harmonic of each point's mean temperature by local
+// solar hour. The model's daily cycle is that harmonic, locked to the Sun, and
+// its range is the harmonic's peak to peak. Each day's own maximum less
+// minimum, 0.6 K in the tropics to 3 K poleward of 80°, mostly measures
+// passing air masses, which the seeded anomaly supplies.
+// The knots at 0°, 10°, …, 90° average the two bands that meet at a knot.
+// Poleward of 60°, several points lie in sea ice, whose cycle is
+// larger. Keep this table synchronized with
+// `crates/browser/src/shader/components/environment.wgsl`.
+const MARINE_DIURNAL_RANGE_C: [f32; 10] =
+    [0.21, 0.23, 0.24, 0.19, 0.12, 0.11, 0.26, 0.43, 0.38, 0.29];
 // These speeds set noise-axis crossing times; they are gameplay evolution rates,
 // not air-parcel advection velocities or values scaled from Earth.
 const SURFACE_AIR_TEMPERATURE_EVOLUTION_SPEED_M_S: f32 = 5.4;
@@ -1145,6 +1158,22 @@ pub fn world_climate_conditions(geographic_latitude_degrees: f32) -> ClimateCond
     }
 }
 
+/// The climate of the weather's surface air: the land climate with the open
+/// ocean's daily temperature range. Compromise: air over islands takes it too,
+/// since the weather has no land flag; their ground, snow and rendered
+/// thermals' warming keep the land's range.
+/// `weather_air_temperature_c_from_atmosphere` in
+/// `crates/browser/src/shader/components/environment.wgsl` mirrors it.
+pub fn weather_climate_conditions(geographic_latitude_degrees: f32) -> ClimateConditions {
+    ClimateConditions {
+        diurnal_temperature_range_c: latitude_curve_value(
+            MARINE_DIURNAL_RANGE_C,
+            geographic_latitude_degrees,
+        ),
+        ..world_climate_conditions(geographic_latitude_degrees)
+    }
+}
+
 /// The value of a climate table's curve at a latitude, and its slope per
 /// degree of the latitude's magnitude. The curve passes through the knots as
 /// a monotone cubic (PCHIP, Fritsch–Butland tangents), mirrored at the equator
@@ -1607,12 +1636,12 @@ fn low_cloud(total_water_g_kg: f32, surface_air_temperature_c: f32, lifted_m: f3
 // where it rains, at indices 0.05, 0.10, …, 0.95, over 512 seeded worlds,
 // each sampled across its surface at a different time as the 64 of
 // `procedural_rain_rates_follow_observed_ocean_rain_rates` in
-// crates/game/tests/tuning.rs are: 42 749 of 294 912 samples rain, the
-// largest index is 0.968, and 26 exceed 0.95. Keep these synchronized with
+// crates/game/tests/tuning.rs are: 31 583 of 294 912 samples rain, the
+// largest index is 0.966, and 22 exceed 0.95. Keep these synchronized with
 // `crates/browser/src/shader/components/environment.wgsl`.
 const RAIN_INDEX_NORMAL_SCORES: [f32; 19] = [
-    -1.751, -1.389, -1.155, -0.955, -0.777, -0.618, -0.459, -0.307, -0.154, 0.015, 0.191, 0.377,
-    0.586, 0.839, 1.138, 1.485, 1.882, 2.426, 3.235,
+    -1.762, -1.414, -1.163, -0.962, -0.788, -0.626, -0.473, -0.317, -0.161, 0.015, 0.201, 0.399,
+    0.627, 0.869, 1.141, 1.464, 1.837, 2.373, 3.196,
 ];
 const RAIN_INDEX_KNOT_SPACING: f32 = 0.05;
 // Published: Kedem and Chiu's (1987, Proc. Natl. Acad. Sci. 84) lognormal
@@ -1628,7 +1657,7 @@ const OCEAN_RAIN_RATE_LOG_DEVIATION: f32 = 1.901;
 /// clouds gain the depth that sets a rate, and the observed rates are means
 /// over areas larger than the weather resolves, which understate the heaviest
 /// rain. Above the top knot the score holds, so the rate stays at the
-/// population's top fitted quantile, about 110 mm/h, standing in for a
+/// population's top fitted quantile, about 100 mm/h, standing in for a
 /// saturation that no source gives within natural rates; ring-wave roughness
 /// is measured only up to 50 mm/h.
 ///
@@ -2004,7 +2033,11 @@ fn world_environment_and_hull_fit(
         scalar_time,
         vector_time,
     );
-    let weather = derive_weather(primary, climate, celestial);
+    let weather = derive_weather(
+        primary,
+        weather_climate_conditions(celestial.geographic_latitude_degrees),
+        celestial,
+    );
     let tidal_sample = procedural_tidal_sample(world_geometry, match_seed, position_m);
     let tide = tidal_sample.conditions;
     let water_height_m = tide_height_m(tide, celestial);
@@ -2297,7 +2330,7 @@ pub fn procedural_weather(
 ) -> ProceduralWeather {
     let celestial =
         world_celestial_conditions(world_geometry, tick as f64 * TICK_SECONDS, position_m);
-    let climate = world_climate_conditions(celestial.geographic_latitude_degrees);
+    let climate = weather_climate_conditions(celestial.geographic_latitude_degrees);
     let scalar_time = scalar_field_time_coordinates(tick);
     let vector_time = vector_field_time_coordinates(world_geometry, tick);
     derive_weather(
@@ -5017,13 +5050,15 @@ mod tests {
             "cross covariance {}",
             cross_sum / SAMPLE_COUNT as f32,
         );
+        // A Weibull within this test's mean band and shape band peaks at
+        // 4.3–5.9 m/s.
         let mode_bin = speed_bins
             .iter()
             .enumerate()
             .max_by_key(|(_, count)| *count)
             .unwrap()
             .0;
-        assert!((5..=7).contains(&mode_bin), "mode bin {mode_bin}");
+        assert!((4..=6).contains(&mode_bin), "mode bin {mode_bin}");
         assert!(speed_bins[0] > 0);
         assert!(speed_bins[6] > speed_bins[12]);
         assert!(speed_bins[12] > speed_bins[18]);
