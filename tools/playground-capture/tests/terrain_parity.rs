@@ -8,8 +8,8 @@ use std::{
 use game::{
     OceanWaveForcing, Swell, Waterplane, background_swell, broad_landform_elevation_m,
     celestial_disc_visibility_at_height, celestial_lighting, celestial_lighting_at_height,
-    hull_wave_fit, ocean_wave_state, procedural_solid_surface_elevation_m,
-    procedural_terrain_elevation_m, procedural_water_depth_m, procedural_world_environment,
+    hull_wave_fit, ocean_wave_state, procedural_ground_elevation_m, procedural_terrain_elevation_m,
+    procedural_water_depth_m, procedural_world_environment,
     procedural_world_environment_interpolated, world_celestial_conditions,
 };
 use rapier2d_f64::glamx::Vec2 as Vector;
@@ -3507,11 +3507,11 @@ fn baked_sea_ice_differs_from_direct_less_than_a_half_pixel_pan() {
     // coldest season's ice edge, where the bake's freeze mask ends, in pixels
     // of boat-zoom and 2.4 km views 1080 pixels high.
     for (world_time, (camera_x_m, camera_y_m), view_height_m) in [
-        ("15595200", (7_100.0, 29_055.0), 240.0),
-        ("15595200", (7_100.0, 29_600.0), 240.0),
-        ("15595200", (7_100.0, 29_000.0), 2_400.0),
-        ("5529600", (4_878.0, 23_000.0), 240.0),
-        ("5529600", (4_878.0, 23_000.0), 2_400.0),
+        ("15595200", (7_100.0, 28_795.0), 240.0),
+        ("15595200", (7_100.0, 29_340.0), 240.0),
+        ("15595200", (7_100.0, 28_740.0), 2_400.0),
+        ("5529600", (4_878.0, 21_330.0), 240.0),
+        ("5529600", (4_878.0, 21_650.0), 2_400.0),
     ] {
         let pixel_m = view_height_m / 1080.0;
         let render = |label, diagnostic, camera_x_m: f32, arguments: &[&str]| {
@@ -4180,14 +4180,7 @@ fn rendered_sea_ice_matches_the_authoritative_solid_surface() {
             bedrock < 0.0 && sample.surface_climate.polar_ice_closure > 0.5
         })
         .expect("winter polar region should contain sea ice");
-    let sample = procedural_world_environment(world, SEED, tick, position_m);
-    let solid_surface = procedural_solid_surface_elevation_m(
-        world,
-        SEED,
-        position_m,
-        sample.climate.annual_mean_air_temperature_c,
-        sample.surface_climate.water_temperature_c,
-    );
+    let solid_surface = procedural_ground_elevation_m(world, SEED, world_time_seconds, position_m);
     let actual = render_diagnostic_image_at(
         world,
         position_m,

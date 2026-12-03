@@ -5,7 +5,7 @@ use game::{
     celestial_lighting_at_height, climate_surface, current_500_hpa_air_temperature_c,
     current_air_temperature_c, derive_weather, dinghy_parameters, match_environment, moon_phase,
     procedural_atmosphere_primary as procedural_atmosphere_primary_in_world,
-    procedural_cloud_cover as procedural_cloud_cover_in_world,
+    procedural_cloud_cover as procedural_cloud_cover_in_world, procedural_ground_elevation_m,
     procedural_match_environment as procedural_match_environment_in_world,
     procedural_solid_surface_elevation_m as procedural_solid_surface_elevation_m_in_world,
     procedural_terrain_elevation_m as procedural_terrain_elevation_m_in_world,
@@ -2993,26 +2993,58 @@ fn temperate_winter_climate_retains_snow_beyond_sea_ice() {
 }
 
 #[test]
-fn winter_sea_ice_has_a_polar_core_without_a_zonal_edge_at_68_degrees() {
-    let surface = |latitude| {
-        climate_surface(
-            world_climate_conditions(latitude),
-            CelestialConditions {
-                geographic_latitude_degrees: latitude,
-                celestial_latitude_degrees: latitude,
-                season_phase: 0.175,
-                day_phase: 0.5,
-                lunar_longitude_phase: 0.0,
-            },
-            4.0,
-            0.0,
-            0.0,
-            -100.0,
-        )
+fn polar_sea_ice_covers_the_observed_share_of_the_sea_in_late_winter_and_summer() {
+    // NOAA OISST v2 1991–2020 ice concentration, the zonal ocean mean averaged
+    // over the hemispheres with ocean at that latitude, the southern calendar
+    // shifted by six months: latitude, late winter (February–March) and late
+    // summer (August–September).
+    let observed = [
+        (60.0, 0.30, 0.00),
+        (65.0, 0.58, 0.05),
+        (70.0, 0.77, 0.19),
+        (75.0, 0.84, 0.39),
+        (80.0, 0.90, 0.57),
+        (85.0, 0.99, 0.90),
+    ];
+    let world = WorldGeometry::default();
+    let epoch_phase = world_celestial_conditions(0.0).season_phase;
+    let world_time_seconds = |season_phase: f32| {
+        f64::from((season_phase - epoch_phase).rem_euclid(1.0)) * 365.0 * 86_400.0
     };
-
-    assert!(surface(68.0).polar_ice_closure < 0.05);
-    assert!(surface(72.0).polar_ice_closure > 0.95);
+    for (latitude, late_winter, late_summer) in observed {
+        let mut sea = 0;
+        let mut frozen = [0, 0];
+        for seed in terrain_population_seeds(16) {
+            for hemisphere in [-1.0, 1.0] {
+                for longitude_index in 0..64 {
+                    let position = Vector::new(
+                        (world.width_m() as f32) * (longitude_index as f32 / 64.0 - 0.5),
+                        hemisphere * (world.height_m() as f32) * latitude / 180.0,
+                    );
+                    if procedural_terrain_elevation_m_in_world(world, seed, position) >= 0.0 {
+                        continue;
+                    }
+                    sea += 1;
+                    // The southern seasons lag the northern by half a year.
+                    let southern_lag = if hemisphere < 0.0 { 0.5 } else { 0.0 };
+                    for (season, season_phase) in [0.195, 0.695].into_iter().enumerate() {
+                        let time_seconds = world_time_seconds(season_phase + southern_lag);
+                        if procedural_ground_elevation_m(world, seed, time_seconds, position) >= 0.0
+                        {
+                            frozen[season] += 1;
+                        }
+                    }
+                }
+            }
+        }
+        for (frozen, observed_share) in frozen.into_iter().zip([late_winter, late_summer]) {
+            let share = frozen as f32 / sea as f32;
+            assert!(
+                (share - observed_share).abs() <= 0.15,
+                "{latitude}°: {share:.2} of {sea} sea points frozen, observed {observed_share}",
+            );
+        }
+    }
 }
 
 #[test]
@@ -3223,24 +3255,10 @@ fn cold_surface_water_freezes_over_shallow_and_deep_ocean() {
 fn polar_ice_front_has_frozen_and_open_deep_water_at_one_latitude() {
     let world = WorldGeometry::default();
     let seed = 0x5eed;
+    let epoch_phase = world_celestial_conditions(0.0).season_phase;
+    let winter_seconds = f64::from((0.09 - epoch_phase).rem_euclid(1.0)) * 365.0 * 86_400.0;
     let mixed_latitude = (65..90).find(|latitude| {
         let latitude = *latitude as f32;
-        let climate = world_climate_conditions(latitude);
-        let water_temperature_c = climate_surface(
-            climate,
-            CelestialConditions {
-                geographic_latitude_degrees: latitude,
-                celestial_latitude_degrees: latitude,
-                season_phase: 0.09,
-                day_phase: 0.5,
-                lunar_longitude_phase: 0.0,
-            },
-            4.0,
-            0.0,
-            0.0,
-            -1_000.0,
-        )
-        .water_temperature_c;
         let mut frozen_deep_water = 0;
         let mut open_deep_water = 0;
 
@@ -3253,13 +3271,7 @@ fn polar_ice_front_has_frozen_and_open_deep_water_at_one_latitude() {
             if bedrock > -1_000.0 {
                 continue;
             }
-            let solid = procedural_solid_surface_elevation_m_in_world(
-                world,
-                seed,
-                position,
-                climate.annual_mean_air_temperature_c,
-                water_temperature_c,
-            );
+            let solid = procedural_ground_elevation_m(world, seed, winter_seconds, position);
             if solid >= 0.0 {
                 frozen_deep_water += 1;
             } else {

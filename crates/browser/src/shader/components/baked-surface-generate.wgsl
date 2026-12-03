@@ -107,9 +107,11 @@ fn baked_surface_values_at(position_m: vec2<f32>, spacing_m: f32) -> BakedSurfac
     values.lighting_gradient = lit_terrain_gradient(terrain) - terrain.gradient;
     // Sea ice follows the season per pixel and shows where water is below
     // -1 °C, so texels hold its detail where the coldest season brings water
-    // below that anywhere within the bilinear stencil's reach. Coldest water,
-    // with its maritime anomaly, changes by at most 3.1 °C per degree of
-    // latitude, near 83°.
+    // below that anywhere within the bilinear stencil's reach. Along latitude,
+    // coldest water with its maritime anomaly changes by at most the coldest
+    // season's slope plus the anomaly scale's slope times the cluster noise's
+    // largest magnitude, 1: 1.6 °C per degree near 82.5°, where the scale's
+    // polar taper is steepest and the coldest season is flat.
     let stencil_reach_m = 2.0 * spacing_m;
     let maritime_scale = maritime_temperature_scale_c(climate);
     let coldest_water_c = water_temperature_c_at_season(
@@ -119,7 +121,7 @@ fn baked_surface_values_at(position_m: vec2<f32>, spacing_m: f32) -> BakedSurfac
         + maritime_scale * bedrock.cluster.value;
     let reach_c = stencil_reach_m * (
         maritime_scale * length(bedrock.cluster.gradient)
-            + 3.2 * 180.0 * scene.inverse_world_size_m.y
+            + 1.7 * 180.0 * scene.inverse_world_size_m.y
     );
     let holds_sea_ice = coldest_water_c - reach_c < -1.0 || EVALUATE_ALL_BRANCHES;
     let ice_amount = select(0.0, clamp(iced.ice_amount, 0.0, 1.0), above_sea);

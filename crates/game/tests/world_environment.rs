@@ -1,10 +1,10 @@
 use game::{
-    ClimateConditions, celestial_orbit, cloud_field_time_coordinates, current_air_temperature_c,
-    dinghy_parameters, procedural_atmosphere_primary, procedural_match_environment,
-    procedural_world_environment, scalar_field_time_coordinates,
-    scalar_field_time_coordinates_interpolated, vector_field_time_coordinates,
-    vector_field_time_coordinates_interpolated, world_celestial_conditions,
-    world_climate_conditions,
+    CelestialConditions, ClimateConditions, celestial_orbit, climate_surface,
+    cloud_field_time_coordinates, current_air_temperature_c, dinghy_parameters,
+    procedural_atmosphere_primary, procedural_match_environment, procedural_world_environment,
+    scalar_field_time_coordinates, scalar_field_time_coordinates_interpolated,
+    vector_field_time_coordinates, vector_field_time_coordinates_interpolated,
+    world_celestial_conditions, world_climate_conditions,
 };
 use physics::glamx::Vec2 as Vector;
 use simulation::{TICKS_PER_SECOND, WorldGeometry};
@@ -115,6 +115,54 @@ fn latitude_calibrates_equatorial_temperate_and_polar_climate() {
     assert!((temperate.diurnal_temperature_range_c - 6.1).abs() < 0.2);
     assert!((subpolar.diurnal_temperature_range_c - 4.5).abs() < 0.2);
     assert!((pole.diurnal_temperature_range_c - 2.5).abs() < 0.2);
+
+    let water_temperature_c = |latitude: f32, season_phase: f32| {
+        climate_surface(
+            world_climate_conditions(latitude),
+            CelestialConditions {
+                geographic_latitude_degrees: latitude,
+                celestial_latitude_degrees: latitude,
+                season_phase,
+                day_phase: 0.5,
+                lunar_longitude_phase: 0.0,
+            },
+            8.0,
+            0.0,
+            0.0,
+            -100.0,
+        )
+        .water_temperature_c
+    };
+    // NOAA OISST v2 1991–2020 zonal ocean means, both hemispheres averaged
+    // with the southern calendar shifted by six months: late winter
+    // (February–March, season phase 0.195) and late summer (August–September).
+    for (latitude, late_winter_c, late_summer_c) in [
+        (20.0, 23.7, 27.3),
+        (40.0, 12.1, 19.7),
+        (50.0, 5.3, 10.7),
+        (60.0, 1.4, 6.5),
+    ] {
+        let winter_c = water_temperature_c(latitude, 0.195);
+        let summer_c = water_temperature_c(latitude, 0.695);
+        assert!(
+            (winter_c - late_winter_c).abs() < 1.0,
+            "{latitude}°: late-winter water {winter_c} °C",
+        );
+        assert!(
+            (summer_c - late_summer_c).abs() < 1.0,
+            "{latitude}°: late-summer water {summer_c} °C",
+        );
+    }
+    // The sea surface stays at seawater's freezing point under sea ice.
+    for latitude in 0..=90 {
+        for season in 0..100 {
+            let water_c = water_temperature_c(latitude as f32, season as f32 / 100.0);
+            assert!(
+                water_c >= -1.8,
+                "{latitude}° at season {season}%: water {water_c} °C"
+            );
+        }
+    }
 }
 
 #[test]

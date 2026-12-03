@@ -557,6 +557,16 @@ const CLIMATE_DIURNAL_RANGE_C: array<f32, 10> = array<f32, 10>(
 const MARINE_DIURNAL_RANGE_C: array<f32, 10> = array<f32, 10>(
     0.21, 0.23, 0.24, 0.19, 0.12, 0.11, 0.26, 0.43, 0.38, 0.29,
 );
+// Mirror `WATER_ANNUAL_MEAN_C`, `WATER_SEASONAL_RANGE_C` and
+// `SEAWATER_FREEZING_POINT_C` in crates/game/src/lib.rs, which record their
+// calibration.
+const WATER_ANNUAL_MEAN_C: array<f32, 10> = array<f32, 10>(
+    27.8, 27.65, 25.55, 21.65, 15.4, 7.75, 3.6, -1.5, -2.65, -2.95,
+);
+const WATER_SEASONAL_RANGE_C: array<f32, 10> = array<f32, 10>(
+    0.0, 2.15, 3.7, 6.25, 7.75, 5.9, 5.4, 4.4, 2.55, 1.95,
+);
+const SEAWATER_FREEZING_POINT_C: f32 = -1.8;
 const DIURNAL_THERMAL_TIME_CONSTANT_DAYS: f32 = 4.0 / 24.0;
 const DIURNAL_DAYLIGHT_HARMONIC_SATURATION: f32 = 0.05;
 const TEMPERATURE_ANOMALY_P99_C: array<f32, 10> = array<f32, 10>(
@@ -1335,18 +1345,14 @@ fn water_temperature_c_from_climate(climate: SurfaceClimateSample) -> f32 {
     return water_temperature_c_at_season(climate, scene.seasonal_phase_factors.w);
 }
 
+// Mirrors `seasonal_water_temperature_c` in crates/game/src/lib.rs: the sea's
+// temperature, below freezing where sea ice holds its deficit.
 // `water_season` is the water's seasonal phase factor, between -1 and 1.
 fn water_temperature_c_at_season(climate: SurfaceClimateSample, water_season: f32) -> f32 {
-    let normalized_latitude = clamp(abs(climate.latitude_degrees) / 90.0, 0.0, 1.0);
-    let polar_fraction = pow(normalized_latitude, 1.5);
-    let annual_temperature_c = 27.0 - 45.0 * polar_fraction;
-    let seasonal_temperature_range_c = 3.0 + 41.0 * pow(polar_fraction, 0.9);
-    let maritime_moderation_c = 65.0 * (
-        pow(normalized_latitude, 1.5) - pow(normalized_latitude, 2.6)
-    );
-    return annual_temperature_c
-        + maritime_moderation_c
-        + 0.28 * seasonal_temperature_range_c * climate.seasonal_latitude_factor * water_season;
+    let hemisphere = select(1.0, -1.0, climate.latitude_degrees < 0.0);
+    return climate_latitude_curve(WATER_ANNUAL_MEAN_C, climate.latitude_degrees).x
+        + 0.5 * climate_latitude_curve(WATER_SEASONAL_RANGE_C, climate.latitude_degrees).x
+            * hemisphere * water_season;
 }
 
 fn climate_moisture_support_from_water_vapor(
@@ -1990,16 +1996,22 @@ fn cloud_weather_from_atmosphere_and_upper_air(
         1.0,
     );
     // The lagged diurnal response peaks in the afternoon; convection over
-    // water needs water warmer than the air above it.
+    // water needs open water warmer than the air above it, since sea ice
+    // insulates the air from the water beneath. Compromise: the open share is
+    // that of water at the climate's temperature, without the seeded anomaly
+    // that places the ice, so near the ice edge cumulus ignore where the ice
+    // lies: they stay off the water it leaves open and can form over its
+    // outlying floes.
     weather.land_heating = smoothstep(
         0.0,
         0.5,
         atmosphere.climate.diurnal_temperature_factor,
     );
-    weather.sea_warming = smoothstep(
+    let water_temperature_c = water_temperature_c_from_climate(atmosphere.climate);
+    weather.sea_warming = smoothstep(-2.0, 0.0, water_temperature_c) * smoothstep(
         -0.5,
         2.0,
-        water_temperature_c_from_climate(atmosphere.climate) - air_temperature_c,
+        max(water_temperature_c, SEAWATER_FREEZING_POINT_C) - air_temperature_c,
     );
     weather.regional = regional_cloud_drivers_from_atmosphere(
         atmosphere,
