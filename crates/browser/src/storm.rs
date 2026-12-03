@@ -60,15 +60,15 @@ mod tests {
         let mut a = StormField::default();
         let mut b = StormField::default();
         let p = [48_126.919_571_367_784, 463.973_433_833_122_5];
-        let first = a.events(g, 0x5eed, p, 1002.0, 1005.0);
+        let first = a.events(g, 0x5eed, p, 171.0, 174.0);
         b.events(g, 0x5eed, [0.0, 1_000_000.0], 12.0, 40.0);
-        let wrapped = b.events(g, 0x5eed, [p[0] - g.width_m(), p[1]], 1002.0, 1005.0);
+        let wrapped = b.events(g, 0x5eed, [p[0] - g.width_m(), p[1]], 171.0, 174.0);
         assert!(
             !first.is_empty(),
             "natural convective-weather fixture must produce a channel"
         );
         assert_eq!(first, wrapped);
-        assert_eq!(first, a.events(g, 0x5eed, p, 1002.0, 1005.0));
+        assert_eq!(first, a.events(g, 0x5eed, p, 171.0, 174.0));
     }
     #[test]
     fn low_frame_rate_does_not_skip_arriving_thunder() {

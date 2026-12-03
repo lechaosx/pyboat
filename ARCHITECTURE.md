@@ -188,10 +188,16 @@ and verification details.
   cloud and rain vary continuously as air cools through freezing.
 - **[Implicit]** Total water scales with saturation at its air mass's
   temperature, without the daily cycle.
+- **[Explicit]** The weather's surface air takes the temperature of the open
+  sea beneath or around it less the observed mean air–sea difference.
+- **[Explicit]** Sea ice insulates the air from the water, so over it the
+  weather's surface air takes the land climate's, blended with the air over
+  open water by the climate's open-water share. Compromise: the land climate
+  stands in for air over sea ice.
 - **[Implicit]** The weather's surface air follows the open ocean's daily
   temperature range, over islands too, since the weather has no land flag.
-- **[Implicit]** The ground keeps the land's daily temperature range: ground
-  temperature, snow, ground wetness and the thermals' warming.
+- **[Implicit]** The ground keeps the land climate: ground temperature, snow,
+  ground wetness and the thermals' warming.
 - **[Explicit]** Total water's ratio to saturation has the mean and spread of
   observed marine surface humidity by latitude.
 - **[Implicit]** Low cloud cover and cloud water come from a statistical cloud
@@ -216,6 +222,8 @@ and verification details.
 - **[Implicit]** Over land, afternoon thermals lift surface air to the top of a
   mixed layer that the day's warming grows against the free troposphere's
   stability, and rendered cumulus take their low cover from that air.
+- **[Explicit]** Rendered cumulus over land organise with the instability of
+  the land's air, which the day heats; over water, with the weather's.
 - **[Explicit]** Convective gusts use the resolved ascent, not the afternoon
   thermals, so gameplay wind does not depend on them.
 - **[Implicit]** Authoritative low cloud and rain use the resolved ascent; the
@@ -932,8 +940,8 @@ and verification details.
 | Bake memory | How the baked surface's colour and height textures shrink: on integrated GPUs with a small dedicated memory carve-out they spill out of video memory, so views that read the bed, such as storms over shallow water, cost more |
 | Stratus calibration | Whether thick stratus matches measured transmittance, given how uncertain the conversion from measured cloud thickness to optical depth is |
 | Subtropical low cloud | How low cloud under the subtropical highs reaches observed stratocumulus amounts, which follow the lower troposphere's stability (Klein and Hartmann 1993) that the model lacks |
-| Midlatitude low cloud | How low cloud over the 40–60° oceans reaches observed amounts, where CALIPSO sees low-cloud amounts exceeding 0.6 (Chepfer et al. 2010): whether it needs cold air flowing over warmer water and the lower troposphere's stability, which the model lacks. Both depend on the air temperature over the sea, so they need a marine air temperature first |
-| Marine air temperature | Whether the weather's surface air over the sea should follow the ocean's seasonal cycle: it takes the land climate's seasonal range, several times the sea's at midlatitudes, so it runs far colder than the sea in winter and warmer in summer, where observed air stays slightly colder than the sea year-round. Latitude climate caricatures land temperatures by product decision |
+| Midlatitude low cloud | How low cloud over the 40–60° oceans reaches observed amounts, where CALIPSO sees low-cloud amounts exceeding 0.6 (Chepfer et al. 2010): whether it needs cold air flowing over warmer water and the lower troposphere's stability, which the model lacks. In summer the deck over these seas thins under the cooler, more stable marine air, where observed summer midlatitude oceans are cloudier, with stratus the model lacks. Cold air over warmer water also needs the marine air's spread (see Marine air temperature). These seas also rain less often than the 0–30° seas, while at 2011–2020 MERRA-2 open-ocean points they rain about as often (0.26 of hours at 0.1 mm/h or more, against 0.24) |
+| Marine air temperature | Whether the weather's air over the sea should take the marine air's day-to-day spread: its seeded anomaly keeps the land's, several times the open ocean's hourly spread in MERRA-2. The sea would pin the surface air while the air mass above keeps its anomaly, so cold air masses over the sea would become unstable, as cold-air outbreaks are. Mid-basin points understate the spread near continents, so its calibration needs zonal data such as ERA5's daily fields |
 | Grazing deck light | Whether decks need sunlight entering through their breaks and edges while the Sun is near the canopy's level, where a plane-parallel layer passes almost none |
 | Vertical cloud structure | How the model gains cloud depth, entrainment and upper-air humidity, which rain onset and optical depth need |
 | Glare | Whether intraocular scatter, CIE 180:2010's glare spread function pooled on the adapting field's grid, should veil the view around glint and snow, and whether adaptation should respond to their luminance |

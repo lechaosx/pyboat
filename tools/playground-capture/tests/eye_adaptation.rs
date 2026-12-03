@@ -284,7 +284,7 @@ fn a_view_under_a_deck_adapts_to_its_light_and_stays_darker() {
     let arguments = view(
         "scene_neutral",
         ["160", "100"],
-        ["13500", "-14800", "480"],
+        ["17000", "-3000", "480"],
         "63037",
     );
     let shaded = capture("deck-shaded", &arguments);

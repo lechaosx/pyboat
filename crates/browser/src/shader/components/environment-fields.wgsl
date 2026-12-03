@@ -38,7 +38,10 @@ fn procedural_environment_field_sample(position_m: vec2<f32>) -> EnvironmentFiel
     return EnvironmentFieldSample(
         atmosphere,
         resolved_surface_wind_gradient_at(position_m, atmosphere.pressure),
-        surface_glide_conditions(surface, climate_air_temperature_gradient_at(position_m)),
+        surface_glide_conditions(
+            surface,
+            climate_air_temperature_gradient_at(position_m, surface.climate),
+        ),
         upper_air_temperature,
         surface_tide_sample_at(position_m),
     );

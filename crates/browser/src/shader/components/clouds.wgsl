@@ -233,29 +233,25 @@ const CUMULUS_HIGHEST_COVER: f32 = 0.5;
 // land in the afternoon, under whatever sunlight the deck lets through, or
 // over open water warmer than the air.
 fn cumulus_cover(weather: CloudWeatherSample) -> f32 {
-    let convection = smoothstep(0.12, 0.68, weather.instability)
-        * (1.0 - 0.90 * weather.stratiform);
     let canopy = regional_canopy_conditions(weather);
     let canopy_sunlight = mix(
         1.0,
         1.0 - two_stream_reflectance((1.0 - CLOUD_ASYMMETRY) * canopy.mean_optical_thickness),
         canopy.sky_fraction,
     );
-    let surface_heating = mix(
-        weather.sea_warming,
-        weather.land_heating * canopy_sunlight,
-        weather.land_fraction,
-    );
     // Over the sea, cumulus venting holds the mixed layer near its
     // condensation level, so the resolved ascent lifts its air.
-    let low_coverage = mix(weather.low_coverage, weather.thermal_coverage, weather.land_fraction);
     // 0.7 is the share of low cover that convection organises into cells, and
     // cover saturates smoothly toward half the sky. Compromise: in the current
     // climate thermals lift heated land air past its condensation level, so
     // land heating, this share, and the saturation set the onset and amount
     // there, standing in for the cumulus fraction that the cloud layer's mass
     // flux would set.
-    let organised = 0.7 * low_coverage * convection * surface_heating;
+    let organised = 0.7 * (1.0 - 0.90 * weather.stratiform) * mix(
+        weather.low_coverage * weather.sea_convection,
+        weather.thermal_coverage * weather.land_convection * canopy_sunlight,
+        weather.land_fraction,
+    );
     return CUMULUS_HIGHEST_COVER * tanh(organised / CUMULUS_HIGHEST_COVER);
 }
 

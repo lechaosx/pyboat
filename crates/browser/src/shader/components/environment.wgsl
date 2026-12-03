@@ -557,9 +557,9 @@ const CLIMATE_DIURNAL_RANGE_C: array<f32, 10> = array<f32, 10>(
 const MARINE_DIURNAL_RANGE_C: array<f32, 10> = array<f32, 10>(
     0.21, 0.23, 0.24, 0.19, 0.12, 0.11, 0.26, 0.43, 0.38, 0.29,
 );
-// Mirror `WATER_ANNUAL_MEAN_C`, `WATER_SEASONAL_RANGE_C` and
-// `SEAWATER_FREEZING_POINT_C` in crates/game/src/lib.rs, which record their
-// calibration.
+// Mirror `WATER_ANNUAL_MEAN_C`, `WATER_SEASONAL_RANGE_C`,
+// `SEAWATER_FREEZING_POINT_C` and `MARINE_AIR_SEA_DIFFERENCE_C` in
+// crates/game/src/lib.rs, which record their calibration.
 const WATER_ANNUAL_MEAN_C: array<f32, 10> = array<f32, 10>(
     27.8, 27.65, 25.55, 21.65, 15.4, 7.75, 3.6, -1.5, -2.65, -2.95,
 );
@@ -567,6 +567,7 @@ const WATER_SEASONAL_RANGE_C: array<f32, 10> = array<f32, 10>(
     0.0, 2.15, 3.7, 6.25, 7.75, 5.9, 5.4, 4.4, 2.55, 1.95,
 );
 const SEAWATER_FREEZING_POINT_C: f32 = -1.8;
+const MARINE_AIR_SEA_DIFFERENCE_C: f32 = 1.27;
 const DIURNAL_THERMAL_TIME_CONSTANT_DAYS: f32 = 4.0 / 24.0;
 const DIURNAL_DAYLIGHT_HARMONIC_SATURATION: f32 = 0.05;
 const TEMPERATURE_ANOMALY_P99_C: array<f32, 10> = array<f32, 10>(
@@ -724,19 +725,36 @@ fn weather_diurnal_temperature_range_c(climate: SurfaceClimateSample) -> f32 {
 }
 
 // Mirrors `climate_air_temperature_gradient_c_per_m` in crates/game/src/lib.rs.
-fn climate_air_temperature_gradient_at(position_m: vec2<f32>) -> vec2<f32> {
-    let latitude_degrees = surface_latitude_degrees_at(position_m);
+fn climate_air_temperature_gradient_at(
+    position_m: vec2<f32>,
+    climate: SurfaceClimateSample,
+) -> vec2<f32> {
+    let latitude_degrees = climate.latitude_degrees;
     let seasonal_range = climate_latitude_curve(CLIMATE_SEASONAL_RANGE_C, latitude_degrees);
     let seasonal_fraction = min(abs(latitude_degrees) / 45.0, 1.0);
     let seasonal_factor_slope = 6.0 * seasonal_fraction * (1.0 - seasonal_fraction) / 45.0;
     let seasonal_gradient_c_per_degree = 0.5 * scene.seasonal_phase_factors.x
         * (seasonal_range.y * smoothstep(0.0, 45.0, abs(latitude_degrees))
             + seasonal_range.x * seasonal_factor_slope);
+    let latitude_gradient_degrees_per_m = degrees(surface_latitude_gradient_rad_per_m_at(position_m));
+    let land_gradient = climate_latitude_curve_gradient_y_per_m_at(CLIMATE_ANNUAL_MEAN_C, position_m)
+        + seasonal_gradient_c_per_degree * latitude_gradient_degrees_per_m;
+    let water_gradient = climate_latitude_curve_gradient_y_per_m_at(WATER_ANNUAL_MEAN_C, position_m)
+        + 0.5 * climate_latitude_curve(WATER_SEASONAL_RANGE_C, latitude_degrees).y
+            * scene.seasonal_phase_factors.w * latitude_gradient_degrees_per_m;
+    let land = climate.annual_mean_air_temperature_c
+        + 0.5 * climate.seasonal_temperature_range_c
+            * climate.seasonal_latitude_factor
+            * scene.seasonal_phase_factors.x;
+    let water = water_temperature_c_from_climate(climate);
+    let open_fraction = clamp((water + 2.0) / 2.0, 0.0, 1.0);
+    let surface_water_gradient = select(0.0, water_gradient, water > SEAWATER_FREEZING_POINT_C);
     return vec2<f32>(
         0.0,
-        climate_latitude_curve_gradient_y_per_m_at(CLIMATE_ANNUAL_MEAN_C, position_m)
-            + seasonal_gradient_c_per_degree
-                * degrees(surface_latitude_gradient_rad_per_m_at(position_m)),
+        land_gradient
+            + 3.0 * open_fraction * (1.0 - open_fraction) * water_gradient
+                * (max(water, SEAWATER_FREEZING_POINT_C) - MARINE_AIR_SEA_DIFFERENCE_C - land)
+            + smoothstep(-2.0, 0.0, water) * (surface_water_gradient - land_gradient),
     );
 }
 
@@ -1169,8 +1187,8 @@ fn low_cloud(
 // crates/game/src/lib.rs maps it; keep the two and their constants
 // synchronized.
 const RAIN_INDEX_NORMAL_SCORES: array<f32, 19> = array<f32, 19>(
-    -1.762, -1.414, -1.163, -0.962, -0.788, -0.626, -0.473, -0.317, -0.161, 0.015, 0.201, 0.399,
-    0.627, 0.869, 1.141, 1.464, 1.837, 2.373, 3.196,
+    -1.769, -1.395, -1.151, -0.952, -0.779, -0.618, -0.466, -0.307, -0.147, 0.021, 0.204, 0.405,
+    0.629, 0.869, 1.120, 1.431, 1.814, 2.385, 3.204,
 );
 const RAIN_INDEX_KNOT_SPACING: f32 = 0.05;
 const OCEAN_RAIN_RATE_LOG_MEAN: f32 = -1.438;
@@ -1249,7 +1267,8 @@ fn surface_water_vapor_field_from_noise(
     let climate_temperature_c = climate.annual_mean_air_temperature_c
         + 0.5 * climate.seasonal_temperature_range_c
             * climate.seasonal_latitude_factor
-            * scene.seasonal_phase_factors.x;
+            * scene.seasonal_phase_factors.x
+        + marine_air_climate_offset_c(climate);
     let ratio = latitude_curve_value(
         WATER_VAPOR_SATURATION_RATIO_MEAN,
         climate.latitude_degrees,
@@ -1289,9 +1308,9 @@ fn surface_current_air_temperature_c_from_atmosphere(
 }
 
 // The weather's surface air temperature. It offsets the land climate's air,
-// which the scene shader also computes for the ground and snow: built from the
-// weather's daily range directly, it raised the forced scene shader's register
-// use enough to cost it occupancy.
+// which the scene shader also computes for the ground and snow, by the
+// weather's daily range and `marine_air_climate_offset_c`: built whole, it
+// raised the forced scene shader's register use enough to cost it occupancy.
 fn weather_air_temperature_c_from_atmosphere(
     surface_anomaly_c: f32,
     climate: SurfaceClimateSample,
@@ -1299,7 +1318,21 @@ fn weather_air_temperature_c_from_atmosphere(
     return surface_current_air_temperature_c_from_atmosphere(surface_anomaly_c, climate)
         + 0.5 * (weather_diurnal_temperature_range_c(climate)
             - climate.diurnal_temperature_range_c)
-            * climate.diurnal_temperature_factor;
+            * climate.diurnal_temperature_factor
+        + marine_air_climate_offset_c(climate);
+}
+
+// The weather's surface air climate's departure from the land climate's air,
+// both without their daily cycle: `marine_air_climate_c` less
+// `seasonal_air_temperature_c` in crates/game/src/lib.rs.
+fn marine_air_climate_offset_c(climate: SurfaceClimateSample) -> f32 {
+    let land = climate.annual_mean_air_temperature_c
+        + 0.5 * climate.seasonal_temperature_range_c
+            * climate.seasonal_latitude_factor
+            * scene.seasonal_phase_factors.x;
+    let water = water_temperature_c_from_climate(climate);
+    return smoothstep(-2.0, 0.0, water)
+        * (max(water, SEAWATER_FREEZING_POINT_C) - MARINE_AIR_SEA_DIFFERENCE_C - land);
 }
 
 fn ground_temperature_c_from_anomaly(
@@ -1746,7 +1779,8 @@ fn regional_cloud_drivers_from_fields(
     let climate_air_temperature_c = climate.annual_mean_air_temperature_c
         + 0.5 * climate.seasonal_temperature_range_c
             * climate.seasonal_latitude_factor
-            * scene.seasonal_phase_factors.x;
+            * scene.seasonal_phase_factors.x
+        + marine_air_climate_offset_c(climate);
     let climate_water_vapor_g_kg = select(
         0.0,
         0.72 * water_vapor_saturation_capacity_g_kg(
@@ -1814,7 +1848,10 @@ fn cloud_weather_from_atmosphere(
         atmosphere,
         upper_air_temperature,
         resolved_surface_wind_gradient_at(position_m, atmosphere.pressure),
-        surface_glide_conditions(atmosphere, climate_air_temperature_gradient_at(position_m)),
+        surface_glide_conditions(
+            atmosphere,
+            climate_air_temperature_gradient_at(position_m, atmosphere.climate),
+        ),
     );
 }
 
@@ -1832,6 +1869,7 @@ fn cloud_weather_from_atmosphere_and_upper_air(
 ) -> CloudWeatherSample {
     if environment_feature_visibility().w <= 0.0 {
         return CloudWeatherSample(
+            0.0,
             0.0,
             0.0,
             0.0,
@@ -1951,9 +1989,11 @@ fn cloud_weather_from_atmosphere_and_upper_air(
     // longer holds. Compromise: the warming is taken from the full half range
     // below the daily mean, which overstates it where polar night's margins
     // damp the daily cycle. Compromise: the thermals lift the weather's air,
-    // which follows the open ocean's daily cycle. Compromise: only rendered
-    // cumulus take this lift, so afternoon land has no thermal low cloud or
-    // showers; ARCHITECTURE.md records why.
+    // which follows the open ocean's seasons and daily cycle, though the
+    // instability that organises them into cumulus is the land's air's, as
+    // `land_convection` takes it. Compromise: only rendered cumulus take this
+    // lift, so afternoon land has no thermal low cloud or showers;
+    // ARCHITECTURE.md records why.
     let diurnal_departure_c = 0.5 * atmosphere.climate.diurnal_temperature_range_c
         * atmosphere.climate.diurnal_temperature_factor;
     let daily_mean_air_temperature_c = air_temperature_c
@@ -1988,6 +2028,7 @@ fn cloud_weather_from_atmosphere_and_upper_air(
         max(lifted_m, mixed_layer_top_m),
     ).x;
     weather.rain = low.y;
+    weather.liquid_precipitation_share = liquid_precipitation_share(air_temperature_c);
     weather.stratiform = clamp(
         smoothstep(0.78, 1.05, relative_humidity)
             * (1.0 - instability)
@@ -2001,18 +2042,28 @@ fn cloud_weather_from_atmosphere_and_upper_air(
     // that of water at the climate's temperature, without the seeded anomaly
     // that places the ice, so near the ice edge cumulus ignore where the ice
     // lies: they stay off the water it leaves open and can form over its
-    // outlying floes.
-    weather.land_heating = smoothstep(
+    // outlying floes. Over land the instability that convection needs is that
+    // of the land's air, which the day heats, as the ground's; over water it
+    // is the weather's.
+    let land_air_temperature_c = surface_current_air_temperature_c_from_atmosphere(
+        surface_anomaly.value,
+        atmosphere.climate,
+    );
+    weather.land_convection = smoothstep(
         0.0,
         0.5,
         atmosphere.climate.diurnal_temperature_factor,
+    ) * smoothstep(
+        0.12,
+        0.68,
+        smoothstep(28.0, 48.0, land_air_temperature_c - upper_air_temperature.value),
     );
     let water_temperature_c = water_temperature_c_from_climate(atmosphere.climate);
-    weather.sea_warming = smoothstep(-2.0, 0.0, water_temperature_c) * smoothstep(
+    weather.sea_convection = smoothstep(-2.0, 0.0, water_temperature_c) * smoothstep(
         -0.5,
         2.0,
         max(water_temperature_c, SEAWATER_FREEZING_POINT_C) - air_temperature_c,
-    );
+    ) * smoothstep(0.12, 0.68, instability);
     weather.regional = regional_cloud_drivers_from_atmosphere(
         atmosphere,
         upper_air_temperature.broad_value,

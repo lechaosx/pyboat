@@ -134,6 +134,8 @@ const MARINE_DIURNAL_RANGE_C: [f32; 10] =
 // whose solid surface is frozen, over 256 seeds, 50–85° and every month (sum
 // 0.26 over the 96 latitude-months), with neither the coldest nor the
 // warmest season rising poleward from knot to knot.
+// The weather's air over open water follows them through
+// `marine_air_climate_c`.
 // Keep these tables synchronized with
 // `crates/browser/src/shader/components/environment.wgsl`.
 const WATER_ANNUAL_MEAN_C: [f32; 10] = [
@@ -142,6 +144,15 @@ const WATER_ANNUAL_MEAN_C: [f32; 10] = [
 const WATER_SEASONAL_RANGE_C: [f32; 10] = [0.0, 2.15, 3.7, 6.25, 7.75, 5.9, 5.4, 4.4, 2.55, 1.95];
 // Seawater's freezing point, at which the sea surface stays under sea ice.
 const SEAWATER_FREEZING_POINT_C: f32 = -1.8;
+// The sea surface's mean excess over the 2 m air above ice-free ocean, from
+// ERA5's 1991–2020 monthly means on a 2° grid (Copernicus CDS,
+// reanalysis-era5-single-levels-monthly-means): SST − T2M averaged with
+// cos(latitude) weights over every month's ocean cells (land–sea mask below
+// 0.5) with sea-ice concentration below 0.15. Its mean over latitude bands
+// ranges from 0.8 K at 40–60° to 1.44 K within 30° of the equator.
+// Keep it synchronized with
+// `crates/browser/src/shader/components/environment.wgsl`.
+const MARINE_AIR_SEA_DIFFERENCE_C: f32 = 1.27;
 // These speeds set noise-axis crossing times; they are gameplay evolution rates,
 // not air-parcel advection velocities or values scaled from Earth.
 const SURFACE_AIR_TEMPERATURE_EVOLUTION_SPEED_M_S: f32 = 5.4;
@@ -302,7 +313,8 @@ pub struct AtmospherePrimary {
     /// Magnitude of that wind's strain, the shear and stretching deformation
     /// of its velocity gradient.
     pub surface_wind_strain_per_s: f32,
-    /// Gradient of the climatological air temperature without its daily cycle.
+    /// Gradient of the weather's climatological surface air temperature
+    /// without its daily cycle.
     pub climate_air_temperature_gradient_c_per_m: Vector,
     pub regional: RegionalAtmosphere,
 }
@@ -999,13 +1011,39 @@ pub fn current_air_temperature_c(
     climate: ClimateConditions,
     conditions: CelestialConditions,
 ) -> f32 {
+    seasonal_air_temperature_c(climate, conditions)
+        + 0.5 * climate.diurnal_temperature_range_c * diurnal_temperature_factor(conditions)
+}
+
+/// `current_air_temperature_c` without its daily cycle.
+fn seasonal_air_temperature_c(climate: ClimateConditions, conditions: CelestialConditions) -> f32 {
     let latitude_factor = seasonal_latitude_factor(conditions.geographic_latitude_degrees);
     climate.annual_mean_air_temperature_c
         + 0.5
             * climate.seasonal_temperature_range_c
             * latitude_factor
             * seasonal_temperature_phase_factor(conditions)
-        + 0.5 * climate.diurnal_temperature_range_c * diurnal_temperature_factor(conditions)
+}
+
+/// The weather's surface air temperature without its daily cycle or anomaly.
+/// Air over open water takes the sea's temperature less their observed mean
+/// difference. Sea ice insulates the air from the water, so over it the air
+/// takes the land climate's; the open share of water at the climate's
+/// temperature blends the two. Air over islands takes it too, since the
+/// weather has no land flag. Compromises: near the winter ice edge, where
+/// observed air mixes that of open water and sea ice, the land climate stands
+/// in for air over sea ice, up to about 6 K off ERA5's zonal means at 60–70° in
+/// winter; and the open share leaves out `maritime_temperature_anomaly_c`,
+/// which places the ice, so around polar island clusters, whose water it
+/// warms, the air can take the land climate's over open water.
+/// `marine_air_climate_offset_c` in
+/// `crates/browser/src/shader/components/environment.wgsl` mirrors it.
+fn marine_air_climate_c(climate: ClimateConditions, conditions: CelestialConditions) -> f32 {
+    let land_c = seasonal_air_temperature_c(climate, conditions);
+    let water_c = seasonal_water_temperature_c(climate, conditions);
+    land_c
+        + (1.0 - water_freezing_potential(water_c))
+            * (water_c.max(SEAWATER_FREEZING_POINT_C) - MARINE_AIR_SEA_DIFFERENCE_C - land_c)
 }
 
 /// The seasonal temperature cycle's sine of the season, which lags the
@@ -1186,11 +1224,11 @@ pub fn world_climate_conditions(geographic_latitude_degrees: f32) -> ClimateCond
     }
 }
 
-/// The climate of the weather's surface air: the land climate with the open
-/// ocean's daily temperature range. Compromise: air over islands takes it too,
-/// since the weather has no land flag; their ground, snow and rendered
-/// thermals' warming keep the land's range.
-/// `weather_air_temperature_c_from_atmosphere` in
+/// The climate of the weather's surface air: the world's climate with the open
+/// ocean's daily temperature range, from which `derive_weather` takes the air
+/// over the sea. Compromise: air over islands takes it too, since the weather
+/// has no land flag; their ground, snow and rendered thermals' warming keep the
+/// land climate's. `weather_air_temperature_c_from_atmosphere` in
 /// `crates/browser/src/shader/components/environment.wgsl` mirrors it.
 pub fn weather_climate_conditions(geographic_latitude_degrees: f32) -> ClimateConditions {
     ClimateConditions {
@@ -1421,12 +1459,16 @@ fn seasonal_water_temperature_c(
     } else {
         1.0
     };
-    let water_phase = std::f64::consts::TAU * (f64::from(conditions.season_phase) - 0.425);
     climate.annual_mean_water_temperature_c
         + 0.5
             * climate.seasonal_water_temperature_range_c
             * hemisphere
-            * libm::sin(water_phase) as f32
+            * seasonal_water_phase_factor(conditions)
+}
+
+/// The sea's seasonal cycle's sine of the season, which lags the air's.
+fn seasonal_water_phase_factor(conditions: CelestialConditions) -> f32 {
+    libm::sin(std::f64::consts::TAU * (f64::from(conditions.season_phase) - 0.425)) as f32
 }
 
 fn water_ice_cover(bedrock_elevation_m: f32, effective_water_temperature_c: f32) -> f32 {
@@ -1667,12 +1709,12 @@ fn low_cloud(total_water_g_kg: f32, surface_air_temperature_c: f32, lifted_m: f3
 // where it rains, at indices 0.05, 0.10, …, 0.95, over 512 seeded worlds,
 // each sampled across its surface at a different time as the 64 of
 // `procedural_rain_rates_follow_observed_ocean_rain_rates` in
-// crates/game/tests/tuning.rs are: 31 583 of 294 912 samples rain, the
-// largest index is 0.966, and 22 exceed 0.95. Keep these synchronized with
+// crates/game/tests/tuning.rs are: 29 516 of 294 912 samples rain, the
+// largest index is 0.968, and 20 exceed 0.95. Keep these synchronized with
 // `crates/browser/src/shader/components/environment.wgsl`.
 const RAIN_INDEX_NORMAL_SCORES: [f32; 19] = [
-    -1.762, -1.414, -1.163, -0.962, -0.788, -0.626, -0.473, -0.317, -0.161, 0.015, 0.201, 0.399,
-    0.627, 0.869, 1.141, 1.464, 1.837, 2.373, 3.196,
+    -1.769, -1.395, -1.151, -0.952, -0.779, -0.618, -0.466, -0.307, -0.147, 0.021, 0.204, 0.405,
+    0.629, 0.869, 1.120, 1.431, 1.814, 2.385, 3.204,
 ];
 const RAIN_INDEX_KNOT_SPACING: f32 = 0.05;
 // Published: Kedem and Chiu's (1987, Proc. Natl. Acad. Sci. 84) lognormal
@@ -2467,13 +2509,7 @@ fn procedural_atmosphere_primary_with_conditions(
     let air_temperature_500_hpa_c = climate_500_hpa_temperature_c
         + SURFACE_AIR_MASS_COUPLING_500_HPA * surface_air_temperature_anomaly_c
         + INDEPENDENT_AIR_TEMPERATURE_500_HPA_RANGE_C * upper_air_noise as f32;
-    let climate_air_temperature_c = current_air_temperature_c(
-        ClimateConditions {
-            diurnal_temperature_range_c: 0.0,
-            ..climate
-        },
-        celestial,
-    );
+    let climate_air_temperature_c = marine_air_climate_c(climate, celestial);
     let [water_vapor_noise, broad_water_vapor_noise] = procedural_weather_noise(
         world_geometry,
         match_seed,
@@ -2515,6 +2551,7 @@ fn procedural_atmosphere_primary_with_conditions(
         surface_wind_strain_per_s: wind_gradient.strain_per_s,
         climate_air_temperature_gradient_c_per_m: climate_air_temperature_gradient_c_per_m(
             world_geometry,
+            climate,
             celestial,
             position_m,
         ),
@@ -2530,12 +2567,13 @@ fn procedural_atmosphere_primary_with_conditions(
     }
 }
 
-/// The meridional gradient of the climatological air temperature without its
-/// daily cycle, `current_air_temperature_c`'s other terms differentiated.
+/// The meridional gradient of `marine_air_climate_c` at `position_m`, whose
+/// climate and celestial conditions are `climate` and `celestial`.
 /// `climate_air_temperature_gradient_at` in
 /// `crates/browser/src/shader/components/environment.wgsl` mirrors it.
 fn climate_air_temperature_gradient_c_per_m(
     world_geometry: WorldGeometry,
+    climate: ClimateConditions,
     celestial: CelestialConditions,
     position_m: Vector,
 ) -> Vector {
@@ -2547,11 +2585,31 @@ fn climate_air_temperature_gradient_c_per_m(
     // The slope of `seasonal_latitude_factor`, the same in both hemispheres.
     let seasonal_fraction = (latitude_degrees.abs() / 45.0).min(1.0);
     let seasonal_factor_slope = 6.0 * seasonal_fraction * (1.0 - seasonal_fraction) / 45.0;
-    let gradient_c_per_degree = hemisphere * annual_mean_slope_c
+    let land_gradient_c_per_degree = hemisphere * annual_mean_slope_c
         + 0.5
             * seasonal_temperature_phase_factor(celestial)
             * (seasonal_range_slope_c * seasonal_latitude_factor(latitude_degrees).abs()
                 + seasonal_range_c * seasonal_factor_slope);
+    let (_, water_mean_slope_c) = climate_latitude_curve(WATER_ANNUAL_MEAN_C, latitude_degrees);
+    let (_, water_range_slope_c) = climate_latitude_curve(WATER_SEASONAL_RANGE_C, latitude_degrees);
+    let water_gradient_c_per_degree = hemisphere * water_mean_slope_c
+        + 0.5 * water_range_slope_c * seasonal_water_phase_factor(celestial);
+    let land_c = seasonal_air_temperature_c(climate, celestial);
+    let water_c = seasonal_water_temperature_c(climate, celestial);
+    let (surface_water_c, surface_water_gradient_c_per_degree) =
+        if water_c > SEAWATER_FREEZING_POINT_C {
+            (water_c, water_gradient_c_per_degree)
+        } else {
+            (SEAWATER_FREEZING_POINT_C, 0.0)
+        };
+    // The open-water share, smoothstep(−2, 0, water), and its slope.
+    let open_fraction = ((water_c + 2.0) / 2.0).clamp(0.0, 1.0);
+    let open_share = 1.0 - water_freezing_potential(water_c);
+    let open_share_gradient_per_degree =
+        3.0 * open_fraction * (1.0 - open_fraction) * water_gradient_c_per_degree;
+    let gradient_c_per_degree = land_gradient_c_per_degree
+        + open_share_gradient_per_degree * (surface_water_c - MARINE_AIR_SEA_DIFFERENCE_C - land_c)
+        + open_share * (surface_water_gradient_c_per_degree - land_gradient_c_per_degree);
     Vector::new(
         0.0,
         gradient_c_per_degree * field_latitude_gradient_degrees_per_m(world_geometry, position_m.y),
@@ -2610,8 +2668,9 @@ pub fn derive_weather(
     climate: ClimateConditions,
     conditions: CelestialConditions,
 ) -> ProceduralWeather {
-    let surface_air_temperature_c =
-        current_air_temperature_c(climate, conditions) + primary.surface_air_temperature_anomaly_c;
+    let surface_air_temperature_c = marine_air_climate_c(climate, conditions)
+        + 0.5 * climate.diurnal_temperature_range_c * diurnal_temperature_factor(conditions)
+        + primary.surface_air_temperature_anomaly_c;
     let resolved_surface_wind_m_s = wind_from_pressure_gradient(
         primary.pressure_gradient_hpa_per_m,
         conditions.geographic_latitude_degrees,
@@ -2831,13 +2890,7 @@ fn regional_deck_cover(
     climate: ClimateConditions,
     conditions: CelestialConditions,
 ) -> f32 {
-    let climate_air_temperature_c = current_air_temperature_c(
-        ClimateConditions {
-            diurnal_temperature_range_c: 0.0,
-            ..climate
-        },
-        conditions,
-    );
+    let climate_air_temperature_c = marine_air_climate_c(climate, conditions);
     let regional_air_temperature_c = climate_air_temperature_c + regional.air_temperature_anomaly_c;
     let climate_water_vapor_g_kg = 0.72
         * water_vapor_saturation_capacity_g_kg(climate_air_temperature_c, SEA_LEVEL_PRESSURE_HPA);
