@@ -1,6 +1,6 @@
 use game::{
     CelestialConditions, ClimateConditions, celestial_orbit, climate_surface,
-    cloud_field_time_coordinates, current_air_temperature_c, dinghy_parameters,
+    cloud_field_time_coordinates, current_air_temperature_c, derive_weather, dinghy_parameters,
     procedural_atmosphere_primary, procedural_match_environment, procedural_world_environment,
     scalar_field_time_coordinates, scalar_field_time_coordinates_interpolated,
     vector_field_time_coordinates, vector_field_time_coordinates_interpolated,
@@ -331,6 +331,25 @@ fn daily_mean_climate_temperature_c(world: WorldGeometry, tick: u64, y_m: f32) -
     )
 }
 
+/// The weather's surface air without its daily cycle or anomaly at `tick` and
+/// `y_m`.
+fn daily_mean_weather_air_temperature_c(world: WorldGeometry, tick: u64, y_m: f32) -> f32 {
+    let position_m = Vector::new(0.0, y_m);
+    let celestial =
+        world_celestial_conditions(world, tick as f64 / TICKS_PER_SECOND as f64, position_m);
+    let mut primary = procedural_atmosphere_primary(world, SEED, tick, position_m);
+    primary.surface_air_temperature_anomaly_c = 0.0;
+    derive_weather(
+        primary,
+        ClimateConditions {
+            diurnal_temperature_range_c: 0.0,
+            ..world_climate_conditions(celestial.geographic_latitude_degrees)
+        },
+        celestial,
+    )
+    .surface_air_temperature_c
+}
+
 /// Across every latitude knot, the equator, and the poles, where latitude
 /// folds back, through the seasons.
 #[test]
@@ -348,9 +367,10 @@ fn climate_temperature_gradient_matches_central_differences() {
                         procedural_atmosphere_primary(world, SEED, tick, Vector::new(0.0, y_m))
                             .climate_air_temperature_gradient_c_per_m
                             .y;
-                    let differenced = (daily_mean_climate_temperature_c(world, tick, y_m + step_m)
-                        - daily_mean_climate_temperature_c(world, tick, y_m - step_m))
-                        / (2.0 * step_m);
+                    let differenced =
+                        (daily_mean_weather_air_temperature_c(world, tick, y_m + step_m)
+                            - daily_mean_weather_air_temperature_c(world, tick, y_m - step_m))
+                            / (2.0 * step_m);
                     assert!(
                         (gradient - differenced).abs() < 0.01 * differenced.abs() + 1.0e-6,
                         "day {day}, {latitude_degrees}°: {gradient} °C/m, differences \
@@ -362,9 +382,9 @@ fn climate_temperature_gradient_matches_central_differences() {
     }
 }
 
-/// Inside the annual mean's monotone run from 10° to 90°, the climate's
-/// gradient at each knot keeps at least half the gentler mean slope of the
-/// two segments that meet there.
+/// Inside the weather's climatological air's monotone run from 10° to 90° at
+/// an equinox, its gradient at each knot keeps at least half the gentler mean
+/// slope of the two segments that meet there.
 #[test]
 fn climate_temperature_keeps_its_slope_at_the_latitude_knots() {
     let world = WorldGeometry::default();
@@ -381,16 +401,20 @@ fn climate_temperature_keeps_its_slope_at_the_latitude_knots() {
             seasonal_departure_c(*first).total_cmp(&seasonal_departure_c(*second))
         })
         .unwrap();
-    let annual_mean_c =
-        |latitude_degrees| world_climate_conditions(latitude_degrees).annual_mean_air_temperature_c;
     for knot_degrees in [20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0] {
-        let gentler_slope_c_per_m = (annual_mean_c(knot_degrees)
-            - annual_mean_c(knot_degrees - 10.0))
-        .abs()
-        .min((annual_mean_c(knot_degrees + 10.0) - annual_mean_c(knot_degrees)).abs())
-            / 10.0
-            * degrees_per_m;
         for hemisphere in [1.0, -1.0] {
+            let air_c = |latitude_degrees: f32| {
+                daily_mean_weather_air_temperature_c(
+                    world,
+                    tick,
+                    hemisphere * latitude_degrees / 180.0 * world.height_m() as f32,
+                )
+            };
+            let gentler_slope_c_per_m = (air_c(knot_degrees) - air_c(knot_degrees - 10.0))
+                .abs()
+                .min((air_c(knot_degrees + 10.0) - air_c(knot_degrees)).abs())
+                / 10.0
+                * degrees_per_m;
             let y_m = hemisphere * knot_degrees / 180.0 * world.height_m() as f32;
             let gradient = procedural_atmosphere_primary(world, SEED, tick, Vector::new(0.0, y_m))
                 .climate_air_temperature_gradient_c_per_m

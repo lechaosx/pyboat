@@ -4500,18 +4500,15 @@ fn broad_pressure_lift_spans_settled_and_lifting_regions() {
     assert!(channel_range(&lift, 0) > 0.65);
 }
 
+/// One world's broad atmosphere holds clear, mixed and overcast regions at
+/// once. Storm-thick canopy is rarer: about half of single worlds hold a
+/// storm block at a given clock (17 of 32 seeded worlds and clocks), so storms
+/// are counted over eight clocks a week apart.
 #[test]
 fn broad_atmosphere_emerges_into_distinct_weather_regimes() {
     let world = WorldGeometry::default();
     let width = 128usize;
     let height = 128usize;
-    let cover = render_diagnostic_image(world, "weather_sky_fraction", width as u32, height as u32);
-    let thickness = render_diagnostic_image(
-        world,
-        "weather_canopy_optical_thickness",
-        width as u32,
-        height as u32,
-    );
     let debug_amount = |image: &[u8], offset: usize| {
         let srgb = image[offset] as f32 / 255.0;
         let linear = if srgb <= 0.040_45 {
@@ -4521,29 +4518,49 @@ fn broad_atmosphere_emerges_into_distinct_weather_regimes() {
         };
         ((linear - 0.015) / 0.905).clamp(0.0, 1.0)
     };
-    let mut clear = 0;
-    let mut mixed = 0;
-    let mut overcast = 0;
-    let mut storm = 0;
-    for block_row in 0..8 {
-        for block_column in 0..8 {
-            let mut cover_sum = 0.0;
-            let mut thickness_sum = 0.0;
-            for row in block_row * 16..(block_row + 1) * 16 {
-                for column in block_column * 16..(block_column + 1) * 16 {
-                    let offset = 4 * (row * width + column);
-                    cover_sum += debug_amount(&cover, offset);
-                    thickness_sum += debug_amount(&thickness, offset);
+    // Mean amounts over 16 by 16 pixel blocks.
+    let block_means = |image: &[u8]| {
+        let mut means = Vec::new();
+        for block_row in 0..8 {
+            for block_column in 0..8 {
+                let mut sum = 0.0;
+                for row in block_row * 16..(block_row + 1) * 16 {
+                    for column in block_column * 16..(block_column + 1) * 16 {
+                        sum += debug_amount(image, 4 * (row * width + column));
+                    }
                 }
+                means.push(sum / 256.0);
             }
-            let block_cover = cover_sum / 256.0;
-            let block_thickness = thickness_sum / 256.0;
-            clear += usize::from(block_cover < 0.06);
-            mixed += usize::from(block_cover > 0.18 && block_cover < 0.42);
-            overcast += usize::from(block_cover > 0.68);
-            storm += usize::from(block_thickness > 0.68);
         }
-    }
+        means
+    };
+    let cover = block_means(&render_diagnostic_image(
+        world,
+        "weather_sky_fraction",
+        width as u32,
+        height as u32,
+    ));
+    let clear = cover.iter().filter(|cover| **cover < 0.06).count();
+    let mixed = cover
+        .iter()
+        .filter(|cover| **cover > 0.18 && **cover < 0.42)
+        .count();
+    let overcast = cover.iter().filter(|cover| **cover > 0.68).count();
+    let storm: usize = (0..8)
+        .map(|week| {
+            block_means(&render_diagnostic_image_at(
+                world,
+                Vector::ZERO,
+                f64::from(week) * 7.3 * 86_400.0,
+                "weather_canopy_optical_thickness",
+                width as u32,
+                height as u32,
+            ))
+            .iter()
+            .filter(|thickness| **thickness > 0.68)
+            .count()
+        })
+        .sum();
 
     assert!(clear >= 4, "clear blocks {clear}");
     assert!(mixed >= 4, "mixed blocks {mixed}");
@@ -4864,7 +4881,7 @@ fn cumulus_shadows_follow_the_weather_at_the_cloud() {
     let world = WorldGeometry::default();
     let (mut both, mut either) = (0, 0);
     let mut views = Vec::new();
-    for day in 2..=4 {
+    for day in 2..=6 {
         for position_m in [
             Vector::new(-18_000.0, -26_000.0),
             Vector::new(-6_000.0, -24_000.0),
@@ -4961,9 +4978,8 @@ fn cumulus_shadows_are_independent_of_pixel_footprint() {
 }
 
 /// Afternoon cumulus shade island land. The floor of a tenth is a regression
-/// bound far below the share these views have with afternoon cumulus, about
-/// 0.46, and far above the 0.010 left when the day's warming dries the land
-/// air out of them.
+/// bound below the share these views have with afternoon cumulus, about 0.41,
+/// and above the 0.066 left when the thermals lift no air.
 #[test]
 fn afternoon_cumulus_shade_island_land() {
     let world = WorldGeometry::default();

@@ -64,7 +64,8 @@ See [README.md](README.md) for what is playable now and
   analytically without stored per-location history.
 - **[Explicit]** Day/night temperature changes feed humidity, instability, and
   precipitation. Latitude climate caricatures observed daily land-temperature
-  distributions, including seasonal, diurnal, and extreme variation.
+  distributions on land, including seasonal, diurnal, and extreme variation;
+  the weather's surface air follows the open ocean's.
 - **[Explicit]** Snow responds to freezing opportunity, moisture, cold
   precipitation, elevation, and melt independently of sea ice, allowing snow
   beside open water and bare land beside frozen water.

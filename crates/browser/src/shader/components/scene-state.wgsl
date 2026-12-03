@@ -96,11 +96,15 @@ struct CloudWeatherSample {
     // Low cover of surface air that afternoon thermals over land lift.
     thermal_coverage: f32,
     rain: f32,
+    // Carried for the water's rain rings: evaluating the weather's air there
+    // kept its terms alive through the water's wave sum, raising the forced
+    // scene shader's register use enough to cost it occupancy.
+    liquid_precipitation_share: f32,
     stratiform: f32,
-    // Afternoon heating of land and warming of the air by warmer water, each
-    // from 0 to 1, and the land share beneath.
-    land_heating: f32,
-    sea_warming: f32,
+    // Convection that afternoon heating of land and warming of the air by
+    // warmer water drive, each from 0 to 1, and the land share beneath.
+    land_convection: f32,
+    sea_convection: f32,
     land_fraction: f32,
     regional: RegionalCloudDrivers,
 };

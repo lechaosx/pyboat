@@ -110,6 +110,8 @@ fn world_celestial_conditions(world_time_seconds: f64) -> CelestialConditions {
     )
 }
 
+/// The weather of `primary` with surface air at `surface_air_temperature_c`,
+/// which the climate sets over sea ice.
 fn derive_weather_at_surface_temperature(
     mut primary: AtmospherePrimary,
     surface_air_temperature_c: f32,
@@ -121,7 +123,7 @@ fn derive_weather_at_surface_temperature(
             annual_mean_air_temperature_c: surface_air_temperature_c,
             seasonal_temperature_range_c: 0.0,
             diurnal_temperature_range_c: 0.0,
-            annual_mean_water_temperature_c: surface_air_temperature_c,
+            annual_mean_water_temperature_c: -10.0,
             seasonal_water_temperature_range_c: 0.0,
         },
         CelestialConditions {
@@ -661,8 +663,8 @@ fn procedural_weather_population_rains_and_clouds_as_often_as_observed_oceans() 
         "heavy share of rain {heavy_share}"
     );
     // The lower bound sits below the population's spread over many seeds:
-    // disjoint 64-world blocks average 0.245 with a standard deviation of
-    // 0.003.
+    // eight disjoint 64-world blocks average 0.240 with a standard deviation
+    // of 0.004.
     assert!(
         (0.23..=0.40).contains(&mean_cover),
         "mean cover {mean_cover}"
@@ -1756,14 +1758,133 @@ fn procedural_weather_applies_climate_and_celestial_temperature_to_the_weather_a
     let primary = procedural_atmosphere_primary(seed, tick, position_m);
     let conditions = world_celestial_conditions(tick as f64 / 60.0);
     let climate = weather_climate_conditions(conditions.geographic_latitude_degrees);
-    let expected_surface_air_temperature_c =
-        current_air_temperature_c(climate, conditions) + primary.surface_air_temperature_anomaly_c;
-    let expected = derive_weather(primary, climate, conditions);
+    // Over sea ice the weather's air takes the land climate's.
+    let ice = ClimateConditions {
+        annual_mean_water_temperature_c: -10.0,
+        seasonal_water_temperature_range_c: 0.0,
+        ..climate
+    };
 
-    assert_eq!(procedural_weather(seed, tick, position_m), expected);
     assert_eq!(
-        expected.surface_air_temperature_c,
-        expected_surface_air_temperature_c
+        procedural_weather(seed, tick, position_m),
+        derive_weather(primary, climate, conditions)
+    );
+    assert_eq!(
+        derive_weather(primary, ice, conditions).surface_air_temperature_c,
+        current_air_temperature_c(ice, conditions) + primary.surface_air_temperature_anomaly_c
+    );
+}
+
+/// Air over open water stays slightly colder than the sea: in ERA5's
+/// 1991–2020 monthly means, the ice-free ocean's surface averages 0.8 to
+/// 1.45 K above the 2 m air in each latitude band. Sea ice insulates the air
+/// from the water, so over it the weather's air is the land climate's.
+#[test]
+fn weather_air_sits_below_open_water_by_the_observed_gap_and_takes_the_land_climate_over_sea_ice() {
+    let mut primary = procedural_atmosphere_primary(0x5eed, 12_345, Vector::new(12.0, -7.0));
+    primary.surface_air_temperature_anomaly_c = 0.0;
+    let conditions = CelestialConditions {
+        geographic_latitude_degrees: 50.0,
+        celestial_latitude_degrees: 50.0,
+        season_phase: 0.0,
+        day_phase: 0.0,
+        lunar_longitude_phase: 0.0,
+    };
+    let climate = |water_temperature_c| ClimateConditions {
+        annual_mean_air_temperature_c: 2.0,
+        seasonal_temperature_range_c: 20.0,
+        diurnal_temperature_range_c: 0.0,
+        annual_mean_water_temperature_c: water_temperature_c,
+        seasonal_water_temperature_range_c: 0.0,
+    };
+    for water_temperature_c in [4.0, 12.0, 20.0] {
+        let air_c = derive_weather(primary, climate(water_temperature_c), conditions)
+            .surface_air_temperature_c;
+        assert!(
+            (0.8..=1.45).contains(&(water_temperature_c - air_c)),
+            "air {air_c} °C over open water at {water_temperature_c} °C"
+        );
+    }
+    let ice = climate(-6.0);
+    assert_eq!(
+        derive_weather(primary, ice, conditions).surface_air_temperature_c,
+        current_air_temperature_c(ice, conditions)
+    );
+}
+
+/// Midlatitude seas keep their seasons in the air above them. In ERA5's
+/// 1991–2020 monthly means, the ice-free sea surface at 40–55° stays 1.3 to
+/// 1.8 K above the 2 m air in January to March and 0.0 to 0.9 K above it in
+/// July to September, northern seasons with the southern shifted by half a
+/// year. At 2011–2020 MERRA-2 open-ocean points between 40° and 60°, hourly
+/// precipitation of at least 0.1 mm/h is 0.95 to 1.27 times as frequent in
+/// January to March as in July to September, by band and hemisphere. Over a
+/// population of worlds, each sampled across 40–60° at its own time of year,
+/// the sea stays warmer than the air by less than 3 K in both seasons, and
+/// winter rains 0.9 to 1.5 times as often as summer. Over eight disjoint
+/// blocks of 512 such worlds, the sea's excess has a standard deviation of
+/// 0.3 K about 1.3 K and the ratio one of 0.04 about 1.08.
+#[test]
+fn midlatitude_seas_stay_slightly_warmer_than_their_air_and_rain_through_the_year() {
+    let geometry = WorldGeometry::default();
+    // Sum of the sea's excess over the air, raining count and sample count, in
+    // January to March and in July to September.
+    let mut seasons = [(0.0, 0, 0); 2];
+    for case in 0..512_u64 {
+        let seed = 0x5eed_cafe_dead_beef_u64.wrapping_add(case * 0x9e37_79b9);
+        let world_time_seconds = (case as f64 / 512.0 * 365.0 + 0.37 * case as f64) * 86_400.0;
+        let tick = (world_time_seconds * simulation::TICKS_PER_SECOND as f64) as u64;
+        for y in 0..72 {
+            let y_m = ((y as f32 + 0.5) / 72.0 - 0.5) * (geometry.height_m() as f32);
+            if !(40.0..60.0).contains(&geometry.latitude_degrees(f64::from(y_m)).abs()) {
+                continue;
+            }
+            for x in 0..16 {
+                let position_m =
+                    Vector::new((x as f32 / 16.0 - 0.5) * (geometry.width_m() as f32), y_m);
+                let conditions =
+                    world_celestial_conditions_in_world(geometry, world_time_seconds, position_m);
+                // The northern season: phase 0.25 is the March equinox.
+                let northern_phase = if conditions.geographic_latitude_degrees < 0.0 {
+                    conditions.season_phase + 0.5
+                } else {
+                    conditions.season_phase
+                };
+                let season = match (northern_phase - 0.25 + 79.0 / 365.0).rem_euclid(1.0) {
+                    phase if phase < 0.25 => 0,
+                    phase if (0.5..0.75).contains(&phase) => 1,
+                    _ => continue,
+                };
+                let water_temperature_c = climate_surface(
+                    world_climate_conditions(conditions.geographic_latitude_degrees),
+                    conditions,
+                    0.0,
+                    0.0,
+                    0.0,
+                    -100.0,
+                )
+                .water_temperature_c;
+                let weather = procedural_weather_in_world(geometry, seed, tick, position_m);
+                seasons[season].0 += water_temperature_c - weather.surface_air_temperature_c;
+                seasons[season].1 += usize::from(weather.rain_intensity > 0.0);
+                seasons[season].2 += 1;
+            }
+        }
+    }
+    let [winter, summer] = seasons.map(|(excess_c, raining, samples)| {
+        (excess_c / samples as f32, raining as f32 / samples as f32)
+    });
+    for (excess_c, season) in [(winter.0, "winter"), (summer.0, "summer")] {
+        assert!(
+            (0.0..3.0).contains(&excess_c),
+            "the sea {excess_c} K above the air in {season}"
+        );
+    }
+    assert!(
+        (0.9..=1.5).contains(&(winter.1 / summer.1)),
+        "raining {} in winter and {} in summer",
+        winter.1,
+        summer.1
     );
 }
 

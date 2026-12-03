@@ -678,12 +678,8 @@ fn visual_water_slopes_from_surface(
         shape / (shape.x + shape.y),
         shape.x + shape.y > 0.0,
     ) + max(decorative.short_wave_slope_variance - left, 0.0) * total / (total.x + total.y);
-    let rain = 0.5 * liquid_precipitation_share(
-        weather_air_temperature_c_from_atmosphere(
-            atmosphere.temperature_anomaly.value,
-            atmosphere.climate,
-        ),
-    ) * rain_ring_wave_slope_variance(rain_rate_mm_h(surface_cloud_weather.rain));
+    let rain = 0.5 * surface_cloud_weather.liquid_precipitation_share
+        * rain_ring_wave_slope_variance(rain_rate_mm_h(surface_cloud_weather.rain));
     let unresolved_covariance = vec3<f32>(
         dot(unresolved, squares) + rain,
         dot(unresolved, squares.yx) + rain,
