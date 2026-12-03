@@ -231,7 +231,7 @@ const CUMULUS_HIGHEST_COVER: f32 = 0.5;
 
 // Share of the sky that convection covers with cumulus: unstable air over
 // land in the afternoon, under whatever sunlight the deck lets through, or
-// over water warmer than the air.
+// over open water warmer than the air.
 fn cumulus_cover(weather: CloudWeatherSample) -> f32 {
     let convection = smoothstep(0.12, 0.68, weather.instability)
         * (1.0 - 0.90 * weather.stratiform);

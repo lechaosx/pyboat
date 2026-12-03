@@ -120,6 +120,28 @@ const TEMPERATURE_ANOMALY_SCALE_C: [f32; 10] =
 // `crates/browser/src/shader/components/environment.wgsl`.
 const MARINE_DIURNAL_RANGE_C: [f32; 10] =
     [0.21, 0.23, 0.24, 0.19, 0.12, 0.11, 0.26, 0.43, 0.38, 0.29];
+// The sea's annual mean temperature and its peak-to-peak seasonal range, from
+// NOAA OISST v2's 1991–2020 monthly long-term mean on its 1° grid: for each
+// knot, month and hemisphere, the cos(latitude)-weighted mean over ocean
+// cells within 5° of the knot, which counts water under sea ice at OISST's
+// −1.8 °C. The knots average the two hemispheres, the southern calendar
+// shifted by six months. The seasons of the two hemispheres cancel at the
+// equator, so its range is zero.
+// Compromise: water under sea ice holds no information about the ice, so the
+// knots at 70°, 80° and 90° stand for the heat the sea lost to freezing and
+// are calibrated to OISST ice concentration, not to its SST. They minimise
+// the squared difference between concentration and the share of sea points
+// whose solid surface is frozen, over 256 seeds, 50–85° and every month (sum
+// 0.26 over the 96 latitude-months), with neither the coldest nor the
+// warmest season rising poleward from knot to knot.
+// Keep these tables synchronized with
+// `crates/browser/src/shader/components/environment.wgsl`.
+const WATER_ANNUAL_MEAN_C: [f32; 10] = [
+    27.8, 27.65, 25.55, 21.65, 15.4, 7.75, 3.6, -1.5, -2.65, -2.95,
+];
+const WATER_SEASONAL_RANGE_C: [f32; 10] = [0.0, 2.15, 3.7, 6.25, 7.75, 5.9, 5.4, 4.4, 2.55, 1.95];
+// Seawater's freezing point, at which the sea surface stays under sea ice.
+const SEAWATER_FREEZING_POINT_C: f32 = -1.8;
 // These speeds set noise-axis crossing times; they are gameplay evolution rates,
 // not air-parcel advection velocities or values scaled from Earth.
 const SURFACE_AIR_TEMPERATURE_EVOLUTION_SPEED_M_S: f32 = 5.4;
@@ -1135,8 +1157,6 @@ pub fn world_celestial_conditions(
 }
 
 pub fn world_climate_conditions(geographic_latitude_degrees: f32) -> ClimateConditions {
-    let normalized_latitude = (geographic_latitude_degrees.abs() / 90.0).clamp(0.0, 1.0);
-    let polar_fraction = libm::powf(normalized_latitude, 1.5);
     ClimateConditions {
         annual_mean_air_temperature_c: climate_latitude_curve(
             CLIMATE_ANNUAL_MEAN_C,
@@ -1153,8 +1173,16 @@ pub fn world_climate_conditions(geographic_latitude_degrees: f32) -> ClimateCond
             geographic_latitude_degrees,
         )
         .0,
-        annual_mean_water_temperature_c: 27.0 - 45.0 * polar_fraction,
-        seasonal_water_temperature_range_c: 3.0 + 41.0 * libm::powf(polar_fraction, 0.9),
+        annual_mean_water_temperature_c: climate_latitude_curve(
+            WATER_ANNUAL_MEAN_C,
+            geographic_latitude_degrees,
+        )
+        .0,
+        seasonal_water_temperature_range_c: climate_latitude_curve(
+            WATER_SEASONAL_RANGE_C,
+            geographic_latitude_degrees,
+        )
+        .0,
     }
 }
 
@@ -1374,27 +1402,30 @@ pub fn climate_surface(
     SurfaceClimate {
         air_temperature_c,
         ground_temperature_c,
-        water_temperature_c,
+        water_temperature_c: water_temperature_c.max(SEAWATER_FREEZING_POINT_C),
         seasonal_snow_cover,
         polar_ice_closure,
         solid_ice_cover,
     }
 }
 
+/// The sea's mixed-layer temperature. Below seawater's freezing point, its
+/// deficit stands for the heat that went into sea ice, while the surface
+/// stays at freezing.
 fn seasonal_water_temperature_c(
     climate: ClimateConditions,
     conditions: CelestialConditions,
 ) -> f32 {
-    let latitude_factor = seasonal_latitude_factor(conditions.geographic_latitude_degrees);
-    let normalized_latitude = (conditions.geographic_latitude_degrees.abs() / 90.0).clamp(0.0, 1.0);
-    let maritime_moderation_c =
-        65.0 * (libm::powf(normalized_latitude, 1.5) - libm::powf(normalized_latitude, 2.6));
+    let hemisphere = if conditions.geographic_latitude_degrees < 0.0 {
+        -1.0
+    } else {
+        1.0
+    };
     let water_phase = std::f64::consts::TAU * (f64::from(conditions.season_phase) - 0.425);
     climate.annual_mean_water_temperature_c
-        + maritime_moderation_c
-        + 0.28
+        + 0.5
             * climate.seasonal_water_temperature_range_c
-            * latitude_factor
+            * hemisphere
             * libm::sin(water_phase) as f32
 }
 
@@ -2051,15 +2082,15 @@ fn world_environment_and_hull_fit(
         weather.rain_intensity,
         terrain_elevation_m,
     );
+    let effective_water_temperature_c =
+        seasonal_water_temperature_c(climate, celestial) + terrain.maritime_temperature_anomaly_c;
     let solid_surface_elevation_m = solid_surface_elevation_from_bedrock_m(
         terrain_elevation_m,
         climate.annual_mean_air_temperature_c,
-        surface_climate.water_temperature_c + terrain.maritime_temperature_anomaly_c,
+        effective_water_temperature_c,
     );
-    surface_climate.polar_ice_closure = water_ice_cover(
-        terrain_elevation_m,
-        surface_climate.water_temperature_c + terrain.maritime_temperature_anomaly_c,
-    );
+    surface_climate.polar_ice_closure =
+        water_ice_cover(terrain_elevation_m, effective_water_temperature_c);
     let true_wind_velocity_m_s = land_sheltered_wind(
         world_geometry,
         match_seed,

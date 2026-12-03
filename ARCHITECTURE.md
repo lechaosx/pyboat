@@ -242,6 +242,11 @@ and verification details.
 - **[Explicit]** Climate-derived ice extends the authoritative solid surface
   used by depth and grounding. WGSL renders that same immovable body with a sharp
   water boundary, and the calibrated polar climate remains frozen through summer.
+- **[Explicit]** Sea-surface temperature follows the observed zonal-mean sea
+  surface by latitude and season, averaged over both hemispheres.
+- **[Explicit]** Below seawater's freezing point, the water temperature holds
+  the heat deficit that sea ice stands for. Its polar values are calibrated to
+  observed ice concentration, and the sea surface stays at freezing.
 - **[Explicit]** Ocean motion enters the same water-relative load path on the
   authoritative server and predicting client.
 - **[Implicit]** Boat dynamics remain planar: the waves' horizontal motion and
@@ -927,7 +932,8 @@ and verification details.
 | Bake memory | How the baked surface's colour and height textures shrink: on integrated GPUs with a small dedicated memory carve-out they spill out of video memory, so views that read the bed, such as storms over shallow water, cost more |
 | Stratus calibration | Whether thick stratus matches measured transmittance, given how uncertain the conversion from measured cloud thickness to optical depth is |
 | Subtropical low cloud | How low cloud under the subtropical highs reaches observed stratocumulus amounts, which follow the lower troposphere's stability (Klein and Hartmann 1993) that the model lacks |
-| Midlatitude low cloud | How low cloud over the 40–60° oceans reaches observed amounts, where CALIPSO sees low-cloud amounts exceeding 0.6 (Chepfer et al. 2010): whether it needs cold air flowing over warmer water and the lower troposphere's stability, which the model lacks |
+| Midlatitude low cloud | How low cloud over the 40–60° oceans reaches observed amounts, where CALIPSO sees low-cloud amounts exceeding 0.6 (Chepfer et al. 2010): whether it needs cold air flowing over warmer water and the lower troposphere's stability, which the model lacks. Both depend on the air temperature over the sea, so they need a marine air temperature first |
+| Marine air temperature | Whether the weather's surface air over the sea should follow the ocean's seasonal cycle: it takes the land climate's seasonal range, several times the sea's at midlatitudes, so it runs far colder than the sea in winter and warmer in summer, where observed air stays slightly colder than the sea year-round. Latitude climate caricatures land temperatures by product decision |
 | Grazing deck light | Whether decks need sunlight entering through their breaks and edges while the Sun is near the canopy's level, where a plane-parallel layer passes almost none |
 | Vertical cloud structure | How the model gains cloud depth, entrainment and upper-air humidity, which rain onset and optical depth need |
 | Glare | Whether intraocular scatter, CIE 180:2010's glare spread function pooled on the adapting field's grid, should veil the view around glint and snow, and whether adaptation should respond to their luminance |
