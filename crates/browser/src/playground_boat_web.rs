@@ -1,4 +1,5 @@
 use crate::{ClothMotion, PlaygroundBoat};
+use game::angle_canvas::CanvasPolicy;
 use rapier2d_f64::glamx::Vec2;
 use simulation::WorldGeometry;
 use wasm_bindgen::prelude::*;
@@ -21,14 +22,16 @@ impl PlaygroundBoatDriver {
         tick: u64,
         x: f64,
         y: f64,
+        heading_offset_deg: f64,
     ) -> Result<Self, JsValue> {
         let geometry = WorldGeometry::new(width, height)
             .map_err(|error| JsValue::from_str(&error.to_string()))?;
-        let boat = PlaygroundBoat::spawn(
+        let boat = PlaygroundBoat::spawn_with_heading(
             geometry,
             seed,
             tick,
             rapier2d_f64::prelude::Vector::new(x, y),
+            heading_offset_deg,
         )
         .ok_or_else(|| {
             JsValue::from_str("No safe water nearby; pan toward the sea and try again")
@@ -47,8 +50,17 @@ impl PlaygroundBoatDriver {
         self.boat.rebase(geometry, seed, tick);
         Ok(())
     }
-    pub fn set_sailor_options(&mut self, force_trim: bool, load_aware_helm: bool) {
-        self.boat.set_sailor_options(force_trim, load_aware_helm);
+    pub fn set_canvas_policy(&mut self, policy: &str) -> Result<(), JsValue> {
+        let policy = match policy {
+            "angle-canvas" => CanvasPolicy::AngleThenCanvas,
+            "strict" => CanvasPolicy::Strict,
+            "tapered" => CanvasPolicy::Tapered,
+            "strict-hold-side" => CanvasPolicy::StrictHoldSide,
+            "strict-retained-side" => CanvasPolicy::StrictRetainedSide,
+            _ => return Err(JsValue::from_str("Unknown canvas policy")),
+        };
+        self.boat.set_canvas_policy(policy);
+        Ok(())
     }
     pub fn step(&mut self, forward: f32, turn: f32, world_x: f32, world_y: f32) {
         self.boat
@@ -85,6 +97,7 @@ impl PlaygroundBoatDriver {
             m.rudder_angle_rad,
             self.boat.tick() as f64,
             self.boat.environment().water_depth_m,
+            self.boat.sail_canvas(),
         ]
     }
     #[allow(clippy::too_many_arguments)]

@@ -991,6 +991,21 @@ fn damped_control_torque(
     (numerator / denominator).clamp(-maximum_torque_n_m, maximum_torque_n_m)
 }
 
+pub fn sail_angle_control_torque(
+    parameters: BoatParameters,
+    motion: BoatMotion,
+    target_angle_rad: f64,
+) -> f64 {
+    damped_control_torque(
+        motion.sail_angle_rad,
+        motion.sail_angular_velocity_rad_s,
+        sail_hinge_moment_of_inertia_kg_m2(parameters),
+        parameters.max_sail_actuator_torque_n_m,
+        parameters.max_sail_angle_rad,
+        target_angle_rad,
+    )
+}
+
 fn sail_target_control_torque(
     parameters: BoatParameters,
     motion: BoatMotion,
@@ -999,14 +1014,7 @@ fn sail_target_control_torque(
     let target = targets
         .sail_target_angle_rad
         .unwrap_or(targets.sheet_target_angle_rad);
-    let torque = damped_control_torque(
-        motion.sail_angle_rad,
-        motion.sail_angular_velocity_rad_s,
-        sail_hinge_moment_of_inertia_kg_m2(parameters),
-        parameters.max_sail_actuator_torque_n_m,
-        parameters.max_sail_angle_rad,
-        target,
-    );
+    let torque = sail_angle_control_torque(parameters, motion, target);
     let outward_direction = if motion.sail_angle_rad == 0.0 {
         target
     } else {
@@ -1643,6 +1651,39 @@ impl SharedSimulation {
         }
         let substeps = self.prepare_contact_charts();
         self.step_and_collect_contacts(substeps, environments, &torques)
+    }
+
+    #[cfg(feature = "playground")]
+    pub fn advance_playground_boat(
+        &mut self,
+        environment: Environment,
+        sail_angle_rad: Option<f64>,
+        rudder_angle_rad: f64,
+        exposed_sail_area_m2: f64,
+    ) {
+        assert_eq!(self.boats.len(), 1);
+        let motion = self.motion(0);
+        let boat = &mut self.boats[0];
+        // Area scales aerodynamic loading after the bodies have been built at full rig inertia.
+        boat.parameters.sail_area_m2 = exposed_sail_area_m2;
+        let sail_n_m = sail_angle_rad.map_or(0.0, |angle| {
+            sail_angle_control_torque(boat.parameters, motion, angle)
+        });
+        set_rudder_target(
+            &mut self.world,
+            boat.boat,
+            boat.parameters,
+            Some(rudder_angle_rad),
+        );
+        let substeps = self.prepare_contact_charts();
+        self.step_and_collect_contacts(
+            substeps,
+            &[environment],
+            &[ActuatorTorques {
+                sail_n_m,
+                rudder_n_m: 0.0,
+            }],
+        );
     }
 
     pub fn motion(&self, boat: usize) -> BoatMotion {

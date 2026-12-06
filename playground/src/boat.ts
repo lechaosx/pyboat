@@ -14,7 +14,8 @@ export class DrivingBoat {
   readonly readout: HTMLElement;
   readonly message: HTMLElement;
   private readonly sailor: HTMLSelectElement;
-  private readonly helm: HTMLInputElement;
+  private readonly heading: HTMLSelectElement;
+  private readonly policyHelp: HTMLElement;
   private readonly restart: HTMLButtonElement;
   private readonly remove: HTMLButtonElement;
   private readonly pause: HTMLButtonElement;
@@ -22,7 +23,7 @@ export class DrivingBoat {
   private pointer: { id: number; x: number; y: number; dx: number; dy: number } | undefined;
   private readonly stick = document.createElement("div");
   private world: BoatWorld | undefined;
-  private start: { world: BoatWorld; center: [number, number] } | undefined;
+  private start: { world: BoatWorld; center: [number, number]; heading: number } | undefined;
 
   private readonly getWorld: () => BoatWorld;
   private readonly getCenter: () => [number, number];
@@ -39,9 +40,20 @@ export class DrivingBoat {
     this.element.className = "panel-section boat-controls";
     this.element.innerHTML = `<h2>Drive a boat</h2>
       <div class="boat-actions"><button id="boat-spawn">Spawn / respawn</button><button id="boat-restart" disabled>Repeat start</button><button id="boat-remove" disabled>Remove</button><button id="boat-pause" disabled>Pause</button></div>
-      <label for="boat-sailor">Sailor <select id="boat-sailor"><option value="simple">Simple sailor</option><option value="trim">Force trim</option></select></label>
-      <label><input id="boat-loaded-helm" type="checkbox"> Load-aware helm</label>
-      <p>Force trim meters sail force. Strong forward input can bring the boom across. Load-aware helm limits rudder travel under load.</p>
+      <label for="boat-heading">Starting course <select id="boat-heading">
+        <option value="0">Downwind</option>
+        <option value="90">Beam reach (port wind)</option>
+        <option value="-90">Beam reach (starboard wind)</option>
+        <option value="180">Headwind</option>
+      </select></label>
+      <label for="boat-sailor">Sailor <select id="boat-sailor" aria-describedby="boat-policy-help">
+        <option value="angle-canvas">Angle then canvas</option>
+        <option value="strict">Strict canvas cap</option>
+        <option value="tapered">Tapered canvas cap</option>
+        <option value="strict-hold-side">Strict cap + hold side</option>
+        <option value="strict-retained-side">Strict cap + retained side</option>
+      </select></label>
+      <p id="boat-policy-help"></p>
       <label><input id="boat-follow" type="checkbox" checked> Follow boat / drive with pointer</label>
       <p>W/S power · A/D turn · gamepad or drag to steer toward a world direction. Disable follow to pan.</p>
       <p>Driving uses real time; pause remains available.</p>
@@ -50,17 +62,18 @@ export class DrivingBoat {
     this.readout = this.element.querySelector<HTMLElement>("#boat-readout")!;
     this.message = this.element.querySelector<HTMLElement>("#boat-message")!;
     this.sailor = this.element.querySelector<HTMLSelectElement>("#boat-sailor")!;
-    this.helm = this.element.querySelector<HTMLInputElement>("#boat-loaded-helm")!;
+    this.heading = this.element.querySelector<HTMLSelectElement>("#boat-heading")!;
+    this.policyHelp = this.element.querySelector<HTMLElement>("#boat-policy-help")!;
     this.restart = this.element.querySelector<HTMLButtonElement>("#boat-restart")!;
     this.remove = this.element.querySelector<HTMLButtonElement>("#boat-remove")!;
     this.pause = this.element.querySelector<HTMLButtonElement>("#boat-pause")!;
-    this.sailor.addEventListener("change", () => this.applySailorOptions());
-    this.helm.addEventListener("change", () => this.applySailorOptions());
+    this.sailor.addEventListener("change", () => this.applyCanvasPolicy());
+    this.applyCanvasPolicy();
     this.element.querySelector("#boat-spawn")!.addEventListener("click", () => {
-      this.spawn(this.getWorld(), this.getCenter(), false);
+      this.spawn(this.getWorld(), this.getCenter(), Number(this.heading.value), false);
     });
     this.restart.addEventListener("click", () => {
-      if (this.start) this.spawn(this.start.world, this.start.center, this.pause.textContent === "Resume");
+      if (this.start) this.spawn(this.start.world, this.start.center, this.start.heading, this.pause.textContent === "Resume");
     });
     this.remove.addEventListener("click", () => {
       this.driver?.free(); this.driver = undefined; this.clearInput();
@@ -114,15 +127,24 @@ export class DrivingBoat {
     this.playback(true, paused);
   }
   private clearInput(): void { this.keys.clear(); this.pointer = undefined; this.stick.hidden = true; }
-  private applySailorOptions(): void {
-    this.driver?.set_sailor_options(this.sailor.value === "trim", this.helm.checked);
+  private applyCanvasPolicy(): void {
+    const policy = this.sailor.value;
+    this.driver?.set_canvas_policy(policy);
+    this.policyHelp.textContent = {
+      "angle-canvas": "Changes sail angle first and gathers canvas when angle alone cannot give the requested drive.",
+      strict: "Gathers canvas to reserve enough torque to move or hold the loaded boom.",
+      tapered: "Gathers progressively as the sailor pushes harder against the loaded boom.",
+      "strict-hold-side": "Keeps the boom on its current side while backing close to headwind when that side can still drive astern.",
+      "strict-retained-side": "Keeps the chosen side while backing. Switches when only the other side can drive astern.",
+    }[policy]!;
   }
-  private spawn(world: BoatWorld, center: [number, number], paused: boolean): void {
+  private spawn(world: BoatWorld, center: [number, number], heading: number, paused: boolean): void {
     try {
-      const driver = new PlaygroundBoatDriver(world.width, world.height, world.seed, world.tick, ...center);
+      const driver = new PlaygroundBoatDriver(world.width, world.height, world.seed, world.tick, ...center, heading);
       this.driver?.free(); this.driver = driver;
-      this.applySailorOptions();
-      this.start = { world, center };
+      this.applyCanvasPolicy();
+      this.start = { world, center, heading };
+      this.heading.value = String(heading);
       this.world = world; this.clearInput(); this.follow.checked = true;
       this.restart.disabled = this.remove.disabled = this.pause.disabled = false;
       this.setPaused(paused);
@@ -151,7 +173,7 @@ export class DrivingBoat {
   }
   state(): Float64Array | undefined {
     const state = this.driver?.state();
-    if (state) this.readout.textContent = `${state[3]!.toFixed(2)} m/s · yaw ${(state[4]! * 180 / Math.PI).toFixed(1)}°/s · depth ${state[10]!.toFixed(1)} m · intent ${state[5]!.toFixed(2)}, ${state[6]!.toFixed(2)}`;
+    if (state) this.readout.textContent = `${state[3]!.toFixed(2)} m/s · yaw ${(state[4]! * 180 / Math.PI).toFixed(1)}°/s · boom ${(state[7]! * 180 / Math.PI).toFixed(0)}° · canvas ${(100 * state[11]!).toFixed(1)}% · depth ${state[10]!.toFixed(1)} m · intent ${state[5]!.toFixed(2)}, ${state[6]!.toFixed(2)}`;
     return state;
   }
 }
