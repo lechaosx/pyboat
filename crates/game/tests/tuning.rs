@@ -585,13 +585,17 @@ fn procedural_cloud_cover_is_seeded_and_continuous_in_spacetime() {
 /// intertropical convergence zone and the midlatitude storm tracks and least
 /// often under the subtropical highs between them (Ellis et al. 2009, Geophys.
 /// Res. Lett. 36), and heavy rain takes about a twentieth of precipitating
-/// time (Kay et al. 2018, J. Geophys. Res. Atmos. 123). Low cloud, alone or
-/// under higher cloud, covers about 0.27 to 0.40 of the globe (Stubenrauch et
-/// al. 2013, Bull. Am. Meteorol. Soc. 94). Bands allow a factor of two on
-/// rain's shares. Cover may fall to about 0.24, short of the observed range:
-/// the model lacks low cloud under the subtropical highs and over the 40–60° oceans,
-/// which ARCHITECTURE.md's "Subtropical low cloud" and "Midlatitude low cloud"
-/// open questions record.
+/// time (Kay et al. 2018, J. Geophys. Res. Atmos. 123). Bands allow a factor
+/// of two on rain's shares.
+///
+/// CALIPSO-GOCCP v3.1.2's 2006–2018 monthly climatology puts ocean low cloud
+/// (below 3.2 km) at 0.30, 0.36, 0.40, 0.44, 0.53, 0.58 and 0.57 in the 10°
+/// bands from the equator to 70°, the hemispheres averaged; the months
+/// sampled here, January to May, are opposite seasons in the two. Bands allow
+/// 0.08, the largest difference between GOCCP's and ERA5's 1991–2020 ice-free
+/// ocean low cloud in any of these bands, widened by three times the
+/// population's sampling spread: between sixteen disjoint 64-world blocks of
+/// seeds, each band's mean cover has a standard deviation of at most 0.01.
 ///
 /// Surface relative humidity over the oceans averages 0.75 to 0.80 (Dai 2006,
 /// J. Climate 19). In 2011–2020 MERRA-2 hourly values at open-ocean points it
@@ -607,7 +611,10 @@ fn procedural_weather_population_rains_and_clouds_as_often_as_observed_oceans() 
     // about 5 mm/h; a 3 km column puts it near 11 mm/h.
     const HEAVY_RAIN_MM_H: f32 = 5.0;
     let geometry = WorldGeometry::default();
-    let (mut cover, mut raining, mut heavy, mut samples) = (0.0, 0, 0, 0);
+    const OBSERVED_LOW_CLOUD_BY_BAND: [f32; 7] = [0.30, 0.36, 0.40, 0.44, 0.53, 0.58, 0.57];
+    let (mut raining, mut heavy, mut samples) = (0, 0, 0);
+    // Low cover and sample count in each 10° band.
+    let mut bands = [(0.0, 0); 9];
     let (mut humidity, mut humidity_squared) = (0.0, 0.0);
     // Raining count, relative humidity and sample count under the convergence
     // zone, the subtropics, the midlatitudes and the polar latitudes.
@@ -616,12 +623,14 @@ fn procedural_weather_population_rains_and_clouds_as_often_as_observed_oceans() 
         let seed = 0x5eed_cafe_dead_beef_u64.wrapping_add(case * 0x9e37_79b9);
         for y in 0..36 {
             let y_m = ((y as f32 + 0.5) / 36.0 - 0.5) * (geometry.height_m() as f32);
-            let belt = match geometry.latitude_degrees(f64::from(y_m)).abs() {
+            let latitude = geometry.latitude_degrees(f64::from(y_m)).abs();
+            let belt = match latitude {
                 latitude if latitude < 10.0 => 0,
                 latitude if latitude < 30.0 => 1,
                 latitude if latitude < 60.0 => 2,
                 _ => 3,
             };
+            let band = ((latitude / 10.0) as usize).min(8);
             for x in 0..16 {
                 let weather = procedural_weather_in_world(
                     geometry,
@@ -630,7 +639,8 @@ fn procedural_weather_population_rains_and_clouds_as_often_as_observed_oceans() 
                     Vector::new((x as f32 / 16.0 - 0.5) * (geometry.width_m() as f32), y_m),
                 );
                 let rains = weather.rain_intensity > 0.0;
-                cover += weather.cloudiness;
+                bands[band].0 += weather.cloudiness;
+                bands[band].1 += 1;
                 raining += usize::from(rains);
                 heavy += usize::from(rain_rate_mm_h(weather.rain_intensity) >= HEAVY_RAIN_MM_H);
                 humidity += weather.relative_humidity;
@@ -643,7 +653,6 @@ fn procedural_weather_population_rains_and_clouds_as_often_as_observed_oceans() 
         }
     }
     let share = |count: usize| count as f32 / samples as f32;
-    let mean_cover = cover / samples as f32;
     let heavy_share = heavy as f32 / raining as f32;
     let mean_humidity = humidity / samples as f32;
     let humidity_deviation =
@@ -662,13 +671,15 @@ fn procedural_weather_population_rains_and_clouds_as_often_as_observed_oceans() 
         (0.025..=0.10).contains(&heavy_share),
         "heavy share of rain {heavy_share}"
     );
-    // The lower bound sits below the population's spread over many seeds:
-    // eight disjoint 64-world blocks average 0.240 with a standard deviation
-    // of 0.004.
-    assert!(
-        (0.23..=0.40).contains(&mean_cover),
-        "mean cover {mean_cover}"
-    );
+    for (band, observed) in OBSERVED_LOW_CLOUD_BY_BAND.into_iter().enumerate() {
+        let cover = bands[band].0 / bands[band].1 as f32;
+        assert!(
+            (cover - observed).abs() <= 0.11,
+            "low cover {cover} at {}–{}°, observed {observed}",
+            10 * band,
+            10 * band + 10,
+        );
+    }
     assert!(
         subtropics < convergence_zone && subtropics < midlatitudes,
         "raining {convergence_zone} under the convergence zone, {subtropics} in the \
@@ -1055,10 +1066,13 @@ fn half_cover_total_water_g_kg(forced: bool) -> f32 {
     cover_total_water_g_kg(forced, 0.5)
 }
 
-/// Total water at which low cloud covers `share` of the sky.
+/// Total water at which low cloud covers `share` of the sky, searched from
+/// air at half the surface air's saturation: much drier air, whose
+/// condensation level nears 700 hPa, takes the capped boundary layer's
+/// stratus.
 fn cover_total_water_g_kg(forced: bool, share: f32) -> f32 {
     let cover = |total_water_g_kg| low_cloud_weather(forced, total_water_g_kg).cloudiness;
-    let (mut low, mut high) = (0.1, 100.0);
+    let (mut low, mut high) = (0.5 * surface_saturation_g_kg(), 100.0);
     assert!(
         cover(low) < share && cover(high) > share,
         "cover never crosses {share}"
@@ -1160,6 +1174,48 @@ fn convergence_lifts_cloud_and_divergence_leaves_surface_air_cloud() {
         (ascent_m / samples).abs() < 200.0,
         "mean ascent {} m",
         ascent_m / samples
+    );
+}
+
+/// Sinking air keeps the stratus of a boundary layer capped by an inversion:
+/// none where warm surface air leaves the lower troposphere uncapped, more as
+/// colder surface air under the same 700 hPa air strengthens the cap,
+/// saturating smoothly where it is strong. The stratus joins the canopy too.
+#[test]
+fn capped_boundary_layer_stratus_grows_with_the_inversion_and_vanishes_without_one() {
+    // Sinking air at 0.85 of its saturation, too dry for its own low cloud.
+    let weather = |surface_air_temperature_c: f32| {
+        let saturation_g_kg =
+            10.0 / low_cloud_weather_at(false, 10.0, surface_air_temperature_c).relative_humidity;
+        low_cloud_weather_at(false, 0.85 * saturation_g_kg, surface_air_temperature_c)
+    };
+    let covers: Vec<f32> = (0..=40)
+        .map(|step| weather(25.0 - step as f32).cloudiness)
+        .collect();
+
+    assert_eq!(covers[0], 0.0, "uncapped air at 25 °C");
+    for (step, pair) in covers.windows(2).enumerate() {
+        assert!(
+            pair[1] >= pair[0],
+            "cover fell from {} to {} cooling below {} °C",
+            pair[0],
+            pair[1],
+            25 - step as i32,
+        );
+    }
+    assert!(covers[40] > 0.3, "cover {} at −15 °C", covers[40]);
+    assert!(
+        covers[40] - covers[30] < 0.01,
+        "cover {} at −5 °C, {} at −15 °C",
+        covers[30],
+        covers[40],
+    );
+    let capped = weather(-15.0);
+    assert!(
+        capped.upper_cloudiness >= capped.cloudiness,
+        "canopy {} under stratus {}",
+        capped.upper_cloudiness,
+        capped.cloudiness,
     );
 }
 

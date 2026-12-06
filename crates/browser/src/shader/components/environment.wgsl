@@ -1108,6 +1108,20 @@ const BERGERON_ONSET_C: f32 = -5.0;
 const BERGERON_RANGE_C: f32 = 20.0;
 const BERGERON_GAIN_PER_SQRT_C: f32 = 0.5;
 
+fn saturated_adiabatic_lapse_rate_c_per_m(temperature_c: f32, pressure_hpa: f32) -> f32 {
+    let latent_warming_c = LATENT_WARMING_C_PER_G_KG * specific_humidity_g_kg(
+        magnus_vapor_pressure_hpa(WATER_MAGNUS_COEFFICIENTS, temperature_c),
+        pressure_hpa,
+    );
+    return DRY_ADIABATIC_LAPSE_RATE_C_PER_M
+        * (1.0 + latent_warming_c / (
+            DRY_ADIABATIC_LAPSE_RATE_C_PER_M * DRY_AIR_SCALE_HEIGHT_M_PER_K
+                * (temperature_c + 273.15)
+        ))
+        / (1.0 + latent_warming_c
+            * magnus_growth_per_c(WATER_MAGNUS_COEFFICIENTS, temperature_c));
+}
+
 // Low cloud cover and the rain index under it.
 fn low_cloud(
     total_water_g_kg: f32,
@@ -1181,6 +1195,52 @@ fn low_cloud(
         rain_index = max(cover * (1.0 - cover * threshold_g_kg / cloud_water_g_kg), 0.0);
     }
     return vec2<f32>(cover, rain_index);
+}
+
+// The stratus of the capped boundary layer and its constants follow
+// `boundary_layer_stratus_cover` in crates/game/src/lib.rs, which records
+// their sources and compromises; keep the two synchronized.
+const AIR_TEMPERATURE_700_HPA_ANNUAL_MEAN_C: array<f32, 10> = array<f32, 10>(
+    9.55, 9.69, 8.53, 4.35, -1.33, -7.48, -12.71, -17.13, -20.44, -20.44,
+);
+const AIR_TEMPERATURE_700_HPA_SEASONAL_RANGE_C: array<f32, 10> = array<f32, 10>(
+    0.0, 0.11, 2.39, 7.08, 10.55, 10.32, 10.29, 11.95, 13.45, 13.45,
+);
+const SURFACE_AIR_MASS_COUPLING_700_HPA: f32 = 1.0 - (1.0 - 0.45) * 3012.0 / 5574.0;
+const CAPPED_STRATUS_COVER: f32 = 0.45;
+const STRATUS_INVERSION_STRENGTH_SCALE_C: f32 = 1.0;
+
+fn boundary_layer_stratus_cover(
+    air_temperature_c: f32,
+    pressure_hpa: f32,
+    condensation_level_m: f32,
+    surface_anomaly_c: f32,
+    climate: SurfaceClimateSample,
+) -> f32 {
+    let air_temperature_700_hpa_c = climate_latitude_curve(
+        AIR_TEMPERATURE_700_HPA_ANNUAL_MEAN_C,
+        climate.latitude_degrees,
+    ).x
+        + 0.5 * select(1.0, -1.0, climate.latitude_degrees < 0.0)
+            * climate_latitude_curve(
+                AIR_TEMPERATURE_700_HPA_SEASONAL_RANGE_C,
+                climate.latitude_degrees,
+            ).x
+            * scene.seasonal_phase_factors.x
+        + SURFACE_AIR_MASS_COUPLING_700_HPA * surface_anomaly_c;
+    let potential_exponent = DRY_ADIABATIC_LAPSE_RATE_C_PER_M * DRY_AIR_SCALE_HEIGHT_M_PER_K;
+    let lower_tropospheric_stability_c = (air_temperature_700_hpa_c + 273.15)
+        * pow(1000.0 / 700.0, potential_exponent)
+        - (air_temperature_c + 273.15) * pow(1000.0 / pressure_hpa, potential_exponent);
+    let layer_temperature_c = 0.5 * (air_temperature_c + air_temperature_700_hpa_c);
+    let height_700_hpa_m = DRY_AIR_SCALE_HEIGHT_M_PER_K * (layer_temperature_c + 273.15)
+        * log(pressure_hpa / 700.0);
+    let inversion_strength_c = lower_tropospheric_stability_c
+        - (DRY_ADIABATIC_LAPSE_RATE_C_PER_M
+            - saturated_adiabatic_lapse_rate_c_per_m(layer_temperature_c, 850.0))
+            * (height_700_hpa_m - condensation_level_m);
+    return CAPPED_STRATUS_COVER
+        * (1.0 - exp(-max(inversion_strength_c, 0.0) / STRATUS_INVERSION_STRENGTH_SCALE_C));
 }
 
 // The rain rate where the rain index is `rain_index`, as `rain_rate_mm_h` in
@@ -1775,6 +1835,7 @@ fn regional_cloud_drivers_from_fields(
     broad_surface_temperature_anomaly_c: f32,
     broad_water_vapor_g_kg: f32,
     broad_upper_air_temperature_c: f32,
+    stratus_cover: f32,
 ) -> RegionalCloudDrivers {
     let climate_air_temperature_c = climate.annual_mean_air_temperature_c
         + 0.5 * climate.seasonal_temperature_range_c
@@ -1810,12 +1871,14 @@ fn regional_cloud_drivers_from_fields(
             48.0,
             regional_air_temperature_c - broad_upper_air_temperature_c,
         ),
+        stratus_cover,
     );
 }
 
 fn regional_cloud_drivers_from_atmosphere(
     atmosphere: SurfaceAtmosphereSample,
     broad_upper_air_temperature_c: f32,
+    stratus_cover: f32,
 ) -> RegionalCloudDrivers {
     return regional_cloud_drivers_from_fields(
         atmosphere.climate,
@@ -1823,6 +1886,7 @@ fn regional_cloud_drivers_from_atmosphere(
         atmosphere.broad_temperature_anomaly_c,
         atmosphere.broad_water_vapor_g_kg,
         broad_upper_air_temperature_c,
+        stratus_cover,
     );
 }
 
@@ -1882,7 +1946,7 @@ fn cloud_weather_from_atmosphere_and_upper_air(
             0.0,
             0.0,
             0.0,
-            RegionalCloudDrivers(0.0, 0.0, 0.0, 0.0),
+            RegionalCloudDrivers(0.0, 0.0, 0.0, 0.0, 0.0),
         );
     }
     let pressure_sample = atmosphere.pressure;
@@ -1957,20 +2021,9 @@ fn cloud_weather_from_atmosphere_and_upper_air(
                 0.5 * (air_temperature_c + condensation_temperature_c),
             ) + 500.0
         );
-        let latent_warming_c = LATENT_WARMING_C_PER_G_KG * specific_humidity_g_kg(
-            magnus_vapor_pressure_hpa(WATER_MAGNUS_COEFFICIENTS, layer_temperature_c),
-            layer_pressure_hpa,
-        );
-        let moist_adiabatic_lapse_rate_c_per_m = DRY_ADIABATIC_LAPSE_RATE_C_PER_M
-            * (1.0 + latent_warming_c / (
-                DRY_ADIABATIC_LAPSE_RATE_C_PER_M * DRY_AIR_SCALE_HEIGHT_M_PER_K
-                    * (layer_temperature_c + 273.15)
-            ))
-            / (1.0 + latent_warming_c
-                * magnus_growth_per_c(WATER_MAGNUS_COEFFICIENTS, layer_temperature_c));
         let moist_stability_c_per_m = max(
-            moist_adiabatic_lapse_rate_c_per_m - DRY_ADIABATIC_LAPSE_RATE_C_PER_M
-                + static_stability_c_per_m,
+            saturated_adiabatic_lapse_rate_c_per_m(layer_temperature_c, layer_pressure_hpa)
+                - DRY_ADIABATIC_LAPSE_RATE_C_PER_M + static_stability_c_per_m,
             0.0,
         );
         let glide_m = glide.x / length(vec2<f32>(moist_stability_c_per_m, glide.y))
@@ -2064,9 +2117,19 @@ fn cloud_weather_from_atmosphere_and_upper_air(
         2.0,
         max(water_temperature_c, SEAWATER_FREEZING_POINT_C) - air_temperature_c,
     ) * smoothstep(0.12, 0.68, instability);
+    // The scene evaluates the stratus per pixel: storing it on the
+    // environment-field lattice pushes the forced scene pipelines past their
+    // occupancy step.
     weather.regional = regional_cloud_drivers_from_atmosphere(
         atmosphere,
         upper_air_temperature.broad_value,
+        boundary_layer_stratus_cover(
+            air_temperature_c,
+            pressure.x,
+            condensation_level_m,
+            surface_anomaly.value,
+            atmosphere.climate,
+        ),
     );
     return weather;
 }

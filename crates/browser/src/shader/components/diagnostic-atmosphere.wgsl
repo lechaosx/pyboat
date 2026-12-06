@@ -71,7 +71,11 @@ fn diagnostic_atmosphere_condition(input: VertexOutput, output: u32) -> vec4<f32
         return vec4<f32>(scalar_debug_color(weather.lift), 1.0);
     }
     if output == 4u {
-        return vec4<f32>(scalar_debug_color(weather.low_coverage), 1.0);
+        // The authoritative low cover: the lifted air's and the stratus's at
+        // random overlap.
+        return vec4<f32>(scalar_debug_color(
+            1.0 - (1.0 - weather.low_coverage) * (1.0 - weather.regional.stratus_cover),
+        ), 1.0);
     }
     if output == 5u {
         let canopy = regional_canopy_conditions(weather);

@@ -308,8 +308,11 @@ fn ground_wet_share(
 // Meteorol. Soc. 80). Calibrated so that the rain-capable share of the
 // weather equals the share where the cloud scheme rains, 10.0%: over the whole
 // default world at 128 by 128 points, at eight clocks 3.37 days apart from
-// 37 s, `lighting_weather_wetness_calibration` gave 8.74.
-const RAIN_CAPABLE_OPTICAL_DEPTH: f32 = 8.74;
+// 37 s, `lighting_weather_wetness_calibration` gave 14.2. Compromise: the
+// proxy reads the whole canopy, the boundary layer's waterless stratus
+// included, since reading the deck apart from it costs the scene shader
+// registers.
+const RAIN_CAPABLE_OPTICAL_DEPTH: f32 = 14.2;
 const THICK_CLOUD_OPTICAL_DEPTH: f32 = 23.0;
 // How far clear nights cool the ground below the air: within the 2-6 K that
 // the grass minimum falls below the screen's air on clear nights (Vieira

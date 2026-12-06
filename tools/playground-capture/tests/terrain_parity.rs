@@ -1682,27 +1682,13 @@ fn moonless_clear_sky_light_keeps_the_intensity_exposure_follows() {
 }
 
 /// The Moon is far too faint to show beside the Sun, so its gate composes
-/// under a night sky and the Sun's under a day sky.
+/// under a night sky and the Sun's under a day sky. Both views lie where the
+/// authoritative canopy, which the rendered one matches, is partial at their
+/// clocks, nearest the equator.
 #[test]
 fn scene_light_contribution_gates_compose_independently() {
     let world = WorldGeometry::default();
-    let canopy = render_diagnostic_image(world, "lighting_ambient_sky_occlusion", 64, 64);
-    let mixed_canopy_pixel = canopy
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .enumerate()
-        .filter(|(_, pixel)| (0.3..0.7).contains(&scalar_debug_amount(*pixel)))
-        .min_by_key(|(pixel_index, _)| (pixel_index / 64).abs_diff(32))
-        .map(|(pixel_index, _)| pixel_index)
-        .expect("the world should contain mixed canopy conditions");
-    let row = mixed_canopy_pixel / 64;
-    let column = mixed_canopy_pixel % 64;
-    let position_m = Vector::new(
-        (world.width_m() as f32) * ((column as f32 + 0.5) / 64.0 - 0.5),
-        (world.height_m() as f32) * (0.5 - (row as f32 + 0.5) / 64.0),
-    );
-    let highest = |source: usize| {
+    let highest = |position_m: Vector, source: usize| {
         (0..28 * 24)
             .map(|hour| hour as f64 * 3_600.0)
             .filter_map(|time| {
@@ -1718,7 +1704,32 @@ fn scene_light_contribution_gates_compose_independently() {
             .expect("the source should rise during the lunar month")
             .0
     };
-    for (source, world_time_seconds) in [(0, highest(0)), (1, highest(1))] {
+    let partial_canopy = |position_m: Vector, world_time_seconds: f64| {
+        let tick = (world_time_seconds * TICKS_PER_SECOND as f64) as u64;
+        let cover = procedural_world_environment(world, SEED, tick, position_m)
+            .weather
+            .upper_cloudiness;
+        (0.3..0.7).contains(&cover)
+    };
+    let mut pixels: Vec<usize> = (0..64 * 64).collect();
+    pixels.sort_by_key(|pixel_index| (pixel_index / 64).abs_diff(32));
+    let (position_m, clocks) = pixels
+        .into_iter()
+        .map(|pixel_index| {
+            Vector::new(
+                (world.width_m() as f32) * (((pixel_index % 64) as f32 + 0.5) / 64.0 - 0.5),
+                (world.height_m() as f32) * (0.5 - ((pixel_index / 64) as f32 + 0.5) / 64.0),
+            )
+        })
+        .find_map(|position_m| {
+            let clocks = [highest(position_m, 0), highest(position_m, 1)];
+            clocks
+                .iter()
+                .all(|&clock| partial_canopy(position_m, clock))
+                .then_some((position_m, clocks))
+        })
+        .expect("the world should contain mixed canopy conditions");
+    for (source, world_time_seconds) in clocks.into_iter().enumerate() {
         scene_light_contribution_gates_compose_at(world, position_m, world_time_seconds, source);
     }
 }
@@ -4881,7 +4892,7 @@ fn cumulus_shadows_follow_the_weather_at_the_cloud() {
     let world = WorldGeometry::default();
     let (mut both, mut either) = (0, 0);
     let mut views = Vec::new();
-    for day in 2..=6 {
+    for day in 2..=10 {
         for position_m in [
             Vector::new(-18_000.0, -26_000.0),
             Vector::new(-6_000.0, -24_000.0),

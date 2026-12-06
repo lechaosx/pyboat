@@ -84,6 +84,9 @@ struct RegionalCloudDrivers {
     condensation: f32,
     pressure_lift: f32,
     instability: f32,
+    // Cover of the boundary layer's stratus, which joins the deck in the
+    // regional canopy.
+    stratus_cover: f32,
 };
 
 struct CloudWeatherSample {

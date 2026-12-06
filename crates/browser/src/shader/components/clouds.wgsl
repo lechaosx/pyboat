@@ -4,6 +4,11 @@ struct RegionalCanopyConditions {
     mean_optical_thickness: f32,
 }
 
+// Published: ISCCP's stratocumulus class spans optical depths from 3.6 to 23
+// (Rossow and Schiffer 1999, Bull. Am. Meteorol. Soc. 80); 10 lies near its
+// geometric middle. Compromise: a class's middle, not a calibration.
+const STRATUS_OPTICAL_THICKNESS: f32 = 10.0;
+
 fn regional_canopy_conditions_from_drivers(
     drivers: RegionalCloudDrivers,
 ) -> RegionalCanopyConditions {
@@ -37,9 +42,22 @@ fn regional_canopy_conditions_from_drivers(
     let stratiform = 0.30 * condensation
         + 0.42 * pressure_lift
         + 0.28 * condensation * instability;
+    let deck_optical_thickness = 30.0 * pow(max(stratiform, 1e-6), 5.0 / 3.0)
+        + 70.0 * storm_depth;
+    // The boundary layer's stratus overlaps the deck at random, and where the
+    // two overlap their depths add, so the canopy's mean depth over its cloudy
+    // part weights each layer by its own cover.
+    // Compromise: the stratus is drawn in the deck, at the canopy's height,
+    // though real stratus lies at about 0.5–1.5 km: its shadows fall offset
+    // along each light by the difference, and a camera above it would see it
+    // below rather than above.
+    let stratus_cover = drivers.stratus_cover;
+    let canopy_fraction = 1.0 - (1.0 - sky_fraction) * (1.0 - stratus_cover);
     return RegionalCanopyConditions(
-        sky_fraction,
-        30.0 * pow(max(stratiform, 1e-6), 5.0 / 3.0) + 70.0 * storm_depth,
+        canopy_fraction,
+        (sky_fraction * deck_optical_thickness
+            + stratus_cover * STRATUS_OPTICAL_THICKNESS)
+            / max(canopy_fraction, 1e-6),
     );
 }
 
