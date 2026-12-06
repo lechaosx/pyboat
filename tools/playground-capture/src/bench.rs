@@ -22,7 +22,7 @@ use super::{
     capture_baked_surface_frame, capture_field_grids, capture_terrain_cache_frame, capture_texture,
     capture_wave_tile_uniforms, default_options, fullscreen_vertices, hardware_device, parse_seed,
     read_texture, scene_uniforms, uniform_layout, validate_capture_dimensions,
-    validate_capture_spatial_inputs, validate_time_seconds, write_png,
+    validate_capture_spatial_inputs, validate_time_seconds, vision_output_view, write_png,
 };
 
 const SCENARIOS: &str = include_str!("../../../playground/src/bench-scenarios.json");
@@ -408,7 +408,7 @@ impl ModeRenderer {
         ];
         Ok(Self {
             device: device.clone(),
-            vision: VisionPass::new(device, wgpu::TextureFormat::Rgba8UnormSrgb),
+            vision: VisionPass::new(device, wgpu::TextureFormat::Rgba8Unorm),
             vision_targets: RefCell::new(None),
             pipelines: qualities.map(|quality| {
                 pipeline(
@@ -610,7 +610,7 @@ impl ModeRenderer {
             bindings.uniforms,
             &self.adapting_field.view,
         );
-        let output_view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let output_view = vision_output_view(target);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("bench scene pass"),
             color_attachments: &[

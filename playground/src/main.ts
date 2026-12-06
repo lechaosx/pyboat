@@ -2275,7 +2275,7 @@ function renderFrame(): Promise<void> {
   } else {
     boatPass?.releaseTargets();
   }
-  vision?.encode(encoder, canvasTexture.createView({ format: canvasHdr ? "rgba16float" : sdrViewFormat }), canvasHdr ? "rgba16float" : sdrViewFormat, timestampReadback ? { querySet: timestampQuerySet!, endOfPassWriteIndex: lastEnd } : undefined);
+  vision?.encode(encoder, canvasTexture.createView(), canvasHdr ? "rgba16float" : formatName, timestampReadback ? { querySet: timestampQuerySet!, endOfPassWriteIndex: lastEnd } : undefined);
   if (timestampReadback) {
     const timestampBytes = (lastEnd + 1) * 8;
     encoder.resolveQuerySet(timestampQuerySet!, 0, lastEnd + 1, timestampResolveBuffer!, 0);

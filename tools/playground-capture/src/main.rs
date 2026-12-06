@@ -2677,7 +2677,7 @@ fn render_world(
         && options.diagnostic.id != "scene_neutral"
         && !visibility_inspection(options);
     let vision_pass = whole_view_vision
-        .then(|| browser::VisionPass::new(device, wgpu::TextureFormat::Rgba8UnormSrgb));
+        .then(|| browser::VisionPass::new(device, wgpu::TextureFormat::Rgba8Unorm));
     let vision = vision_pass.as_ref().map(|pass| {
         pass.targets(
             device,
@@ -2966,7 +2966,7 @@ fn render_world(
             &mut encoder,
             &state,
             targets,
-            &texture.create_view(&Default::default()),
+            &vision_output_view(&texture),
             !visibility_inspection(options),
             None,
         );
@@ -3324,6 +3324,14 @@ fn capture_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Text
         format: wgpu::TextureFormat::Rgba8UnormSrgb,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
+    })
+}
+
+/// The capture texture's view the vision pass writes, which encodes sRGB itself.
+fn vision_output_view(texture: &wgpu::Texture) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        format: Some(wgpu::TextureFormat::Rgba8Unorm),
+        ..Default::default()
     })
 }
 

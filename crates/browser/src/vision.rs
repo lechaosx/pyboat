@@ -29,6 +29,8 @@ pub struct VisionTargets {
 }
 
 impl VisionPass {
+    /// An SDR `output_format` must be 8-bit without sRGB conversion: the finish
+    /// pass encodes sRGB itself to dither in the encoded steps.
     pub fn new(device: &wgpu::Device, output_format: wgpu::TextureFormat) -> Self {
         let texture_entry = |binding| wgpu::BindGroupLayoutEntry {
             binding,
