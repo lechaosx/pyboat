@@ -381,6 +381,10 @@ and verification details.
   neutral shows as the display's white, alike for SDR and HDR below diffuse
   white; HDR only adds headroom above it. The viewer's own viewing conditions are unknown and stay
   outside the model.
+- **[Explicit]** The view carries no glare veil from intraocular scatter. The
+  viewer's eye scatters the light the display shows, and the light beyond the
+  output's peak leaves no noticeable veil even in its strongest case, Sun glint
+  on near-calm water under a clear, high Sun.
 - **[Implicit]** Spatial detail follows a measured steady acuity relation,
   using a narrow mean of visible physical luminance so illuminated surfaces
   retain more detail than dark surroundings. This current stimulus is separate
@@ -959,7 +963,7 @@ and verification details.
 | Marine air temperature | Whether the weather's air over the sea should take the marine air's day-to-day spread: its seeded anomaly keeps the land's, several times the open ocean's hourly spread in MERRA-2. The sea would pin the surface air while the air mass above keeps its anomaly, so cold air masses over the sea would become unstable, as cold-air outbreaks are. That would barely move the boundary layer's stratus, whose cover has nearly saturated under the inversion that caps most midlatitude air through the anomaly's spread. Mid-basin points understate the spread near continents, so its calibration needs zonal data such as ERA5's daily fields |
 | Grazing deck light | Whether decks need sunlight entering through their breaks and edges while the Sun is near the canopy's level, where a plane-parallel layer passes almost none |
 | Vertical cloud structure | How the model gains cloud depth, entrainment and upper-air humidity, which rain onset and optical depth need. Cold low clouds hold too little water for the autoconversion threshold, so the 40–60° oceans rain less often than the 0–30° oceans, while at 2011–2020 MERRA-2 open-ocean points they rain about as often (0.26 of hours at 0.1 mm/h or more, against 0.24) |
-| Glare | Whether intraocular scatter, CIE 180:2010's glare spread function pooled on the adapting field's grid, should veil the view around glint and snow, and whether adaptation should respond to their luminance |
+| Adaptation to glare | Whether adaptation should respond to the luminance of glint and snow, as real adaptation does, at the cost of the halos that pooling illumination rather than luminance avoids |
 | Wave grid | Whether a world-anchored grid of the gameplay wave modes earns its pass if wave cost exceeds the budget: it would save about 3–3.5 ms at boat zoom, but short bands at wide views and in low wind stay per pixel, and the drawn surface departs from the server's |
 | Single-sea wave pattern | Whether, only if wave cost exceeds the budget, one FFT tile per frame of the sea state at the boat or view centre should set the waves' period, direction and phases, scaled per pixel by the local significant height: wide views would lose local period and direction, and drawn crests under other players' boats would stop matching the server's waves |
 | Short waves on phones | Whether the low tier can afford a second short-wave tile layer, so phones at boat zoom show the longer chop beside the finest layer they resolve, judged by a phone bench |
