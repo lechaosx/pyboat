@@ -49,6 +49,26 @@ pub fn targets(
     targets
 }
 
+pub(crate) fn uniform_sail_peak_moment(parameters: BoatParameters, wind: Vector) -> f64 {
+    // In uniform wind the triangular sail's pressure center is one third of the boom from its mast.
+    parameters.air_density_kg_m3
+        * parameters.sail_area_m2
+        * wind.length_squared()
+        * parameters.boom_length_m
+        / 3.0
+}
+
+pub(crate) fn sail_motor_angle_for_trim(
+    trim: f64,
+    wind_from: f64,
+    peak_moment: f64,
+    capacity: f64,
+    stiffness: f64,
+) -> f64 {
+    let moment = -peak_moment * libm::sin(trim - wind_from);
+    trim - moment.clamp(-capacity, capacity) / stiffness
+}
+
 fn force_trim_target(
     parameters: BoatParameters,
     sail_angle: f64,
@@ -58,22 +78,15 @@ fn force_trim_target(
 ) -> f64 {
     let limit = parameters.max_sail_angle_rad;
     let capacity = parameters.max_sail_actuator_torque_n_m;
-    // In uniform wind the triangular sail's pressure center is one third of the boom from its mast.
-    let peak_moment = parameters.air_density_kg_m3
-        * parameters.sail_area_m2
-        * wind.length_squared()
-        * parameters.boom_length_m
-        / 3.0;
+    let peak_moment = uniform_sail_peak_moment(parameters, wind);
     if peak_moment == 0.0 {
         return 0.0;
     }
     let stiffness = sail_static_motor_stiffness_n_m_rad(parameters);
     let from = libm::atan2(-wind.y, -wind.x);
     let current = sail_angle.clamp(-limit, limit);
-    let motor_target = |trim: f64| {
-        let moment = -peak_moment * libm::sin(trim - from);
-        trim - moment.clamp(-capacity, capacity) / stiffness
-    };
+    let motor_target =
+        |trim: f64| sail_motor_angle_for_trim(trim, from, peak_moment, capacity, stiffness);
     // Boat-axis pressure varies as cos(2θ − φ) − cos(φ). Base drag is constant across trim.
     let surge = |angle: f64| libm::cos(2.0 * angle - from);
     if peak_moment <= capacity {

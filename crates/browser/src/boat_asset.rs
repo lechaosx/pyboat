@@ -252,6 +252,13 @@ pub fn sail_mesh_with_cloth(
     time: f64,
     cloth: ClothPose,
 ) -> Vec<BoatSpriteVertex> {
+    #[cfg(feature = "playground")]
+    let canvas = scene.sail_canvas;
+    #[cfg(not(feature = "playground"))]
+    let canvas = 1.0;
+    if canvas == 0.0 {
+        return Vec::new();
+    }
     let boom = scene.sail_m[1] - scene.sail_m[0];
     let length = boom.length();
     let normal = Vector::new(-boom.y, boom.x) / length;
@@ -296,7 +303,7 @@ pub fn sail_mesh_with_cloth(
                     1.0 - ((section - draft) / (1.0 - draft)).powi(2)
                 };
                 let ripple = (time * 13.0 - f64::from(along * TAU * 1.7)).sin() as f32;
-                let twist = twist_angle * height;
+                let twist = twist_angle * height * canvas;
                 // Ruled flutter keeps each luffing flap facing one way through
                 // its height; foot and vertical luff remain fixed.
                 let flutter_offset = 1.5 * along * height * flutter * ripple;
@@ -304,6 +311,7 @@ pub fn sail_mesh_with_cloth(
                     + Rotation::new(twist) * boom * along
                     + normal
                         * (length
+                            * canvas
                             * (chord * envelope * (PI * height).sin() * 0.18 * load
                                 + flutter_offset));
                 // Geometric contact approximation: bend around the stay's
@@ -312,7 +320,7 @@ pub fn sail_mesh_with_cloth(
                 if height > 0.0 && along > 0.0 {
                     let offset = point - scene.sail_m[0];
                     let stay_distance =
-                        (shroud_at_boom_m * (1.0 - height)).max(MAST_FITTING_RADIUS_M);
+                        (shroud_at_boom_m * (1.0 - height * canvas)).max(MAST_FITTING_RADIUS_M);
                     let radius = offset.length();
                     let sine = ROPE_RADIUS_M / stay_distance;
                     let cosine = (1.0 - sine * sine).sqrt();
@@ -338,7 +346,7 @@ pub fn sail_mesh_with_cloth(
                 }
                 // UVs use material distance, so sewn panels narrow with the triangle.
                 let mut vertex = textured(point, CLOTH, along, 1.0 - height);
-                vertex.height_m = BOOM_ABOVE_SHEER_M + scene.sail_luff_m * height;
+                vertex.height_m = BOOM_ABOVE_SHEER_M + scene.sail_luff_m * height * canvas;
                 vertex.sail = true;
                 vertex.shade = (0.76
                     + 0.24 * (PI * height * 0.8).sin()

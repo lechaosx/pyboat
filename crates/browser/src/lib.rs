@@ -503,6 +503,8 @@ pub struct BoatScene {
     pub hull_m: [Vector; 15],
     pub sail_m: [Vector; 2],
     pub sail_luff_m: f32,
+    #[cfg(feature = "playground")]
+    pub(crate) sail_canvas: f32,
     pub rudder_m: [Vector; 2],
     pub tiller_end_m: Vector,
     pub apparent_wind_velocity_m_s: Vector,
@@ -1507,6 +1509,8 @@ pub fn boat_scene(parameters: BoatParameters, motion: BoatMotion) -> BoatScene {
         hull_m: hull_m.map(|point| point.as_vec2()),
         sail_m: [mast_m.as_vec2(), sail_end_m.as_vec2()],
         sail_luff_m: (2.0 * parameters.sail_area_m2 / parameters.boom_length_m) as f32,
+        #[cfg(feature = "playground")]
+        sail_canvas: 1.0,
         rudder_m: [rudder_hinge_m.as_vec2(), rudder_end_m.as_vec2()],
         tiller_end_m: (rudder_hinge_m
             + PhysicsRotation::new(motion.angle_rad + motion.rudder_angle_rad)

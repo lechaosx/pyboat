@@ -4919,6 +4919,8 @@ fn wind_hash(mut value: u64) -> u64 {
 }
 
 #[cfg(feature = "sailor-trial")]
+pub mod angle_canvas;
+#[cfg(feature = "sailor-trial")]
 pub mod sailor_trial;
 
 pub fn sailor_targets(

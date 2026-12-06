@@ -230,7 +230,7 @@ See [README.md](README.md) for what is playable now and
 ## Procedural playground
 
 - **[Explicit]** Players can spawn and drive a boat in the lab with the game’s
-  input-to-intent mapping and sailor policy.
+  input-to-intent mapping.
 - **[Explicit]** The lab lets players compare experimental sailor policies on
   the same boat under the same starting conditions.
 - **[Explicit]** One browser lab covers weather, landscape, and water with
