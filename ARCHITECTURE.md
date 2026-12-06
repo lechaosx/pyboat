@@ -331,6 +331,12 @@ and verification details.
   pixel stands higher than it.
 - **[Explicit]** Lighting and composition use linear color, followed by exposure,
   tone mapping, and display encoding shared by gameplay and the playground.
+- **[Explicit]** SDR output is dithered so gradients do not band.
+- **[Implicit]** The dither is triangular-PDF of one output step in the
+  display-encoded space the output quantizes in, fixed to the screen, so it adds
+  no frame-to-frame change.
+- **[Implicit]** Dither is limited to SDR: the HDR canvas's half-float steps lie
+  below what a display shows.
 - **[Explicit]** Each part of the view adapts to the light falling on the
   scene around it, pooled over the eye's adapting field: sunlight and
   moonlight through cloud, storm, and landform shadows at their incidence,

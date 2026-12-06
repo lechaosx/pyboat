@@ -1812,10 +1812,6 @@ impl Renderer {
                 config = sdr_config;
             }
         }
-        let output_format = config.format.add_srgb_suffix();
-        if output_format != config.format {
-            config.view_formats.push(output_format);
-        }
         surface.configure(&device, &config);
 
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -2023,7 +2019,7 @@ impl Renderer {
             entries: &[],
         });
         let upscaler = Upscaler::new(&device, crate::VISION_COLOR_FORMAT);
-        let vision = crate::VisionPass::new(&device, output_format);
+        let vision = crate::VisionPass::new(&device, config.format);
         let vision_state = vision.state_bind_group(&device, &uniform_buffer, &adapting_field.view);
 
         Ok(Self {
@@ -2356,11 +2352,9 @@ impl Renderer {
             }),
         );
 
-        let output_format = self.config.format.add_srgb_suffix();
-        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(output_format),
-            ..Default::default()
-        });
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {

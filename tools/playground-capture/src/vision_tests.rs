@@ -201,7 +201,7 @@ fn visible_luminance_range_and_odd_pooling_phase() {
     use wgpu::util::DeviceExt;
     let (_, device, queue) =
         pollster::block_on(super::hardware_device(wgpu::Features::empty())).unwrap();
-    let vision = browser::VisionPass::new(&device, wgpu::TextureFormat::Rgba8UnormSrgb);
+    let vision = browser::VisionPass::new(&device, wgpu::TextureFormat::Rgba8Unorm);
     let uniform_layout = super::uniform_layout(&device, "range uniforms");
     let field = browser::AdaptingField::new(&device, &uniform_layout);
     let options = super::default_options();
@@ -327,7 +327,7 @@ fn visible_luminance_range_and_odd_pooling_phase() {
     for size in [(8u32, 1u32), (9, 3), (45, 1)] {
         let targets = vision.targets(&device, size, size);
         let output = super::capture_texture(&device, size.0, size.1);
-        let output_view = output.create_view(&Default::default());
+        let output_view = super::vision_output_view(&output);
         let count = size.0 * size.1;
         for phase in 0u32..=count {
             queue.write_buffer(&params, 0, bytemuck::bytes_of(&[phase, size.0, size.1, 0]));
@@ -422,7 +422,7 @@ fn reduced_acuity_keeps_a_small_light_centered_as_it_moves() {
     let (_, device, queue) =
         pollster::block_on(super::hardware_device(wgpu::Features::empty())).unwrap();
     let size = (128, 128);
-    let vision = browser::VisionPass::new(&device, wgpu::TextureFormat::Rgba8UnormSrgb);
+    let vision = browser::VisionPass::new(&device, wgpu::TextureFormat::Rgba8Unorm);
     let targets = vision.targets(&device, size, size);
     let field = browser::AdaptingField::new(&device, &super::uniform_layout(&device, "eye probe"));
     let mut scene = super::SceneUniforms::zeroed();
@@ -436,7 +436,7 @@ fn reduced_acuity_keeps_a_small_light_centered_as_it_moves() {
     });
     let state = vision.state_bind_group(&device, &buffer, &field.view);
     let output = super::capture_texture(&device, size.0, size.1);
-    let output_view = output.create_view(&Default::default());
+    let output_view = super::vision_output_view(&output);
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("small light seed"),
         source: wgpu::ShaderSource::Wgsl(
@@ -665,6 +665,15 @@ fn scaled_linear_vision_preserves_dc_and_hdr_mixtures() {
         };
         if b & 32768 != 0 { -value } else { value }
     };
+    // A floating-point canvas takes the shader's extended sRGB encoding.
+    uniforms.exposure_and_output[2] = 1.;
+    let decode = |v: f32| {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
     for mixed in [false, true] {
         let mut reference = None;
         let mut linear_reference = None;
@@ -720,7 +729,7 @@ fn scaled_linear_vision_preserves_dc_and_hdr_mixtures() {
                 .as_chunks::<8>()
                 .0
                 .iter()
-                .map(|b| [half(&b[0..2]), half(&b[2..4]), half(&b[4..6])])
+                .map(|b| [half(&b[0..2]), half(&b[2..4]), half(&b[4..6])].map(decode))
                 .collect();
             assert!(
                 pixels
@@ -747,6 +756,85 @@ fn scaled_linear_vision_preserves_dc_and_hdr_mixtures() {
             if peak == 1. {
                 reference = Some(pixels);
             }
+        }
+    }
+}
+
+#[test]
+fn sdr_output_resolves_levels_between_codes_and_keeps_black_and_white() {
+    use bytemuck::Zeroable;
+    use wgpu::util::DeviceExt;
+
+    let (_, device, queue) =
+        pollster::block_on(super::hardware_device(wgpu::Features::empty())).unwrap();
+    let size = (64, 64);
+    let vision = browser::VisionPass::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+    let targets = vision.targets(&device, size, size);
+    let field = browser::AdaptingField::new(&device, &super::uniform_layout(&device, "sdr levels"));
+    let mut scene = super::SceneUniforms::zeroed();
+    scene.css_view_height_px_and_padding[0] = 64.;
+    scene.exposure_and_output[1] = 1.;
+    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: None,
+        contents: bytemuck::bytes_of(&scene),
+        usage: wgpu::BufferUsages::UNIFORM,
+    });
+    let state = vision.state_bind_group(&device, &buffer, &field.view);
+    let output = super::capture_texture(&device, size.0, size.1);
+    let output_view = super::vision_output_view(&output);
+    let clear = |view, r, g, b| {
+        Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1. }),
+                store: wgpu::StoreOp::Store,
+            },
+        })
+    };
+    let srgb_code = |linear: f64| {
+        255. * if linear <= 0.003_130_8 {
+            12.92 * linear
+        } else {
+            1.055 * linear.powf(1. / 2.4) - 0.055
+        }
+    };
+    // Uniform display-linear stimuli exact in half float: black, two levels
+    // between 8-bit codes, and light far above the shoulder.
+    for stimulus in [0., 13. / 16384., 175. / 2048., 1000.] {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        field.encode_uniform(&mut encoder, 1., [1.; 3]);
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[
+                clear(&targets.color_view, stimulus, stimulus, stimulus),
+                // Daylight luminance keeps night grain negligible.
+                clear(&targets.luminance_view, 10000., 0., 0.),
+            ],
+            ..Default::default()
+        }));
+        vision.encode(&mut encoder, &state, &targets, &output_view, true, None);
+        let pixels = super::read_texture(&device, &queue, encoder, &output).unwrap();
+        let codes: Vec<u8> = pixels.as_chunks::<4>().0.iter().map(|p| p[0]).collect();
+        let expected = srgb_code(stimulus.min(1.));
+        if stimulus == 0. || stimulus >= 1. {
+            assert!(
+                codes
+                    .iter()
+                    .all(|&code| f64::from(code) == expected.round()),
+                "stimulus {stimulus} must stay exactly code {expected}"
+            );
+        } else {
+            // The bound admits the GPU's conversion of the shader's output to
+            // 8 bits: a half-float export rounded toward zero can lose up to
+            // about 0.125 of a code at bright levels. RADV measured up to 0.06
+            // low near code 82.
+            let mean = codes.iter().map(|&code| f64::from(code)).sum::<f64>() / codes.len() as f64;
+            assert!(
+                (mean - expected).abs() < 0.15,
+                "stimulus {stimulus}: mean code {mean}, expected {expected}"
+            );
         }
     }
 }

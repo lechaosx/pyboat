@@ -110,7 +110,21 @@ fn sample_rate_color(uv:vec2<f32>,rate:f32)->vec3<f32> {
  let amplitude=vision_noise_amplitude(rod_fraction,current_luminance/SCENE_LUMINANCE_CD_M2);
  let noise=vision_noise(css,scene.exposure_and_output.w);
  let toned=tone_map_exposed_color(max(color*(1.0+amplitude*noise),vec3<f32>(0.0)));
+ if scene.exposure_and_output.z<=0.0 {return vec4<f32>(dithered_srgb(toned,input.position.xy),1.0);}
  return vec4<f32>(encode_display_color(toned),1.0);
+}
+// The SDR output is an 8-bit view without sRGB conversion: this encodes sRGB
+// and adds triangular-PDF dither of one 8-bit step before the view quantizes
+// (Lipshitz, Wannamaker and Vanderkooy 1992). The error's mean and variance
+// stay independent of the signal, so gradients lose their bands without noise
+// that follows them. Roberts' R2 lattice (2018) is a fixed high-frequency
+// screen pattern, reshaped by the inverse triangular CDF. The amplitude tapers
+// within one step of black and white so both stay exact.
+fn dithered_srgb(color:vec3<f32>,pixel:vec2<f32>)->vec3<f32> {
+ let t=2.0*fract(dot(floor(pixel),vec2<f32>(0.7548776662,0.5698402910)))-1.0;
+ let offset=sign(t)*(1.0-sqrt(1.0-abs(t)))/255.0;
+ let encoded=select(1.055*pow(color,vec3<f32>(1.0/2.4))-0.055,12.92*color,color<=vec3<f32>(0.0031308));
+ return encoded+offset*saturate(min(encoded,1.0-encoded)*255.0);
 }
 
 @fragment fn vision_upscale_luminance(input:VisionVertex)->@location(0) vec4<f32> {
