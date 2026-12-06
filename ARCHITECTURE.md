@@ -200,11 +200,18 @@ and verification details.
   ground wetness and the thermals' warming.
 - **[Explicit]** Total water's ratio to saturation has the mean and spread of
   observed marine surface humidity by latitude.
-- **[Implicit]** Low cloud cover and cloud water come from a statistical cloud
-  scheme of total water's unresolved spread about saturation.
+- **[Implicit]** The lifted air's low cover and all cloud water come from a
+  statistical cloud scheme of total water's unresolved spread about saturation.
 - **[Implicit]** The cloud scheme evaluates surface air that ascent lifts and
   that cannot sink below the ground.
 - **[Implicit]** Rain comes from the autoconversion of that cloud water.
+- **[Explicit]** Low cloud includes the stratus of a boundary layer capped by
+  an inversion, whose cover grows with the estimated inversion strength (Wood
+  and Bretherton 2006) from an observed 700 hPa temperature climatology plus a
+  share of the surface air mass's anomaly, and overlaps the lifted air's cloud
+  at random.
+- **[Explicit]** The boundary layer's stratus holds no cloud water, so it
+  never rains, a compromise: real stratocumulus often drizzles.
 - **[Explicit]** Rain's rate maps the rain index by quantile onto observed
   ocean rain rates, a compromise until clouds gain the depth that sets a rate.
 - **[Implicit]** Surface air rises and sinks with the convergence of the
@@ -465,15 +472,17 @@ and verification details.
 - **[Explicit]** Ambient light is evaluated per pixel rather than read from
   field grids.
 - **[Explicit]** Regional canopy fraction and cloudy-sky optical thickness come
-  from broad existing weather causes at the receiver, independently of overhead
-  texture and directional shadow samples. Taken under each deck, the regional
-  fraction governs only deck and overcast cover; cumulus cover follows local
-  convective triggers at each cloud's own position. Ambient aerosol/scattering
-  remains regional; direct Sun/Moon colors retain local humidity, rain, and
-  aerosol response.
-- **[Explicit]** The regional deck cover keeps a tuned look of humidity,
+  from weather causes at the receiver, the deck's from broad ones and the
+  boundary layer's stratus from the surface air's, independently of overhead
+  texture and directional shadow samples. Taken under each deck, the
+  regional fraction governs only deck and overcast cover; cumulus cover follows
+  local convective triggers at each cloud's own position. Ambient
+  aerosol/scattering remains regional; direct Sun/Moon colors retain local
+  humidity, rain, and aerosol response.
+- **[Explicit]** The regional canopy joins the tuned deck look of humidity,
   pressure, and instability ramps, pending the deep ascent and upper-air
-  humidity that decks need; the authoritative upper cloudiness is that cover.
+  humidity that decks need, with the boundary layer's stratus at random
+  overlap; the authoritative upper cloudiness is that cover.
 - **[Explicit]** Clear-sky diffuse light fades continuously through twilight
   as the planet's shadow rises through the air above each receiver, for the
   Sun and the Moon alike. The air's scale height keeps Earth's ratio to the
@@ -938,12 +947,12 @@ and verification details.
 | Scene occupancy | How ground wetness fits the main scene shader without lowering its occupancy, which slows every view, water included where no wetness runs: whether smooth weather wetness moves onto the per-frame environment grid, or land and water take separate pipelines |
 | Unrun scene code | Why water pixels slow down for stirred-sediment code they skip, at unchanged occupancy: whether the shader's code size and layout or its branch structure costs them |
 | Bake memory | How the baked surface's colour and height textures shrink: on integrated GPUs with a small dedicated memory carve-out they spill out of video memory, so views that read the bed, such as storms over shallow water, cost more |
-| Stratus calibration | Whether thick stratus matches measured transmittance, given how uncertain the conversion from measured cloud thickness to optical depth is |
-| Subtropical low cloud | How low cloud under the subtropical highs reaches observed stratocumulus amounts, which follow the lower troposphere's stability (Klein and Hartmann 1993) that the model lacks |
-| Midlatitude low cloud | How low cloud over the 40–60° oceans reaches observed amounts, where CALIPSO sees low-cloud amounts exceeding 0.6 (Chepfer et al. 2010): whether it needs cold air flowing over warmer water and the lower troposphere's stability, which the model lacks. In summer the deck over these seas thins under the cooler, more stable marine air, where observed summer midlatitude oceans are cloudier, with stratus the model lacks. Cold air over warmer water also needs the marine air's spread (see Marine air temperature). These seas also rain less often than the 0–30° seas, while at 2011–2020 MERRA-2 open-ocean points they rain about as often (0.26 of hours at 0.1 mm/h or more, against 0.24) |
-| Marine air temperature | Whether the weather's air over the sea should take the marine air's day-to-day spread: its seeded anomaly keeps the land's, several times the open ocean's hourly spread in MERRA-2. The sea would pin the surface air while the air mass above keeps its anomaly, so cold air masses over the sea would become unstable, as cold-air outbreaks are. Mid-basin points understate the spread near continents, so its calibration needs zonal data such as ERA5's daily fields |
+| Stratus calibration | Whether thick stratus matches measured transmittance, given how uncertain the conversion from measured cloud thickness to optical depth is, and whether the boundary layer's stratus, at the middle of ISCCP's stratocumulus optical depths, matches measured stratocumulus transmittance |
+| Stratus height | Whether the boundary layer's stratus moves from the deck at the canopy's height to its own, about 0.5–1.5 km: its shadows would fall beneath it, but from a camera above its top it would lie below rather than above, where PRODUCT.md keeps only sparse fractus and scud |
+| Subtropical low cloud | Whether low cloud under the subtropical highs needs more than the capped boundary layer's stratus, which brings the 10–30° oceans to 0.33–0.37 against CALIPSO-GOCCP's 0.36–0.40 but leaves 10–20° short in summer (0.24 against 0.31) |
+| Marine air temperature | Whether the weather's air over the sea should take the marine air's day-to-day spread: its seeded anomaly keeps the land's, several times the open ocean's hourly spread in MERRA-2. The sea would pin the surface air while the air mass above keeps its anomaly, so cold air masses over the sea would become unstable, as cold-air outbreaks are. That would barely move the boundary layer's stratus, whose cover has nearly saturated under the inversion that caps most midlatitude air through the anomaly's spread. Mid-basin points understate the spread near continents, so its calibration needs zonal data such as ERA5's daily fields |
 | Grazing deck light | Whether decks need sunlight entering through their breaks and edges while the Sun is near the canopy's level, where a plane-parallel layer passes almost none |
-| Vertical cloud structure | How the model gains cloud depth, entrainment and upper-air humidity, which rain onset and optical depth need |
+| Vertical cloud structure | How the model gains cloud depth, entrainment and upper-air humidity, which rain onset and optical depth need. Cold low clouds hold too little water for the autoconversion threshold, so the 40–60° oceans rain less often than the 0–30° oceans, while at 2011–2020 MERRA-2 open-ocean points they rain about as often (0.26 of hours at 0.1 mm/h or more, against 0.24) |
 | Glare | Whether intraocular scatter, CIE 180:2010's glare spread function pooled on the adapting field's grid, should veil the view around glint and snow, and whether adaptation should respond to their luminance |
 | Wave grid | Whether a world-anchored grid of the gameplay wave modes earns its pass if wave cost exceeds the budget: it would save about 3–3.5 ms at boat zoom, but short bands at wide views and in low wind stay per pixel, and the drawn surface departs from the server's |
 | Single-sea wave pattern | Whether, only if wave cost exceeds the budget, one FFT tile per frame of the sea state at the boat or view centre should set the waves' period, direction and phases, scaled per pixel by the local significant height: wide views would lose local period and direction, and drawn crests under other players' boats would stop matching the server's waves |

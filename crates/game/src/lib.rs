@@ -1551,6 +1551,23 @@ fn pressure_at_height_hpa(height_m: f32, column_mean_temperature_c: f32) -> f32 
         )
 }
 
+/// The saturated adiabat's lapse rate, Γd·(1 + L·q_s/(R_d·T)) / (1 + L·q_s/c_p ·
+/// d ln e_s/dT), with saturation and latent heat over water.
+fn saturated_adiabatic_lapse_rate_c_per_m(temperature_c: f32, pressure_hpa: f32) -> f32 {
+    let latent_warming_c = LATENT_WARMING_C_PER_G_KG
+        * specific_humidity_g_kg(
+            magnus_vapor_pressure_hpa(WATER_MAGNUS_COEFFICIENTS, temperature_c),
+            pressure_hpa,
+        );
+    DRY_ADIABATIC_LAPSE_RATE_C_PER_M
+        * (1.0
+            + latent_warming_c
+                / (DRY_ADIABATIC_LAPSE_RATE_C_PER_M
+                    * DRY_AIR_SCALE_HEIGHT_M_PER_K
+                    * (temperature_c + 273.15)))
+        / (1.0 + latent_warming_c * magnus_growth_per_c(WATER_MAGNUS_COEFFICIENTS, temperature_c))
+}
+
 // Physical: the standard sea-level pressure. Compromise: surface air
 // saturates at it rather than at the weather's local pressure, a few percent
 // away. Total water is a ratio to this same saturation, so relative humidity
@@ -1703,6 +1720,95 @@ fn low_cloud(total_water_g_kg: f32, surface_air_temperature_c: f32, lifted_m: f3
         0.0
     };
     LowCloud { cover, rain_index }
+}
+
+// The 700 hPa air's annual mean temperature and peak-to-peak seasonal range,
+// from the NCEP/NCAR reanalysis's 1991–2020 monthly long-term means: for each
+// knot, month and hemisphere, the cos(latitude)-weighted mean over ocean
+// cells (ERA5's land–sea mask below 0.5, sea ice included) within 5° of the
+// knot, the hemispheres averaged with the southern calendar shifted by six
+// months, then fitted by least squares with the land air's seasonal phase,
+// which leaves 0.1–1.2 K RMS against the monthly means. Only the Arctic has
+// ocean at the 90° knot, so it keeps the 80° knot's values. Keep these
+// tables synchronized with `crates/browser/src/shader/components/environment.wgsl`.
+const AIR_TEMPERATURE_700_HPA_ANNUAL_MEAN_C: [f32; 10] = [
+    9.55, 9.69, 8.53, 4.35, -1.33, -7.48, -12.71, -17.13, -20.44, -20.44,
+];
+const AIR_TEMPERATURE_700_HPA_SEASONAL_RANGE_C: [f32; 10] = [
+    0.0, 0.11, 2.39, 7.08, 10.55, 10.32, 10.29, 11.95, 13.45, 13.45,
+];
+// Compromise: the air mass's anomaly fades linearly with height, from the
+// surface air's to the 500 hPa air's share, taken at the standard
+// atmosphere's 3012 m for 700 hPa and 5574 m for 500 hPa.
+const SURFACE_AIR_MASS_COUPLING_700_HPA: f32 =
+    1.0 - (1.0 - SURFACE_AIR_MASS_COUPLING_500_HPA) * 3_012.0 / 5_574.0;
+// Fitted: the capped stratus cover S·(1 − exp(−EIS/E)), overlapped at random
+// with the lifted air's low cover over 1024 worlds (72 × 32 points, sea only,
+// each world at its own time of year), against CALIPSO-GOCCP v3.1.2's
+// 2006–2018 ocean low cloud (below 3.2 km) in the 24 quarters of the 10°
+// bands from 0° to 60°, hemispheres averaged with the southern calendar
+// shifted by six months. Least squares gives S = 0.45 and E = 0.84 K at an
+// RMS of 0.043; E rounded to 1 K leaves it at 0.044.
+const CAPPED_STRATUS_COVER: f32 = 0.45;
+const STRATUS_INVERSION_STRENGTH_SCALE_C: f32 = 1.0;
+
+/// Cover of the stratus under the inversion that caps the boundary layer.
+/// Stratiform low cloud follows the estimated inversion strength (Wood and
+/// Bretherton 2006, J. Climate 19), the 700 hPa air's potential temperature
+/// above the surface air's less the warming a moist adiabat would give from
+/// the condensation level to 700 hPa: EIS = θ700 − θ0 − Γm(850 hPa)·(z700 −
+/// LCL), Γm the moist adiabat's potential-temperature gradient at the mean of
+/// the two temperatures. Uncapped air has none, and the cover saturates
+/// smoothly toward `CAPPED_STRATUS_COVER` as the cap strengthens. The 700 hPa
+/// air takes its observed climate and the share
+/// `SURFACE_AIR_MASS_COUPLING_700_HPA` of the surface air mass's anomaly.
+///
+/// Compromise: an empirical closure, standing in for the entrainment,
+/// subsidence and cloud-top cooling that set a capped layer's depth, water and
+/// cover. Compromise: the stratus holds no cloud water, so it never drizzles,
+/// as real stratocumulus often does. Compromise: islands take the stratus of
+/// the sea around them, since the weather has no land flag, without the
+/// afternoon thermals that would break it over land. Over sea ice, whose air
+/// takes the land climate's, the inversion is far stronger than observed, but
+/// the cover has saturated there. Compromise: the estimate grows as the
+/// condensation level rises, so air too dry to saturate under the cap takes
+/// the stratus too; over the sea, condensation levels above the boundary
+/// layer's depth hold under 1% of the weather in every 10° band and season.
+///
+/// `boundary_layer_stratus_cover` in
+/// `crates/browser/src/shader/components/environment.wgsl` mirrors it.
+fn boundary_layer_stratus_cover(
+    surface_air_temperature_c: f32,
+    surface_pressure_hpa: f32,
+    condensation_level_m: f32,
+    surface_air_temperature_anomaly_c: f32,
+    conditions: CelestialConditions,
+) -> f32 {
+    let latitude = conditions.geographic_latitude_degrees;
+    let hemisphere = if latitude < 0.0 { -1.0 } else { 1.0 };
+    let air_temperature_700_hpa_c =
+        climate_latitude_curve(AIR_TEMPERATURE_700_HPA_ANNUAL_MEAN_C, latitude).0
+            + 0.5
+                * hemisphere
+                * climate_latitude_curve(AIR_TEMPERATURE_700_HPA_SEASONAL_RANGE_C, latitude).0
+                * seasonal_temperature_phase_factor(conditions)
+            + SURFACE_AIR_MASS_COUPLING_700_HPA * surface_air_temperature_anomaly_c;
+    // R_d/c_p, the exponent of potential temperature.
+    let potential_exponent = DRY_ADIABATIC_LAPSE_RATE_C_PER_M * DRY_AIR_SCALE_HEIGHT_M_PER_K;
+    let lower_tropospheric_stability_c = (air_temperature_700_hpa_c + 273.15)
+        * libm::powf(1000.0 / 700.0, potential_exponent)
+        - (surface_air_temperature_c + 273.15)
+            * libm::powf(1000.0 / surface_pressure_hpa, potential_exponent);
+    let layer_temperature_c = 0.5 * (surface_air_temperature_c + air_temperature_700_hpa_c);
+    let height_700_hpa_m = DRY_AIR_SCALE_HEIGHT_M_PER_K
+        * (layer_temperature_c + 273.15)
+        * libm::logf(surface_pressure_hpa / 700.0);
+    let moist_potential_temperature_gradient_c_per_m = DRY_ADIABATIC_LAPSE_RATE_C_PER_M
+        - saturated_adiabatic_lapse_rate_c_per_m(layer_temperature_c, 850.0);
+    let inversion_strength_c = lower_tropospheric_stability_c
+        - moist_potential_temperature_gradient_c_per_m * (height_700_hpa_m - condensation_level_m);
+    CAPPED_STRATUS_COVER
+        * (1.0 - libm::expf(-inversion_strength_c.max(0.0) / STRATUS_INVERSION_STRENGTH_SCALE_C))
 }
 
 // Calibrated: the standard normal scores of the rain index's distribution
@@ -2804,24 +2910,11 @@ pub fn derive_weather(
                 condensation_level_m,
                 0.5 * (surface_air_temperature_c + condensation_temperature_c),
             ) + 500.0);
-        let saturation_g_kg = specific_humidity_g_kg(
-            magnus_vapor_pressure_hpa(WATER_MAGNUS_COEFFICIENTS, layer_temperature_c),
-            layer_pressure_hpa,
-        );
-        let latent_warming_c = LATENT_WARMING_C_PER_G_KG * saturation_g_kg;
-        let moist_adiabatic_lapse_rate_c_per_m = DRY_ADIABATIC_LAPSE_RATE_C_PER_M
-            * (1.0
-                + latent_warming_c
-                    / (DRY_ADIABATIC_LAPSE_RATE_C_PER_M
-                        * DRY_AIR_SCALE_HEIGHT_M_PER_K
-                        * (layer_temperature_c + 273.15)))
-            / (1.0
-                + latent_warming_c
-                    * magnus_growth_per_c(WATER_MAGNUS_COEFFICIENTS, layer_temperature_c));
-        let moist_stability_c_per_m = (moist_adiabatic_lapse_rate_c_per_m
-            - DRY_ADIABATIC_LAPSE_RATE_C_PER_M
-            + static_stability_c_per_m)
-            .max(0.0);
+        let moist_stability_c_per_m =
+            (saturated_adiabatic_lapse_rate_c_per_m(layer_temperature_c, layer_pressure_hpa)
+                - DRY_ADIABATIC_LAPSE_RATE_C_PER_M
+                + static_stability_c_per_m)
+                .max(0.0);
         let glide_m = warm_advection_c_per_s
             / libm::hypotf(
                 moist_stability_c_per_m,
@@ -2860,7 +2953,17 @@ pub fn derive_weather(
         surface_air_temperature_c,
         lifted_m.max(0.0),
     );
-    let upper_cloudiness = regional_deck_cover(primary.regional, climate, conditions);
+    // The stratus overlaps the lifted air's cloud and the deck at random.
+    let stratus_cover = boundary_layer_stratus_cover(
+        surface_air_temperature_c,
+        primary.pressure_hpa,
+        condensation_level_m,
+        primary.surface_air_temperature_anomaly_c,
+        conditions,
+    );
+    let upper_cloudiness = 1.0
+        - (1.0 - regional_deck_cover(primary.regional, climate, conditions))
+            * (1.0 - stratus_cover);
 
     ProceduralWeather {
         primary,
@@ -2872,16 +2975,18 @@ pub fn derive_weather(
         relative_humidity,
         lift,
         ascent_m,
-        cloudiness: low_cloud.cover,
+        cloudiness: 1.0 - (1.0 - low_cloud.cover) * (1.0 - stratus_cover),
         instability,
         upper_cloudiness,
         rain_intensity: low_cloud.rain_index,
     }
 }
 
-/// The regional canopy's deck cover, as `regional_canopy_conditions_from_drivers`
-/// in `crates/browser/src/shader/components/clouds.wgsl` renders it from
-/// `regional_cloud_drivers_from_fields` in `environment.wgsl`. Compromise: the
+/// The regional deck's cover: the `sky_fraction` that
+/// `regional_canopy_conditions_from_drivers` in
+/// `crates/browser/src/shader/components/clouds.wgsl` computes from
+/// `regional_cloud_drivers_from_fields` in `environment.wgsl` before joining
+/// the boundary layer's stratus. Compromise: the
 /// tuned deck look of humidity, pressure, and instability ramps, standing in
 /// for the deep ascent and upper-air humidity that decks need and the world
 /// lacks.
