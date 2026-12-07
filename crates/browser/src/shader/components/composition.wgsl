@@ -11,12 +11,14 @@ struct SurfaceLightResponse {
     moon: vec3<f32>,
 };
 
-// The light a surface returns by its `response`. `contribution` and
+// The light a surface returns by its `response`, of whose Sun and Moon
+// beams the boats leave `boat_shadow`. `contribution` and
 // `cloud_shadow_visibility` gate light contributions and cloud shadows out
 // of it.
 fn fragment_surface_light(
     direct_light: CelestialReceiverLight,
     terrain_shadow_transmittance: vec2<f32>,
+    boat_shadow: vec2<f32>,
     response: SurfaceLightResponse,
     ambient_light: AtmosphericAmbientLight,
     bounce_conditions: GroundBounceConditions,
@@ -61,19 +63,18 @@ fn fragment_surface_light(
         bounce_conditions.sky_reflectance.x + bounce_conditions.sky_reflectance.y,
         bounce_conditions.albedo,
     );
-    let receiver_m = vec3<f32>(camera_relative_position_m(direct_light.position_m), direct_light.height_m);
     return response.clear_sky * clear_sky
         + response.canopy * canopy
         + response.bounce * bounce
         + contribution.x
             * terrain_shadow_transmittance.x
-            * boat_shadow_transmittance(receiver_m, 0u)
+            * boat_shadow.x
             * sun_transmittance
             * response.sun
             * sun_color
         + contribution.y
             * terrain_shadow_transmittance.y
-            * boat_shadow_transmittance(receiver_m, 1u)
+            * boat_shadow.y
             * moon_transmittance
             * response.moon
             * moon_color;
@@ -604,6 +605,14 @@ fn lit_scene_surface(
         is_land,
     );
     let surface_direct_light = celestial_receiver_light_at_height(drawn_surface_height_m);
+    let receiver_m = vec3<f32>(
+        camera_relative_position_m(surface_direct_light.position_m),
+        surface_direct_light.height_m,
+    );
+    var boat_shadow = vec2<f32>(
+        boat_shadow_transmittance(receiver_m, 0u),
+        boat_shadow_transmittance(receiver_m, 1u),
+    );
     let ambient_light = calculate_atmospheric_ambient_light(
         ambient_sky,
         surface_direct_light,
@@ -653,9 +662,20 @@ fn lit_scene_surface(
             stirred,
         );
         if bed_shows || EVALUATE_ALL_BRANCHES {
+            // A beam reaches the bed through the level surface depth × tan θ_w
+            // toward its light, where a boat shades it.
+            let sun_beam = refracted_beam(surface_direct_light.sun_direction);
+            let moon_beam = refracted_beam(surface_direct_light.moon_direction);
+            let bed_boat_shadow = vec3<f32>(
+                1.0,
+                boat_shadow_transmittance(
+                    receiver_m + vec3<f32>(depth_m * sun_beam.xy / sun_beam.z, 0.0), 0u),
+                boat_shadow_transmittance(
+                    receiver_m + vec3<f32>(depth_m * moon_beam.xy / moon_beam.z, 0.0), 1u),
+            );
             bed_light = select(
                 bed_light,
-                bed_relief_light(scene_surface, surface_direct_light),
+                bed_relief_light(scene_surface, surface_direct_light) * bed_boat_shadow,
                 bed_shows,
             );
         }
@@ -674,6 +694,7 @@ fn lit_scene_surface(
                 ambient_light,
                 visibility,
                 bed_light,
+                boat_shadow,
             );
         } else {
             response = water_light_response(
@@ -686,13 +707,19 @@ fn lit_scene_surface(
                 ambient_light,
                 visibility,
                 bed_light,
+                boat_shadow,
             );
         }
+        // The response holds the boats' shadows on the glint and the bed.
+        // Compromise: the column keeps each beam, which a shadow slanting
+        // down through it would faintly dim.
+        boat_shadow = vec2<f32>(1.0);
     }
     let terrain_shadow_transmittance = landform_shadow_transmittance(surface_direct_light);
     return fragment_surface_light(
         surface_direct_light,
         terrain_shadow_transmittance,
+        boat_shadow,
         response,
         ambient_light,
         sampled_ground_bounce_conditions(position_m),

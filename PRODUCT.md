@@ -103,6 +103,8 @@ See [README.md](README.md) for what is playable now and
   trees, rocks, and wreckage.
 - **[Explicit]** Every boat component, ropes included, casts and receives
   shadows, including between nearby boats.
+- **[Explicit]** In clear water a boat's shadow falls on the bed where
+  refracted light places it, beside the boat by the water's depth.
 - **[Explicit]** Water changes continuously with depth and distinctly at the
   moving shoreline. Tinted shallow water reveals bottom relief and reefs;
   moving open-water structure responds to shared waves and wind. Fine detail

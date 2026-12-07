@@ -1300,8 +1300,9 @@ fn immersed_ground_response(
 // How water returns each light toward `view`: its body, by
 // `water_body_response` with the resolved surface's Fresnel transmittance
 // toward the view and the bed's `bed_light`, and its surface, which mirrors the sky and glints with
-// each beam. `visibility` scales the body's deep reflectance, its bed, and
-// the surface's reflection. The reflected sky is the clear sky's radiance,
+// each beam where the boats leave `boat_shadow` of it. `visibility` scales
+// the body's deep reflectance, its bed, and the surface's reflection. The
+// reflected sky is the clear sky's radiance,
 // that of an overcast canopy, and for the light ground and sky exchange and
 // the night sky an isotropic one, in the direction the resolved surface
 // mirrors the view. Below the horizon a light's sky keeps that shape for the
@@ -1327,6 +1328,7 @@ fn water_light_response(
     ambient_light: AtmosphericAmbientLight,
     visibility: vec3<f32>,
     bed_light: vec3<f32>,
+    boat_shadow: vec2<f32>,
 ) -> SurfaceLightResponse {
     let normal = normalize(vec3<f32>(-surface.detail_gradient, 1.0));
     let surface_reflectance = water_fresnel_reflectance(dot(view, normal));
@@ -1367,7 +1369,7 @@ fn water_light_response(
     var glint = vec2<f32>(0.0);
     for (var source_index = 0u; source_index < 2u; source_index++) {
         let source = celestial_source_light(direct_light, source_index);
-        glint[source_index] = visibility.z * split.normal[source_index] * water_glint(
+        glint[source_index] = visibility.z * boat_shadow[source_index] * split.normal[source_index] * water_glint(
             view,
             source.direction,
             surface.detail_gradient,
