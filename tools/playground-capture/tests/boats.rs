@@ -1,8 +1,9 @@
 use std::{fs, io::BufReader, process::Command};
 
 use game::{
-    Waterplane, dinghy_parameters, hull_wave_fit_of_sea, procedural_water_depth_m,
-    procedural_world_environment,
+    Waterplane, celestial_lighting, dinghy_parameters, hull_wave_fit_of_sea,
+    procedural_water_depth_m, procedural_water_height_m, procedural_world_environment,
+    world_celestial_conditions,
 };
 use rapier2d_f64::glamx::Vec2 as Vector;
 use rapier2d_f64::prelude::Rotation as PhysicsRotation;
@@ -276,4 +277,114 @@ fn the_water_never_hides_an_afloat_hull() {
             "a {view_height_m} m view: {drawn} of {unhidden} hull pixels drawn where the water stands {height_m:.3} m over the deck plane at {boat_m:?}, tick {tick}",
         );
     }
+}
+
+fn srgb_channel_to_linear(channel: u8) -> f32 {
+    let srgb = f32::from(channel) / 255.0;
+    if srgb <= 0.040_45 {
+        srgb / 12.92
+    } else {
+        ((srgb + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Over shallow water that shows its bed, a hull broadside to the Sun shades
+/// the bed where the beams refracted through the level surface reach it: the
+/// shadow its freeboard throws on the surface, moved the water's depth ×
+/// tan θ_w further away from the Sun, with the water beside the hull left lit.
+#[test]
+fn a_boats_shadow_falls_on_the_bed_beside_it_by_the_waters_depth() {
+    let world = WorldGeometry::default();
+    let world_time_seconds = 1_658_600.0;
+    let boat_m = Vector::new(-7_872.0, 960.0);
+    let view = View {
+        camera_m: [boat_m.x, boat_m.y],
+        view_height_m: 15.0,
+        size: (960, 540),
+    };
+    assert_afloat(boat_m);
+    let sun = celestial_lighting(world_celestial_conditions(
+        world,
+        world_time_seconds,
+        boat_m,
+    ))
+    .sun_direction;
+    let away = -Vector::new(sun[0], sun[1]).normalize();
+    // Snell's law into seawater of refractive index 1.333.
+    let sin_refracted = (1.0 - sun[2] * sun[2]).sqrt() / 1.333;
+    let tan_refracted = sin_refracted / (1.0 - sin_refracted * sin_refracted).sqrt();
+    // The bed point whose beam enters the water at the boat.
+    let depth_at = |offset_m: f32| {
+        procedural_water_depth_m(world, SEED, world_time_seconds, boat_m + away * offset_m)
+    };
+    let offset_m = depth_at(depth_at(0.0) * tan_refracted) * tan_refracted;
+    let heading_rad = f64::from(away.y.atan2(away.x)) + std::f64::consts::FRAC_PI_2;
+    // On the surface the hull's shadow runs from its waterline to its sheer's
+    // shadow, freeboard × cot(elevation) further, so it centres half that out.
+    let freeboard_m = browser::drawn_boat_pose(
+        world,
+        SEED,
+        world_time_seconds,
+        boat_m,
+        heading_rad,
+        None,
+        0.01,
+    )
+    .sheer_m
+        - procedural_water_height_m(world, SEED, world_time_seconds, boat_m);
+    let expected_m = offset_m + 0.5 * freeboard_m * (1.0 - sun[2] * sun[2]).sqrt() / sun[2];
+    let time = world_time_seconds.to_string();
+    let boat = format!("{},{},{}", boat_m.x, boat_m.y, heading_rad.to_degrees());
+    let luminance = |rgba: Vec<u8>| -> Vec<f32> {
+        rgba.chunks(4)
+            .map(|pixel| {
+                0.2126 * srgb_channel_to_linear(pixel[0])
+                    + 0.7152 * srgb_channel_to_linear(pixel[1])
+                    + 0.0722 * srgb_channel_to_linear(pixel[2])
+            })
+            .collect()
+    };
+    let without = luminance(capture(&view, &["--world-time", &time], "bed-without"));
+    let with = luminance(capture(
+        &view,
+        &["--world-time", &time, "--boat", &boat, "--boat-hull-only"],
+        "bed-with",
+    ));
+    // The share of the light the boat removes along the line from its centre
+    // away from the Sun, through a strip 0.6 m wide, beyond the hull's side.
+    let (width, height) = view.size;
+    let pixel_m = view.view_height_m / height as f32;
+    let index = |point_m: Vector| {
+        let column = (width as f32 / 2.0 + point_m.x / pixel_m) as usize;
+        let row = (height as f32 / 2.0 - point_m.y / pixel_m) as usize;
+        row * width as usize + column
+    };
+    let side_m = 0.5 * dinghy_parameters().hull.beam_m as f32 + 0.2;
+    let darkening: Vec<(f32, f32)> = (0..)
+        .map(|step| side_m + step as f32 * pixel_m)
+        .take_while(|&distance_m| distance_m < offset_m + 2.5)
+        .map(|distance_m| {
+            let (mut lit, mut shaded) = (0.0, 0.0);
+            for across in -10..=10 {
+                let point_m = away * distance_m + away.perp() * (across as f32 * 0.03);
+                lit += without[index(point_m)];
+                shaded += with[index(point_m)];
+            }
+            (distance_m, (1.0 - shaded / lit).max(0.0))
+        })
+        .collect();
+    let peak = darkening.iter().map(|&(_, d)| d).fold(0.0, f32::max);
+    let centre_m = darkening.iter().map(|&(r, d)| r * d).sum::<f32>()
+        / darkening.iter().map(|&(_, d)| d).sum::<f32>();
+    let beside_hull = darkening
+        .iter()
+        .filter(|&&(r, _)| r < side_m + 0.3)
+        .map(|&(_, d)| d)
+        .sum::<f32>()
+        / darkening.iter().filter(|&&(r, _)| r < side_m + 0.3).count() as f32;
+    assert!(
+        peak > 0.2 && beside_hull < 0.25 * peak && (centre_m - expected_m).abs() < 0.5,
+        "darkening peaks at {peak:.3}, is {beside_hull:.3} beside the hull and centred \
+         {centre_m:.2} m from the boat, where refraction puts it {expected_m:.2} m",
+    );
 }

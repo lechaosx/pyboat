@@ -90,7 +90,9 @@ fn boat_illumination(input: BoatSpriteOutput, normal: vec3<f32>) -> vec3<f32> {
     let response = SurfaceLightResponse(sky, sky, sky,
         vec3<f32>(ambient.split.normal.x * max(dot(normal, receiver.sun_direction), 0.0)),
         vec3<f32>(ambient.split.normal.y * max(dot(normal, receiver.moon_direction), 0.0)));
-    return fragment_surface_light(receiver, landform_shadow_transmittance(receiver), response,
+    let receiver_m = vec3<f32>(camera_relative_position_m(receiver.position_m), receiver.height_m);
+    let boat_shadow = vec2<f32>(boat_shadow_transmittance(receiver_m, 0u), boat_shadow_transmittance(receiver_m, 1u));
+    return fragment_surface_light(receiver, landform_shadow_transmittance(receiver), boat_shadow, response,
         ambient, sampled_ground_bounce_conditions(surface_position_m), vec4<f32>(1.0), 1.0)
         + lightning_matte_light(receiver, normal);
 }

@@ -14,8 +14,9 @@ glints in sunlight and moonlight off short wind chop that travels across
 it, duller where gusts or rain roughen it; its depth,
 its bed, and the sediment waves stir set its color; ground darkens where
 tide, waves, dew, or humid and rainy weather wet it. Boats cast and receive
-shadows, including on their wooden mast and rigging. Storm lightning lights
-the clouds, whose glow lights the scene and shows in the water.
+shadows, including on their wooden mast and rigging and, through clear water,
+on the bed beneath. Storm lightning lights the clouds, whose glow lights the
+scene and shows in the water.
 
 The intended game adds varied ships, mostly automatic weapons, and progression.
 [Product decisions](PRODUCT.md) describe that scope.
