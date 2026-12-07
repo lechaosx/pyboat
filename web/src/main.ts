@@ -312,7 +312,13 @@ try {
     const id = pointer?.id;
     pointer = undefined;
     helm.hidden = true;
-    if (id !== undefined && gameCanvas.hasPointerCapture(id)) gameCanvas.releasePointerCapture(id);
+    if (id === undefined || !gameCanvas.hasPointerCapture(id)) return;
+    try {
+      gameCanvas.releasePointerCapture(id);
+    } catch (error) {
+      // The browser can retire the pointer before clearing its capture state.
+      if (!(error instanceof DOMException) || error.name !== "NotFoundError") throw error;
+    }
   }
 
   function clearInput(): void {
