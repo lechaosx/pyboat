@@ -455,29 +455,15 @@ fn tidal_wet_share(
     return wet;
 }
 
-// Landform relief is exaggerated threefold, a presentation compromise that
-// stands in for the depth cues a flat top-down view lacks at landform scale.
-// The metre-scale micro relief, already about one in slope at true scale,
-// stays true.
-const RELIEF_EXAGGERATION: f32 = 3.0;
-
 // The terrain slope a pixel resolves, as it lights the surface.
 fn lit_terrain_gradient(terrain: TerrainSample) -> vec2<f32> {
-    return RELIEF_EXAGGERATION
-        * (terrain.gradient - terrain.unresolved_gradient - terrain.micro_relief_gradient)
-        + terrain.micro_relief_gradient;
+    return terrain.gradient - terrain.unresolved_gradient;
 }
 
-// Root-mean-square unresolved slope that lights a surface: the terrain's, its
-// landform relief exaggerated as `lit_terrain_gradient` takes it, and the
-// surface detail's, independent of it.
+// Root-mean-square unresolved slope that lights a surface: the terrain's and
+// the surface detail's, independent of it.
 fn lit_unresolved_slope(terrain: TerrainSample, surface_slope: f32) -> f32 {
-    return sqrt(
-        RELIEF_EXAGGERATION * RELIEF_EXAGGERATION
-            * (terrain.unresolved_slope_variance - terrain.micro_relief_slope_variance)
-            + terrain.micro_relief_slope_variance
-            + surface_slope * surface_slope,
-    );
+    return sqrt(terrain.unresolved_slope_variance + surface_slope * surface_slope);
 }
 
 // `landform_light_grade` of a land surface.

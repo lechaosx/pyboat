@@ -2131,8 +2131,9 @@ fn relief_takes_beams_by_lambert_and_the_sky_by_its_view_factor() {
 
 /// A pixel shows the mean light over the land it covers. Under a low Sun, the
 /// coarse pixels of a 16 m patch keep the mean relief light of their blocks of
-/// fine pixels without aliasing speckle: they vary about as much as those
-/// block means do, with no gross bias.
+/// fine pixels: they vary at most 1.5 times as much as those block means, and
+/// differ from them, on average and per pixel, by small shares of the fine
+/// pixels' spread of light.
 #[test]
 fn coarse_pixels_take_the_mean_relief_light_of_the_land_they_cover() {
     let world = WorldGeometry::default();
@@ -2193,25 +2194,30 @@ fn coarse_pixels_take_the_mean_relief_light_of_the_land_they_cover() {
             / (coarse * coarse) as f32;
         // The bounds leave room for the footprint average's compromises: one
         // sample per pixel, normal sub-pixel slopes over bimodal ridged relief,
-        // and masks that vary within the pixel. Light is in units of level
-        // ground's under the same Sun, the scene's light scale, so the bounds
-        // do not change with how much the patch faces the Sun.
+        // and masks that vary within the pixel. The variance bound is mostly
+        // the second's: sunlit ridged relief keeps sub-pixel slope spread that
+        // the footprint's normal slope distribution only approximates. The
+        // mean and error bounds scale with the fine pixels' spread of light,
+        // the contrast the coarse pixels average, so they do not change with
+        // how much of the patch the Sun lights.
+        let fine_spread = variance(&fine_light).sqrt();
         assert!(
-            variance(&coarse_light) <= 1.3 * variance(&block_means),
+            variance(&coarse_light) <= 1.5 * variance(&block_means),
             "Sun {sun_degrees} degrees: coarse variance {} against the block means' {}",
             variance(&coarse_light),
             variance(&block_means),
         );
         assert!(
-            (mean(&coarse_light) - mean(&block_means)).abs() <= 0.1,
-            "Sun {sun_degrees} degrees: coarse mean {} against the blocks' {} of level light",
+            (mean(&coarse_light) - mean(&block_means)).abs() <= 0.1 * fine_spread,
+            "Sun {sun_degrees} degrees: coarse mean {} against the blocks' {}, fine spread \
+             {fine_spread}",
             mean(&coarse_light),
             mean(&block_means),
         );
         assert!(
-            error <= 0.2,
+            error <= 0.2 * fine_spread,
             "Sun {sun_degrees} degrees: coarse pixels differ from their blocks' mean light by \
-             {error} of level light on average",
+             {error} on average, fine spread {fine_spread}",
         );
     }
 }

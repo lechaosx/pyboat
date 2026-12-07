@@ -244,7 +244,7 @@ fn scene_surface_at(
             water_ice_amount = cover;
             elevation = TerrainNoiseSample(
                 0.25 + 1.75 * cover,
-                -1.75 * RELIEF_EXAGGERATION * open_water.gradient,
+                -1.75 * open_water.gradient,
             );
         }
     }
