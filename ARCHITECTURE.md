@@ -532,9 +532,10 @@ and verification details.
   reddens continuously until its disc sets behind the horizon the receiver's
   height has on Earth, lighting only surfaces tilted toward it.
 - **[Implicit]** Land relief takes each beam by Lambert's law and the sky's
-  light by an isotropic sky's view factor. Landform-scale relief is
-  exaggerated threefold for the depth cues a top-down view lacks; metre-scale
-  micro relief stays at true scale.
+  light by an isotropic sky's view factor.
+- **[Explicit]** Relief lights land, the bed beneath water, and sea ice at its
+  true slopes, so shading agrees with the landform shadows and the perspective
+  that give the view its depth.
 - **[Explicit]** Water's surface reflects toward the drone camera by Fresnel's
   law from facets whose slopes follow Cox and Munk's clean-sea statistics at
   the surface wind: it mirrors the sky, and each beam glints through the
@@ -970,4 +971,4 @@ and verification details.
 | Drawing the swell | Whether the swell can be drawn within budget: drawing its full spectrum per pixel cost about 2.8 ms on open ocean at boat zoom, for crests visible only from about 2 km. A narrow-band swell of 2–3 components with heights from a per-frame latitude table might cost 0.5–0.8 ms (unmeasured) but risks a too-regular look; a coarse world-anchored grid (see Wave grid) is the other candidate |
 | Whitecap coverage fit | Whether to adopt Holthuijsen et al.'s own whitecap and streak fits once their coefficients are available |
 | Rain damping | Whether rain damps short wind waves: laboratory measurements at high rain rates disagree on its dependence on rate, and field evidence is thin |
-| Land footprint | How the pixel footprint accounts for slope, and the baked-surface and terrain-cache levels for land height and slope: the levels follow the sea-level view, so land at height z seen from height H is sampled 1/(1 − z/H) more coarsely than its pixels |
+| Land footprint | How the pixel footprint accounts for slope, and the baked-surface and terrain-cache levels for land height and slope: the levels follow the sea-level view, so land at height z seen from height H is sampled 1/(1 − z/H) more coarsely than its pixels. In lab views, land above about 260 m keeps about 0.6 of the finest texture that direct composition shows; the game's view is unaffected. Composing such pixels directly costs about 9 ns per pixel on the Radeon 780M, 10–20 ms for a view of raised land |

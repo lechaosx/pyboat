@@ -65,8 +65,12 @@ const BAKED_SURFACE_COLOR_LAYERS: u32 = 6u;
 // The largest land and land-ice detail gradient the baked surface encodes.
 const BAKED_DETAIL_GRADIENT_RANGE: f32 = 4.0;
 // The largest difference between the terrain slope that lights the surface and
-// the elevation's that the baked surface encodes: twice landform slopes up to
-// 8, within about 3% near a slope of 1.
+// the elevation's that the baked surface encodes, within about 3% near a slope
+// of 1. The difference is the negated unresolved gradient, at most the whole
+// slope of the land detail, micro relief and reef relief, which a footprint
+// coarser than their wavelengths leaves unresolved. On the default world's
+// land, reefs and shores at view heights from 4 m to 16 km its magnitude
+// stays below 1.6, with a 99th percentile of 1.0.
 const BAKED_LIGHTING_GRADIENT_RANGE: f32 = 16.0;
 // The largest sea-ice relief gradient the baked surface encodes. Ranges of
 // 0.25 and 1.0 render boat-zoom floes within two 8-bit levels of each other.
@@ -146,8 +150,6 @@ fn solid_ice_sample(
         surface.gradient = -1.75 * open_water.gradient;
         surface.unresolved_gradient = vec2<f32>(0.0);
         surface.unresolved_slope_variance = 0.0;
-        surface.micro_relief_gradient = vec2<f32>(0.0);
-        surface.micro_relief_slope_variance = 0.0;
         surface.ice_amount = smoothstep(0.5, 0.65, cover);
         surface.water_ice_amount = cover;
         surface.bedrock_elevation_m = bedrock.value;
@@ -213,9 +215,6 @@ fn solid_ice_sample(
     surface.unresolved_gradient = bedrock_slope_share * terrain.unresolved_gradient;
     surface.unresolved_slope_variance = bedrock_slope_share * bedrock_slope_share
         * terrain.unresolved_slope_variance;
-    surface.micro_relief_gradient = bedrock_slope_share * terrain.micro_relief_gradient;
-    surface.micro_relief_slope_variance = bedrock_slope_share * bedrock_slope_share
-        * terrain.micro_relief_slope_variance;
     surface.ice_amount = smoothstep(0.1, 2.0, thickness);
     return surface;
 }
@@ -452,8 +451,6 @@ fn procedural_bedrock_sample_from_circle(
             );
             terrain.unresolved_gradient += micro_relief_split.xy;
             terrain.unresolved_slope_variance += micro_relief_split.z;
-            terrain.micro_relief_gradient = micro_relief_gradient - micro_relief_split.xy;
-            terrain.micro_relief_slope_variance = micro_relief_split.z;
         }
     }
     var shaped_bed: TerrainNoiseSample;
