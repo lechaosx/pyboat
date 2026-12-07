@@ -269,12 +269,12 @@ export class BoatPass {
     this.targets = undefined;
   }
   shadowEntries(): GPUBindGroupEntry[] { return [{ binding: 9, resource: this.shadowView }, { binding: 10, resource: { buffer: this.shadowFrame } }]; }
-  prepareShadows(encoder: GPUCommandEncoder, driver: PlaygroundBoatDriver | undefined, view: BoatView): boolean {
+  prepareShadows(encoder: GPUCommandEncoder, driver: PlaygroundBoatDriver | undefined, view: BoatView, lightningSeconds: [number, number]): boolean {
     let frame: Float32Array = new Float32Array(120);
     if (driver) {
       driver.prepare_mesh(view.x, view.y, view.outputWidth, view.outputHeight, view.sceneHeight, view.height, view.cameraHeight, view.time);
       this.vertices = driver.vertices(); this.batches = driver.batches();
-      frame = driver.shadow_frame(view.x, view.y, view.time);
+      frame = driver.shadow_frame(view.x, view.y, view.time, ...lightningSeconds);
     } else { this.vertices = new Uint8Array(); this.batches = new Uint32Array(); }
     const occupied = Array.from({ length: 6 }, (_, i) => frame[96 + i * 4]! > 0).some(Boolean);
     const changed = occupied !== this.shadowOccupied;

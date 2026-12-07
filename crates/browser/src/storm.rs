@@ -2,7 +2,7 @@
 mod tests {
     use super::*;
     #[test]
-    fn lightning_has_irregular_repeated_strokes_without_preflash() {
+    fn flash_light_looks_the_same_at_any_frame_rate() {
         let event = LightningEvent {
             id: (0, 0, 0),
             seconds: 10.0,
@@ -10,48 +10,103 @@ mod tests {
             strength: 1.0,
             temperature_c: 15.0,
         };
-        let profile = |event: LightningEvent| {
-            (0..801)
-                .map(|millisecond| {
-                    lightning_rows(
-                        WorldGeometry::default(),
-                        event.seconds + f64::from(millisecond) / 1000.0,
-                        [0.0; 2],
-                        vec![event],
-                    )[0][3]
+        let light = |event, from, to| {
+            f64::from(
+                lightning_rows(WorldGeometry::default(), from, to, [0.0; 2], vec![event])[0][3],
+            )
+        };
+        // Each frame tiling 9..11 s: its end and its light.
+        let frames = |event: LightningEvent, hz: f64| {
+            (0..(2.0 * hz) as u32)
+                .map(|frame| {
+                    let [from, to] = [frame, frame + 1].map(|n| 9.0 + f64::from(n) / hz);
+                    (to, light(event, from, to))
                 })
                 .collect::<Vec<_>>()
         };
-        assert_eq!(
-            lightning_rows(WorldGeometry::default(), 9.999, [0.0; 2], vec![event])[0][3],
-            0.0,
-        );
-        let profiles: Vec<_> = (0..16)
-            .map(|id| {
-                profile(LightningEvent {
+        for id in 0..16 {
+            let event = LightningEvent {
+                id: (id, 0, 0),
+                ..event
+            };
+            // A frame opening as the first stroke strikes, closing before any
+            // later stroke, shows the same light at every frame rate.
+            let open = event.seconds - 1e-7;
+            let seen = |hz: f64| light(event, open, open + 1.0 / hz);
+            assert!(seen(60.0) > 0.0);
+            // The light carries the flash's whole energy at every frame rate.
+            let energy = |hz: f64| frames(event, hz).iter().map(|f| f.1).sum::<f64>() / hz;
+            for hz in [30.0, 144.0] {
+                assert!(
+                    (seen(hz) / seen(60.0) - 1.0).abs() < 1e-4,
+                    "{id} at {hz} Hz"
+                );
+                assert!(
+                    (energy(hz) / energy(60.0) - 1.0).abs() < 1e-4,
+                    "{id} at {hz} Hz"
+                );
+            }
+            assert!(
+                frames(event, 144.0)
+                    .iter()
+                    .all(|&(to, light)| to >= event.seconds || light == 0.0)
+            );
+        }
+        // Repeated strokes brighten the light again, as often as each flash
+        // strikes.
+        let peaks = |id| {
+            frames(
+                LightningEvent {
                     id: (id, 0, 0),
                     ..event
-                })
-            })
-            .collect();
-        assert!(profiles.windows(2).any(|pair| pair[0] != pair[1]));
-        assert!(
-            profiles
-                .iter()
-                .all(|profile| profile.iter().all(|v| v.is_finite() && *v >= 0.0))
-        );
-        assert!(profiles.iter().all(|profile| profile[800] == 0.0));
-        let peaks = |profile: &[f32]| {
-            profile
-                .windows(3)
-                .filter(|v| v[1] > v[0] && v[1] >= v[2])
-                .count()
+                },
+                144.0,
+            )
+            .windows(3)
+            .filter(|v| v[1].1 > v[0].1 && v[1].1 >= v[2].1)
+            .count()
         };
-        assert!(profiles.iter().any(|profile| peaks(profile) >= 2));
-        assert!(
-            profiles
-                .iter()
-                .any(|profile| peaks(profile) != peaks(&profiles[0]))
+        let counts: Vec<_> = (0..16).map(peaks).collect();
+        assert!(counts.iter().any(|&n| n >= 2));
+        assert!(counts.iter().any(|&n| n != counts[0]));
+    }
+    #[test]
+    fn overhead_first_stroke_gives_the_measured_light() {
+        let event = LightningEvent {
+            id: (0, 0, 0),
+            seconds: 10.0,
+            position_m: [0.0; 2],
+            strength: 1.0,
+            temperature_c: 15.0,
+        };
+        // A 60 Hz frame opening as the stroke strikes.
+        let rows = lightning_rows(
+            WorldGeometry::default(),
+            10.0 - 1e-7,
+            10.0 - 1e-7 + 1.0 / 60.0,
+            [0.0; 2],
+            vec![event],
+        );
+        // 1-4 MJ of optical energy at 100 lm/W, isotropic, 2 km below,
+        // spread over the dark-adapted eye's 0.1 s.
+        let lux = rows[0][3] * game::ZENITH_DAYLIGHT_LUX;
+        assert!((19.8..=79.6).contains(&lux), "{lux} lx");
+    }
+    #[test]
+    fn world_clock_steps_back_without_showing_strokes_twice() {
+        let mut clock = LightningClock::default();
+        let shown: Vec<_> = [10.0, 10.02, 10.01, 10.03, 4.0]
+            .map(|seconds| clock.advance(seconds))
+            .into();
+        assert_eq!(
+            shown,
+            [
+                [10.0, 10.0],
+                [10.0, 10.02],
+                [10.02, 10.02],
+                [10.02, 10.03],
+                [4.0, 4.0]
+            ]
         );
     }
     #[test]
@@ -108,6 +163,7 @@ mod tests {
         };
         let rows = lightning_rows(
             WorldGeometry::default(),
+            10.8 - 1.0 / 60.0,
             10.8,
             [0.0; 2],
             vec![old, old, old, old, fresh],
@@ -340,6 +396,27 @@ impl ThunderCursor {
     }
 }
 
+/// The latest world time whose lightning a frame has shown.
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Default)]
+pub(crate) struct LightningClock(Option<f64>);
+#[cfg(any(target_arch = "wasm32", test))]
+impl LightningClock {
+    /// The world-time interval a frame at `seconds` shows lightning for. It
+    /// starts at the latest time already shown, so a world clock stepping
+    /// back, as on a snapshot rebuild, shows no stroke twice; a step back
+    /// longer than a flash, as on a seek or a new match, starts afresh.
+    pub(crate) fn advance(&mut self, seconds: f64) -> [f64; 2] {
+        let shown = self
+            .0
+            .filter(|&shown| shown - FLASH_SECONDS < seconds)
+            .unwrap_or(seconds);
+        let until = shown.max(seconds);
+        self.0 = Some(until);
+        [shown, until]
+    }
+}
+
 fn hash(mut x: u64) -> u64 {
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
@@ -349,55 +426,86 @@ fn unit(x: u64) -> f64 {
     (x >> 11) as f64 / ((1_u64 << 53) as f64)
 }
 
-fn lightning_envelope(event: LightningEvent, seconds: f64) -> f32 {
-    let age = seconds - event.seconds;
-    if !(0.0..0.8).contains(&age) {
-        return 0.0;
-    }
+// A negative first return stroke radiates 1-4 MJ in 0.4-1.0 um (Quick &
+// Krider 2013, JGR Atmos. 118, 1868: median peak 1.8e10 W over about 230 us);
+// 2 MJ is the range's geometric mean. Its luminous efficacy of 100 lm/W is an
+// unsourced estimate for a line spectrum with about half its power in the
+// visible, bracketed by 50-200 lm/W.
+const FIRST_STROKE_LUMINOUS_ENERGY_LM_S: f64 = 2.0e6 * 100.0;
+// Bloch's law: the eye sums a brief flash's light over a critical duration,
+// about 0.1 s when dark-adapted and shorter on brighter backgrounds (Barlow
+// 1958, J. Physiol. 141, 337). Compromise: the CPU has no eye state, so every
+// flash takes the dark-adapted duration, where flashes show most.
+const EYE_CRITICAL_SECONDS: f64 = 0.1;
+/// Outlasts every flash's light: its last stroke plus the eye's summation.
+const FLASH_SECONDS: f64 = 0.8;
+
+/// Light, in lux, that a flash gives the sea directly below it: its mean over
+/// `(from, to]`, or its value at `to` when that interval is empty.
+fn lightning_light(event: LightningEvent, from: f64, to: f64) -> f64 {
     let mut state = hash(
         hash(event.id.0 as u64)
             ^ hash(event.id.1 as u64).rotate_left(19)
             ^ hash(event.id.2).rotate_left(37),
     );
     let strokes = 1 + state % 5;
-    let mut onset = 0.0;
-    let mut light = 0.0;
+    let mut onset = event.seconds;
+    let mut energy = 0.0;
     for stroke in 0..strokes {
         state = hash(state.wrapping_add(0x9e3779b97f4a7c15));
         // Natural multi-stroke flashes commonly have 40–80 ms intervals:
         // https://natural-resources.canada.ca/forests-forestry/wildland-fires/lightning-more-information
-        // The 18 ms decay broadens the optical impulse for frame-rate visibility;
-        // it represents cloud-scattered light on a display, not channel current.
-        let elapsed = age - onset;
-        if (0.0..0.06).contains(&elapsed) {
-            let strength = if stroke == 0 {
+        let end = onset + EYE_CRITICAL_SECONDS;
+        let shown = if to > from {
+            (to.min(end) - from.max(onset)).max(0.0) / (to - from)
+        } else {
+            f64::from(u8::from(onset < to && to <= end))
+        };
+        energy += shown
+            * if stroke == 0 {
                 1.0
             } else {
                 0.3 + 0.9 * unit(state)
             };
-            light += strength * (-elapsed / 0.018).exp();
-        }
         onset += 0.04 + 0.04 * unit(hash(state));
     }
-    light as f32
+    energy * f64::from(event.strength) * FIRST_STROKE_LUMINOUS_ENERGY_LM_S
+        / (4.0 * std::f64::consts::PI * HEIGHT_M * HEIGHT_M)
+        / EYE_CRITICAL_SECONDS
 }
 
-/// Cloud-scattered flashes represented by finite sources. Their height and
+/// Cloud-scattered flashes represented by finite sources, lighting a frame
+/// that shows the world from `previous_seconds` to `seconds`. Their height and
 /// range stand in for a channel illuminating its cloud; each source is compact
 /// enough to give nearby surfaces a direction and cast shadows.
 pub fn lightning_sources(
     geometry: WorldGeometry,
     seed: u64,
+    previous_seconds: f64,
     seconds: f64,
     camera: [f64; 2],
 ) -> [[f32; 4]; 4] {
-    let events =
-        StormField::default().events(geometry, seed, camera, (seconds - 0.8).max(0.0), seconds);
-    lightning_rows(geometry, seconds, camera, events)
+    // A frame longer than a flash, as after a seek or stall, shows only
+    // flashes that began in its last two flash lengths, which bounds the
+    // candidate lookup.
+    let earliest_stroke = previous_seconds.max(seconds - FLASH_SECONDS);
+    let events = StormField::default().events(
+        geometry,
+        seed,
+        camera,
+        (earliest_stroke - FLASH_SECONDS).max(0.0),
+        seconds,
+    );
+    lightning_rows(geometry, previous_seconds, seconds, camera, events)
 }
 
+/// A stroke lasts under a millisecond, far below the eye's critical duration,
+/// so the eye at the camera sees its energy spread over that duration (Bloch's
+/// law). Each source carries that light's mean over the frame, in scene light
+/// on the sea directly below it, so a flash looks alike at any frame rate.
 fn lightning_rows(
     geometry: WorldGeometry,
+    previous_seconds: f64,
     seconds: f64,
     camera: [f64; 2],
     events: Vec<LightningEvent>,
@@ -405,7 +513,7 @@ fn lightning_rows(
     let mut sources: Vec<_> = events
         .into_iter()
         .map(|event| {
-            let envelope = lightning_envelope(event, seconds);
+            let light = lightning_light(event, previous_seconds, seconds);
             let d = event.displacement(geometry, camera);
             (
                 event.id,
@@ -413,7 +521,7 @@ fn lightning_rows(
                     d[0] as f32,
                     d[1] as f32,
                     HEIGHT_M as f32,
-                    event.strength * envelope * 16.0,
+                    (light / f64::from(game::ZENITH_DAYLIGHT_LUX)) as f32,
                 ],
             )
         })

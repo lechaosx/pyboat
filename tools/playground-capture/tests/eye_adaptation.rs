@@ -249,9 +249,9 @@ fn display_response_is_monotone_hue_preserving_and_shares_sdr_below_the_shoulder
     assert!(hdr[width - 1][0] >= linear_channel_byte(0.95));
 }
 
-/// An eye settled to a lightning flash far brighter than daylight sees dim
-/// surfaces as black. Along a ramp of one colour rising from that black, the
-/// displayed luminance never falls, so no dimmer surface shows brighter.
+/// An eye settled to 14 times daylight sees dim surfaces as black. Along a
+/// ramp of one colour rising from that black, the displayed luminance never
+/// falls, so no dimmer surface shows brighter.
 #[test]
 fn displayed_luminance_rises_from_black_under_a_flash() {
     let ramp = capture(
