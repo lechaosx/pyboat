@@ -96,6 +96,26 @@ impl PlaygroundAdaptationClock {
 #[cfg(feature = "playground")]
 #[wasm_bindgen]
 #[derive(Default)]
+pub struct PlaygroundLightningClock {
+    clock: crate::storm::LightningClock,
+}
+
+#[cfg(feature = "playground")]
+#[wasm_bindgen]
+impl PlaygroundLightningClock {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn advance(&mut self, world_time_seconds: f64) -> Vec<f64> {
+        self.clock.advance(world_time_seconds).to_vec()
+    }
+}
+
+#[cfg(feature = "playground")]
+#[wasm_bindgen]
+#[derive(Default)]
 pub struct PlaygroundFramePacer {
     pacer: FramePacer,
 }
@@ -844,6 +864,8 @@ pub fn playground_scene_uniforms(
     css_view_height_px: f32,
     view_cloud_motion_m: &[f32],
     exposure_and_output: &[f32],
+    lightning_from_seconds: f64,
+    lightning_to_seconds: f64,
     landform_shadow_reach_m: f32,
     terrain_cache: &mut PlaygroundTerrainCache,
     baked_surface: &mut PlaygroundBakedSurface,
@@ -873,18 +895,20 @@ pub fn playground_scene_uniforms(
         ),
         view_height_m,
     ];
+    let lightning_sources = crate::lightning_sources(
+        geometry,
+        match_seed,
+        lightning_from_seconds,
+        lightning_to_seconds,
+        [f64::from(camera_x_m), f64::from(camera_y_m)],
+    );
     let grids = field_grids(
         geometry,
         world_time_seconds,
         [camera_x_m, camera_y_m],
         view_size_m,
         view_cloud_motion_m,
-        crate::lightning_sources(
-            geometry,
-            match_seed,
-            world_time_seconds,
-            [f64::from(camera_x_m), f64::from(camera_y_m)],
-        ),
+        lightning_sources,
         FieldGridTuning {
             landform_shadow_reach_m,
         },
@@ -977,12 +1001,7 @@ pub fn playground_scene_uniforms(
         view_cloud_motion_m,
         cloud_noise_times: cloud_noise_time_uniforms(cloud_time),
         exposure_and_output: row(exposure_and_output)?,
-        lightning_sources: crate::lightning_sources(
-            geometry,
-            match_seed,
-            (tick as f64 + f64::from(tick_fraction)) * simulation::DT_SECONDS,
-            [camera_x_m as f64, camera_y_m as f64],
-        ),
+        lightning_sources,
         environment_field_grid_m: grids.environment.uniforms,
         environment_field_texels: grids.environment.texel_uniforms(),
         cloud_weather_grid_m: grids.cloud_weather.uniforms,
@@ -1573,6 +1592,7 @@ struct Renderer {
     field_grid_history: FieldGridHistory,
     adaptation_clock: AdaptationClock,
     vision_noise_phase: f64,
+    lightning_clock: crate::storm::LightningClock,
     graphics: GraphicsSettings,
     frame_pacer: FramePacer,
     render_scale: f32,
@@ -2067,6 +2087,7 @@ impl Renderer {
             field_grid_history: FieldGridHistory::default(),
             adaptation_clock: AdaptationClock::default(),
             vision_noise_phase: 0.0,
+            lightning_clock: Default::default(),
             frame_pacer: FramePacer::default(),
             render_scale: graphics.render_scale,
             resolution: graphics
@@ -2170,6 +2191,14 @@ impl Renderer {
         };
         self.frame_pacer
             .frame_rendered(self.graphics.frame_rate_cap);
+        let [lightning_from, lightning_to] = self.lightning_clock.advance(world_time_seconds);
+        let lightning_sources = crate::lightning_sources(
+            world_geometry,
+            match_seed,
+            lightning_from,
+            lightning_to,
+            canonical_camera_m.map(f64::from),
+        );
         let view_width_m = view_width_m(self.aspect_ratio(), view_height_m);
         let camera = DroneCamera::production(
             world_geometry,
@@ -2195,12 +2224,7 @@ impl Renderer {
             canonical_camera_m,
             [view_width_m, view_height_m],
             view_cloud_motion_m,
-            crate::lightning_sources(
-                world_geometry,
-                match_seed,
-                world_time_seconds,
-                canonical_camera_m.map(f64::from),
-            ),
+            lightning_sources,
             FieldGridTuning::PRODUCTION,
             &mut self.field_grid_history,
         );
@@ -2326,12 +2350,7 @@ impl Renderer {
                     f32::from(hdr),
                     self.vision_noise_phase as f32,
                 ],
-                lightning_sources: crate::lightning_sources(
-                    world_geometry,
-                    match_seed,
-                    (tick as f64 + f64::from(tick_fraction)) * simulation::DT_SECONDS,
-                    canonical_camera_m.map(f64::from),
-                ),
+                lightning_sources,
                 environment_field_grid_m: field_grids.environment.uniforms,
                 environment_field_texels: field_grids.environment.texel_uniforms(),
                 cloud_weather_grid_m: field_grids.cloud_weather.uniforms,
@@ -2399,12 +2418,7 @@ impl Renderer {
             camera.height_m,
             pixel_footprint_m,
             world_time_seconds,
-            crate::lightning_sources(
-                world_geometry,
-                match_seed,
-                world_time_seconds,
-                canonical_camera_m.map(f64::from),
-            ),
+            lightning_sources,
         ) {
             self.rebuild_scene_bind_group();
         }

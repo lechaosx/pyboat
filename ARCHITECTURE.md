@@ -29,6 +29,9 @@ and verification details.
   match seed, world clock, and weather at the source.
 - **[Explicit]** Lightning enters shared illumination and exposure as direct
   light from its world position, with distance attenuation and occlusion.
+- **[Implicit]** A flash's light is its strokes' measured optical energy spread
+  over the eye's integration time, since the eye sees a brief flash by its
+  energy.
 - **[Explicit]** JavaScript tooling runs on Node.js for ecosystem compatibility.
 - **[Implicit]** Development follows the latest Node.js LTS line.
 - **[Implicit]** npm manages JavaScript dependencies and scripts.

@@ -2,6 +2,7 @@ import { SailingAudio } from "../../web/src/audio";
 import { VisionPass } from "./vision";
 import {
   PlaygroundAdaptationClock,
+  PlaygroundLightningClock,
   PlaygroundBakedSurface,
   PlaygroundFieldGridHistory,
   PlaygroundFramePacer,
@@ -1117,6 +1118,8 @@ function frameRateCap(): number | undefined {
   return state.frameRateCap > 0 ? state.frameRateCap : undefined;
 }
 let sceneUniforms: Uint8Array = new Uint8Array(playground_scene_uniform_bytes());
+const lightningClock = new PlaygroundLightningClock();
+let lightningSeconds: [number, number] = [0, 0];
 const tuningFloats = new Float32Array(48);
 const tuningUints = new Uint32Array(tuningFloats.buffer);
 const sceneBuffer = device.createBuffer({ size: sceneUniforms.byteLength, usage: 0x40 | 0x08 });
@@ -1794,6 +1797,8 @@ function updateUniforms(
   const lowWind: [number, number] = [viewCloud[0]!, viewCloud[1]!];
   const upperWind: [number, number] = [viewCloud[2]!, viewCloud[3]!];
   adaptationClock.advance(elapsedSeconds);
+  const [lightningFrom, lightningTo] = lightningClock.advance(worldTimeSeconds);
+  lightningSeconds = [lightningFrom!, lightningTo!];
   const frame = playground_scene_uniforms(
     state.worldWidthM,
     state.worldHeightM,
@@ -1816,6 +1821,7 @@ function updateUniforms(
       Number(canvasHdr),
       (presentationTimeMs * 0.008) % 4096,
     ]),
+    ...lightningSeconds,
     state.landformShadowReach,
     terrainCache,
     bakedSurface,
@@ -2060,7 +2066,7 @@ function renderFrame(): Promise<void> {
     }
   }
   const encoder = device.createCommandEncoder();
-  if (boatPass?.prepareShadows(encoder, state.diagnostic === "scene" ? drivingBoat.driver : undefined, { x: state.cameraX, y: state.cameraY, height: viewHeightM(), cameraHeight: state.cameraHeightM, outputWidth: previewCanvas.width, outputHeight: previewCanvas.height, sceneHeight: sceneSize[1]!, time: state.worldTimeSeconds })) {
+  if (boatPass?.prepareShadows(encoder, state.diagnostic === "scene" ? drivingBoat.driver : undefined, { x: state.cameraX, y: state.cameraY, height: viewHeightM(), cameraHeight: state.cameraHeightM, outputWidth: previewCanvas.width, outputHeight: previewCanvas.height, sceneHeight: sceneSize[1]!, time: state.worldTimeSeconds }, lightningSeconds)) {
     if (installedScenePipelines && sceneFields) installScenePipelines(installedScenePipelines, sceneFields);
     for (const resources of diagnosticRenderResources.values()) {
       resources.sceneBindGroup = diagnosticSceneBindGroup(resources.pipeline);

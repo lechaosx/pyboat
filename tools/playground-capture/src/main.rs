@@ -1405,8 +1405,7 @@ fn parse_diagnostic(value: &str) -> Result<ShaderSelection, String> {
             "lighting_model_regressions",
             &[("LIGHTING_MODEL_REGRESSION_OUTPUT", 26.0)],
         ),
-        // Deep water's colour under an eye settled to a lightning flash 14
-        // times daylight.
+        // Deep water's colour under an eye settled to 14 times daylight.
         "lighting_flash_vision_ramp" => diagnostic(
             value,
             "lighting_model_regressions",
@@ -3704,6 +3703,8 @@ fn capture_lightning_sources(options: &Options) -> [[f32; 4]; 4] {
         )
         .unwrap(),
         options.seed,
+        // Natural flashes light the capture as one tick-long frame.
+        options.world_time_seconds - 1.0 / TICKS_PER_SECOND as f64,
         options.world_time_seconds,
         [f64::from(options.camera_x_m), f64::from(options.camera_y_m)],
     )

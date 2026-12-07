@@ -132,7 +132,14 @@ impl PlaygroundBoatDriver {
     pub fn vertices(&self) -> Vec<u8> {
         self.vertices.clone()
     }
-    pub fn shadow_frame(&self, camera_x: f32, camera_y: f32, time_seconds: f64) -> Vec<f32> {
+    pub fn shadow_frame(
+        &self,
+        camera_x: f32,
+        camera_y: f32,
+        time_seconds: f64,
+        lightning_previous_seconds: f64,
+        lightning_seconds: f64,
+    ) -> Vec<f32> {
         let camera = Vec2::new(camera_x, camera_y);
         let conditions = game::world_celestial_conditions(self.boat.geometry, time_seconds, camera);
         let directions = game::celestial_directions_at_height(
@@ -156,7 +163,8 @@ impl PlaygroundBoatDriver {
             crate::lightning_sources(
                 self.boat.geometry,
                 self.boat.seed,
-                time_seconds,
+                lightning_previous_seconds,
+                lightning_seconds,
                 [f64::from(camera_x), f64::from(camera_y)],
             ),
             [
