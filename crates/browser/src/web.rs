@@ -40,15 +40,16 @@ use crate::{
     ENVIRONMENT_FIELD_SHADER, ENVIRONMENT_FIELD_TEXTURE_TEXELS, FieldGridHistory, FieldGridTuning,
     FieldGrids, FramePacer, GraphicsSettings, LANDFORM_HORIZON_LAYER, LANDFORM_HORIZON_SHADER,
     MAX_SERVER_MESSAGE_BYTES, MultiplayerClient, OCCLUDER_FIELD_LAYERS, OCCLUDER_FIELD_SHADER,
-    OCCLUDER_FIELD_TEXELS, OCEAN_WAVE_BAND_ROTATION_ROWS, ResolutionController, SCENE_SHADER,
-    SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, TerrainCache, TerrainCachePass, TerrainDepth,
-    UpscaleTargets, Upscaler, ViewCloudMotion, WaveTiles, append_reliable_server_message_chunk,
-    baked_surface_sizes, bounded_canvas_dimensions, cloud_noise_time_uniforms,
-    disconnect_and_clear_pending_snapshot, field_grids, gameplay_view_height_m, noise_time_uniform,
-    ocean_wave_uniforms, queue_latest_snapshot, requeue_failed_viewport, sample_view_cloud_state,
-    sample_world_geometry, scale_bar, scene_render_size, seasonal_phase_factors,
-    surface_height_texture, view_width_m, viewport_interest_radius_m, visual_pixel_footprint_m,
-    wave_tile_uniforms, webtransport_server_url, zoom_view_height_m,
+    OCCLUDER_FIELD_TEXELS, OCCLUDER_FIELD_TEXTURE_LAYERS, OCEAN_WAVE_BAND_ROTATION_ROWS,
+    ResolutionController, SCENE_SHADER, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, TerrainCache,
+    TerrainCachePass, TerrainDepth, UpscaleTargets, Upscaler, ViewCloudMotion, WAVE_GRID_LAYER,
+    WaveTiles, append_reliable_server_message_chunk, baked_surface_sizes,
+    bounded_canvas_dimensions, cloud_noise_time_uniforms, disconnect_and_clear_pending_snapshot,
+    field_grids, gameplay_view_height_m, noise_time_uniform, ocean_wave_uniforms,
+    queue_latest_snapshot, requeue_failed_viewport, sample_view_cloud_state, sample_world_geometry,
+    scale_bar, scene_render_size, seasonal_phase_factors, surface_height_texture, view_width_m,
+    viewport_interest_radius_m, visual_pixel_footprint_m, wave_tile_uniforms,
+    webtransport_server_url, zoom_view_height_m,
 };
 
 #[wasm_bindgen(
@@ -321,7 +322,7 @@ pub fn occluder_field_texture_size() -> Vec<u32> {
     vec![
         OCCLUDER_FIELD_TEXELS,
         OCCLUDER_FIELD_TEXELS,
-        OCCLUDER_FIELD_LAYERS as u32,
+        OCCLUDER_FIELD_TEXTURE_LAYERS as u32,
     ]
 }
 
@@ -330,6 +331,13 @@ pub fn occluder_field_texture_size() -> Vec<u32> {
 #[wasm_bindgen]
 pub fn landform_horizon_layer() -> u32 {
     LANDFORM_HORIZON_LAYER as u32
+}
+
+#[cfg(feature = "playground")]
+/// The first of the wave grid's three layers in the occluder field texture.
+#[wasm_bindgen]
+pub fn wave_grid_layer() -> u32 {
+    WAVE_GRID_LAYER as u32
 }
 
 #[cfg(feature = "playground")]
@@ -481,9 +489,9 @@ impl PlaygroundSceneFrame {
         self.uniforms.clone()
     }
 
-    /// Environment, occluder, and landform horizon workgroup counts (2, 3, and 3
-    /// values), then column spacing, row spacing, columns and rows for each
-    /// occluder layer.
+    /// Environment, occluder, landform horizon, and wave grid workgroup counts
+    /// (2, 3, 3, and 2 values), then column spacing, row spacing, columns and
+    /// rows for each occluder layer.
     #[wasm_bindgen(getter)]
     pub fn field_grids(&self) -> Vec<f32> {
         self.field_grids.clone()
@@ -902,6 +910,14 @@ pub fn playground_scene_uniforms(
         lightning_to_seconds,
         [f64::from(camera_x_m), f64::from(camera_y_m)],
     );
+    let wind_m_s = sample_view_cloud_state(
+        geometry,
+        match_seed,
+        tick,
+        tick_fraction,
+        Vector::new(camera_x_m, camera_y_m),
+    )
+    .low_wind_velocity_m_s;
     let grids = field_grids(
         geometry,
         world_time_seconds,
@@ -909,12 +925,14 @@ pub fn playground_scene_uniforms(
         view_size_m,
         view_cloud_motion_m,
         lightning_sources,
+        wind_m_s.length(),
         FieldGridTuning {
             landform_shadow_reach_m,
         },
         &mut field_grid_history.0,
     );
     let (occluder_field_grid_m, occluder_field_texels) = grids.occluder_uniforms();
+    let (wave_grid_m, wave_grid_texels) = grids.wave_uniforms();
     let terrain_cache_frame =
         terrain_cache
             .0
@@ -938,14 +956,6 @@ pub fn playground_scene_uniforms(
         tick_fraction,
         [camera_x_m, camera_y_m],
     );
-    let wind_m_s = sample_view_cloud_state(
-        geometry,
-        match_seed,
-        tick,
-        tick_fraction,
-        Vector::new(camera_x_m, camera_y_m),
-    )
-    .low_wind_velocity_m_s;
     let wave_tiles = wave_tile_uniforms(
         geometry,
         match_seed,
@@ -1009,6 +1019,8 @@ pub fn playground_scene_uniforms(
         cloud_shadow_grids: grids.cloud_shadow_grids,
         occluder_field_grid_m,
         occluder_field_texels,
+        wave_grid_m,
+        wave_grid_texels,
         terrain_cache_grid_m: terrain_cache_frame.grid_m,
         terrain_cache_texels: terrain_cache_frame.texels,
         terrain_cache_level: terrain_cache_frame.level,
@@ -1025,6 +1037,7 @@ pub fn playground_scene_uniforms(
         .into_iter()
         .chain(grids.occluder_workgroups())
         .chain(grids.landform_horizon_workgroups())
+        .chain(grids.wave.workgroups())
         .map(|count| count as f32)
         .collect();
     for grid in &grids.occluders {
@@ -1139,6 +1152,8 @@ struct SceneUniforms {
     cloud_shadow_grids: [f32; 4],
     occluder_field_grid_m: [[f32; 4]; OCCLUDER_FIELD_LAYERS],
     occluder_field_texels: [[u32; 4]; OCCLUDER_FIELD_LAYERS],
+    wave_grid_m: [f32; 4],
+    wave_grid_texels: [u32; 4],
     terrain_cache_grid_m: [f32; 4],
     terrain_cache_texels: [u32; 4],
     terrain_cache_level: [u32; 4],
@@ -1258,6 +1273,8 @@ struct OccluderFields {
     landform_horizon_pipeline: wgpu::ComputePipeline,
     landform_horizon_input_bind_group: wgpu::BindGroup,
     landform_horizon_output_bind_group: wgpu::BindGroup,
+    wave_grid_pipeline: wgpu::ComputePipeline,
+    wave_grid_output_bind_group: wgpu::BindGroup,
 }
 
 impl OccluderFields {
@@ -1272,7 +1289,7 @@ impl OccluderFields {
             size: wgpu::Extent3d {
                 width: OCCLUDER_FIELD_TEXELS,
                 height: OCCLUDER_FIELD_TEXELS,
-                depth_or_array_layers: OCCLUDER_FIELD_LAYERS as u32,
+                depth_or_array_layers: OCCLUDER_FIELD_TEXTURE_LAYERS as u32,
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -1344,14 +1361,16 @@ impl OccluderFields {
             ],
             immediate_size: 0,
         });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("Occluder field pipeline"),
-            layout: Some(&pipeline_layout),
-            module: &shader,
-            entry_point: Some("generate_occluder_fields"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let pipeline = |label, entry_point| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                module: &shader,
+                entry_point: Some(entry_point),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
         let input_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Occluder field input bind group"),
             layout: &input_layout,
@@ -1467,10 +1486,15 @@ impl OccluderFields {
                 "Landform horizon output bind group",
                 &layers_view(LANDFORM_HORIZON_LAYER..OCCLUDER_FIELD_LAYERS),
             ),
+            wave_grid_output_bind_group: output_bind_group(
+                "Wave grid output bind group",
+                &layers_view(WAVE_GRID_LAYER..OCCLUDER_FIELD_TEXTURE_LAYERS),
+            ),
             _texture: texture,
             view,
             sampler,
-            pipeline,
+            pipeline: pipeline("Occluder field pipeline", "generate_occluder_fields"),
+            wave_grid_pipeline: pipeline("Wave grid pipeline", "generate_wave_grid"),
             input_bind_group,
             landform_horizon_pipeline,
             landform_horizon_input_bind_group,
@@ -1498,6 +1522,11 @@ impl OccluderFields {
         pass.set_bind_group(2, &self.landform_horizon_output_bind_group, &[]);
         let [columns, rows, layers] = grids.landform_horizon_workgroups();
         pass.dispatch_workgroups(columns, rows, layers);
+        pass.set_pipeline(&self.wave_grid_pipeline);
+        pass.set_bind_group(0, &self.input_bind_group, &[]);
+        pass.set_bind_group(2, &self.wave_grid_output_bind_group, &[]);
+        let [columns, rows] = grids.wave.workgroups();
+        pass.dispatch_workgroups(columns, rows, 1);
     }
 }
 
@@ -2225,10 +2254,12 @@ impl Renderer {
             [view_width_m, view_height_m],
             view_cloud_motion_m,
             lightning_sources,
+            view_cloud_state.low_wind_velocity_m_s.length(),
             FieldGridTuning::PRODUCTION,
             &mut self.field_grid_history,
         );
         let (occluder_field_grid_m, occluder_field_texels) = field_grids.occluder_uniforms();
+        let (wave_grid_m, wave_grid_texels) = field_grids.wave_uniforms();
         let terrain_cache_frame = self.terrain_cache.frame(
             world_geometry,
             match_seed,
@@ -2358,6 +2389,8 @@ impl Renderer {
                 cloud_shadow_grids: field_grids.cloud_shadow_grids,
                 occluder_field_grid_m,
                 occluder_field_texels,
+                wave_grid_m,
+                wave_grid_texels,
                 terrain_cache_grid_m: terrain_cache_frame.grid_m,
                 terrain_cache_texels: terrain_cache_frame.texels,
                 terrain_cache_level: terrain_cache_frame.level,

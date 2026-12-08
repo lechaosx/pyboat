@@ -10,12 +10,13 @@ use browser::{
     BakedSurfaceSizes, BakedSurfaceTextures, BoatSprites, ClothMotion, DroneCamera,
     ENVIRONMENT_FIELD_LAYERS, ENVIRONMENT_FIELD_TEXTURE_TEXELS, FieldGridHistory, FieldGridTuning,
     FieldGrids, GraphicsQuality, LANDFORM_HORIZON_LAYER, OCCLUDER_FIELD_LAYERS,
-    OCCLUDER_FIELD_TEXELS, OCEAN_WAVE_BAND_ROTATION_ROWS, SETTLED_ADAPTATION_SECONDS,
-    SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, TerrainCache, TerrainCacheFrame, TerrainCachePass,
-    TerrainDepth, WaveTileUniforms, WaveTiles, baked_surface_sizes, boat_scene,
-    cloud_noise_time_uniforms, exposure_target, field_grids, noise_time_uniform,
-    ocean_wave_uniforms, sample_view_cloud_state, seasonal_phase_factors, surface_height_texture,
-    view_orbital_displacement_m, view_width_m, visual_pixel_footprint_m, wave_tile_uniforms,
+    OCCLUDER_FIELD_TEXELS, OCCLUDER_FIELD_TEXTURE_LAYERS, OCEAN_WAVE_BAND_ROTATION_ROWS,
+    SETTLED_ADAPTATION_SECONDS, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, TerrainCache,
+    TerrainCacheFrame, TerrainCachePass, TerrainDepth, WAVE_GRID_LAYER, WaveTileUniforms,
+    WaveTiles, baked_surface_sizes, boat_scene, cloud_noise_time_uniforms, exposure_target,
+    field_grids, noise_time_uniform, ocean_wave_uniforms, sample_view_cloud_state,
+    seasonal_phase_factors, surface_height_texture, view_orbital_displacement_m, view_width_m,
+    visual_pixel_footprint_m, wave_tile_uniforms,
 };
 use bytemuck::{Pod, Zeroable};
 use game::{
@@ -154,6 +155,8 @@ struct SceneUniforms {
     cloud_shadow_grids: [f32; 4],
     occluder_field_grid_m: [[f32; 4]; OCCLUDER_FIELD_LAYERS],
     occluder_field_texels: [[u32; 4]; OCCLUDER_FIELD_LAYERS],
+    wave_grid_m: [f32; 4],
+    wave_grid_texels: [u32; 4],
     terrain_cache_grid_m: [f32; 4],
     terrain_cache_texels: [u32; 4],
     terrain_cache_level: [u32; 4],
@@ -192,6 +195,7 @@ struct CaptureFields {
     sampler: wgpu::Sampler,
     environment_pipeline: wgpu::ComputePipeline,
     occluder_pipeline: wgpu::ComputePipeline,
+    wave_grid_pipeline: wgpu::ComputePipeline,
     landform_horizon_layout: wgpu::BindGroupLayout,
     landform_horizon_input_view: wgpu::TextureView,
     landform_horizon_pipeline: wgpu::ComputePipeline,
@@ -200,6 +204,7 @@ struct CaptureFields {
     environment_output: wgpu::BindGroup,
     occluder_output: wgpu::BindGroup,
     landform_horizon_output: wgpu::BindGroup,
+    wave_grid_output: wgpu::BindGroup,
     _textures: [wgpu::Texture; 2],
 }
 
@@ -318,7 +323,7 @@ impl CaptureFields {
         let occluder_texture = field_texture(
             "capture occluder fields",
             OCCLUDER_FIELD_TEXELS,
-            OCCLUDER_FIELD_LAYERS as u32,
+            OCCLUDER_FIELD_TEXTURE_LAYERS as u32,
             wgpu::TextureFormat::Rgba16Float,
         );
         let array_view = |texture: &wgpu::Texture| {
@@ -341,6 +346,8 @@ impl CaptureFields {
         let landform_horizon_input_view = occluder_layers_view(0..LANDFORM_HORIZON_LAYER);
         let landform_horizon_output_view =
             occluder_layers_view(LANDFORM_HORIZON_LAYER..OCCLUDER_FIELD_LAYERS);
+        let wave_grid_output_view =
+            occluder_layers_view(WAVE_GRID_LAYER..OCCLUDER_FIELD_TEXTURE_LAYERS);
         let output_layout = |label, format| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some(label),
@@ -408,6 +415,17 @@ impl CaptureFields {
             "generate_occluder_fields",
             occluder_constants,
         );
+        let wave_grid_pipeline = compute_pipeline(
+            "capture wave grid pipeline",
+            occluder_shader_source,
+            &[
+                Some(&field_reading_layout),
+                Some(group_1_layout),
+                Some(&occluder_output_layout),
+            ],
+            "generate_wave_grid",
+            occluder_constants,
+        );
         let landform_horizon_pipeline = compute_pipeline(
             "capture landform horizon pipeline",
             landform_horizon_shader_source,
@@ -445,6 +463,11 @@ impl CaptureFields {
                 &occluder_output_layout,
                 &landform_horizon_output_view,
             ),
+            wave_grid_output: output_bind_group(
+                "capture wave grid output",
+                &occluder_output_layout,
+                &wave_grid_output_view,
+            ),
             landform_horizon_layout,
             landform_horizon_input_view,
             landform_horizon_pipeline,
@@ -460,6 +483,7 @@ impl CaptureFields {
             }),
             environment_pipeline,
             occluder_pipeline,
+            wave_grid_pipeline,
             terrain_cache: TerrainCachePass::new(device, scene_uniform_layout),
             baked_surface: BakedSurfacePass::new(
                 device,
@@ -674,6 +698,11 @@ impl CaptureFields {
         pass.set_bind_group(2, &self.landform_horizon_output, &[]);
         let [columns, rows, layers] = grids.landform_horizon_workgroups();
         pass.dispatch_workgroups(columns, rows, layers);
+        pass.set_pipeline(&self.wave_grid_pipeline);
+        pass.set_bind_group(0, &bindings.field_reading, &[]);
+        pass.set_bind_group(2, &self.wave_grid_output, &[]);
+        let [columns, rows] = grids.wave.workgroups();
+        pass.dispatch_workgroups(columns, rows, 1);
     }
 }
 
@@ -3050,6 +3079,22 @@ fn view_cloud_motion_m(options: &Options) -> [f32; 4] {
     offsets_m.map(|offset_m| offset_m as f32)
 }
 
+/// The sustained surface wind at the capture view's centre.
+fn capture_surface_wind_m_s(world_geometry: WorldGeometry, options: &Options) -> Vector {
+    let camera_m = world_geometry
+        .wrap_position_m([f64::from(options.camera_x_m), f64::from(options.camera_y_m)])
+        .map(|v| v as f32);
+    let (tick, tick_fraction) = split_tick_seconds(options.world_time_seconds);
+    sample_view_cloud_state(
+        world_geometry,
+        options.seed,
+        tick,
+        tick_fraction,
+        camera_m.into(),
+    )
+    .low_wind_velocity_m_s
+}
+
 /// The wave tiles of the capture's view, under the sustained surface wind at
 /// its centre.
 fn capture_wave_tile_uniforms(options: &Options) -> Result<WaveTileUniforms, String> {
@@ -3062,14 +3107,7 @@ fn capture_wave_tile_uniforms(options: &Options) -> Result<WaveTileUniforms, Str
         .wrap_position_m([f64::from(options.camera_x_m), f64::from(options.camera_y_m)])
         .map(|v| v as f32);
     let (tick, tick_fraction) = split_tick_seconds(options.world_time_seconds);
-    let wind_m_s = sample_view_cloud_state(
-        world_geometry,
-        options.seed,
-        tick,
-        tick_fraction,
-        camera_m.into(),
-    )
-    .low_wind_velocity_m_s;
+    let wind_m_s = capture_surface_wind_m_s(world_geometry, options);
     Ok(wave_tile_uniforms(
         world_geometry,
         options.seed,
@@ -3135,6 +3173,7 @@ fn capture_field_grids(options: &Options) -> Result<FieldGrids, String> {
         ],
         view_cloud_motion_m(options),
         capture_lightning_sources(options),
+        capture_surface_wind_m_s(world_geometry, options).length(),
         FieldGridTuning {
             landform_shadow_reach_m: options.landform_lighting[2],
         },
@@ -3216,6 +3255,7 @@ fn scene_uniforms(
 ) -> Result<SceneUniforms, String> {
     let field_grids = capture_field_grids(options)?;
     let (occluder_field_grid_m, occluder_field_texels) = field_grids.occluder_uniforms();
+    let (wave_grid_m, wave_grid_texels) = field_grids.wave_uniforms();
     let world_geometry = WorldGeometry::new(
         f64::from(options.world_width_m),
         f64::from(options.world_height_m),
@@ -3296,6 +3336,8 @@ fn scene_uniforms(
         cloud_shadow_grids: field_grids.cloud_shadow_grids,
         occluder_field_grid_m,
         occluder_field_texels,
+        wave_grid_m,
+        wave_grid_texels,
         terrain_cache_grid_m: terrain_cache.grid_m,
         terrain_cache_texels: terrain_cache.texels,
         terrain_cache_level: terrain_cache.level,

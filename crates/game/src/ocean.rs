@@ -15,7 +15,7 @@ const GRAVITY_M_S2: f64 = 9.81;
 // below about 1.25 m/s and above about 40 m/s, the modes lose that part of
 // the window's variance while Hs stays the whole spectrum's; both edges are
 // continuous, and at 1.25 m/s Hs is about 4 cm. Keep these and
-// `GAMEPLAY_WINDOW` synchronized with the WAVE_ constants in
+// `OCEAN_GAMEPLAY_WINDOW` synchronized with the WAVE_ constants in
 // scene-state.wgsl.
 pub const OCEAN_WAVE_BANDS_PER_OCTAVE: usize = 2;
 pub const OCEAN_WAVE_LONGEST_M: f64 = 4096.0;
@@ -34,7 +34,7 @@ const VISITED_DIRECTIONS: usize = 6;
 // than about 0.69 of the wind, the only ones a dinghy is fast enough to
 // catch, and the window keeps about 35% of the sea's surface Stokes drift, about 0.6%
 // of the wind's speed instead of 1.7%.
-const GAMEPLAY_WINDOW: [f64; 2] = [0.36, 3.0];
+pub const OCEAN_GAMEPLAY_WINDOW: [f64; 2] = [0.36, 3.0];
 
 /// A wave mode's spatial phase is `wave_number_x_per_m * x + wave_number_y_per_m * y`
 /// with `x` in `[0, width)`; `phase_rad` adds the mode's phase at the queried clock.
@@ -192,7 +192,7 @@ impl SeaPartition {
                 f64::from(surface_wind_velocity_m_s.y),
                 f64::from(surface_wind_velocity_m_s.x),
             ),
-            window: GAMEPLAY_WINDOW,
+            window: OCEAN_GAMEPLAY_WINDOW,
             visited_bands: VISITED_BANDS,
             visited_directions: VISITED_DIRECTIONS,
         }

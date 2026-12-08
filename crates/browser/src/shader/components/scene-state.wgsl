@@ -33,6 +33,10 @@ struct SceneUniforms {
     cloud_shadow_grids: vec4<f32>,
     occluder_field_grid_m: array<vec4<f32>, OCCLUDER_FIELD_LAYERS>,
     occluder_field_texels: array<vec4<u32>, OCCLUDER_FIELD_LAYERS>,
+    // The wave grid's first texel centre relative to the camera and its
+    // spacing, then its texels and the bands it holds.
+    wave_grid_m: vec4<f32>,
+    wave_grid_texels: vec4<u32>,
     terrain_cache_grid_m: vec4<f32>,
     terrain_cache_texels: vec4<u32>,
     terrain_cache_level: vec4<u32>,
@@ -70,6 +74,8 @@ const CLOUD_SHADOW_FIELD: u32 = 0u;
 const LANDFORM_FIELD: u32 = 2u;
 // Sun, Moon, then the finite lightning sources.
 const LANDFORM_HORIZON_FIELD: u32 = 3u;
+// The wave grid's three layers follow the occluder layers in their texture.
+const WAVE_GRID_FIELD: u32 = OCCLUDER_FIELD_LAYERS;
 
 struct SceneTuning {
     // Relief and shadow visibility, high-light reach, then padding.

@@ -150,6 +150,107 @@ var<private> sampled_wave_height_m: f32 = 0.0;
 // shadow and mask its glint.
 var<private> sampled_water_slope_covariance: vec3<f32> = vec3<f32>(0.0);
 
+// Sums over wave modes: the surface's height above still water and its
+// quadrature, their gradients, then the mean squares along x and y and the
+// covariance of the slope.
+struct WaveSums {
+    displacement_m: f32,
+    quadrature_m: f32,
+    gradient: vec2<f32>,
+    quadrature_gradient: vec2<f32>,
+    slope_covariance: vec3<f32>,
+};
+
+// The first table band the wind sea's gameplay window reaches.
+fn wind_sea_first_band(sea: WindSea) -> i32 {
+    let window_start = WAVE_GAMEPLAY_WINDOW.x * sea.peak_wavenumber_per_m;
+    return i32(floor(WAVE_BANDS_PER_OCTAVE * log2(window_start / WAVE_LOWEST_WAVENUMBER_PER_M)));
+}
+
+// A table band's wavenumber edges, the part of them within the wind sea's
+// gameplay window, absolute and as multiples of the sea's peak wavenumber,
+// and the spectrum's variance there, none outside the window.
+struct WindSeaBand {
+    edges: vec2<f32>,
+    window_edges: vec2<f32>,
+    ratio: vec2<f32>,
+    in_window: bool,
+    variance_m2: f32,
+};
+
+fn wind_sea_band(sea: WindSea, band: i32) -> WindSeaBand {
+    let window = WAVE_GAMEPLAY_WINDOW * sea.peak_wavenumber_per_m;
+    let edges = WAVE_LOWEST_WAVENUMBER_PER_M
+        * exp2((f32(band) + vec2<f32>(0.0, 1.0)) / WAVE_BANDS_PER_OCTAVE);
+    let lower = max(edges.x, window.x);
+    let upper = min(edges.y, window.y);
+    let in_window = band >= 0 && band < WAVE_BAND_COUNT && upper > lower;
+    let ratio = vec2<f32>(lower, upper) / sea.peak_wavenumber_per_m;
+    let variance_m2 = select(
+        0.0,
+        sea.variance_m2 * (exp(-1.25 / (ratio.y * ratio.y)) - exp(-1.25 / (ratio.x * ratio.x))),
+        in_window,
+    );
+    return WindSeaBand(edges, vec2<f32>(lower, upper), ratio, in_window, variance_m2);
+}
+
+// The wind sea's band `band`, spanning `ratio` times the sea's peak
+// wavenumber within the gameplay window and holding `variance` before the
+// depth limit scales its heights by `depth_scale`, at `relative_m` from the
+// camera: its visited modes, each filtered by the pixel's footprint.
+fn wind_sea_band_sums(
+    band: i32,
+    ratio: vec2<f32>,
+    variance: f32,
+    depth_scale: f32,
+    sea: WindSea,
+    wind_angle: f32,
+    relative_m: vec2<f32>,
+    footprint_m: f32,
+) -> WaveSums {
+    let spacing = TAU / f32(WAVE_DIRECTIONS);
+    let window_width = 0.5 * f32(WAVE_VISITED_DIRECTIONS) * spacing;
+    let table_band = u32(clamp(band, 0, WAVE_BAND_COUNT - 1));
+    let frequency_ratio = sqrt(sqrt(ratio.x * ratio.y));
+    let spread = sea.peak_spread
+        * pow(frequency_ratio, select(-2.5, 5.0, frequency_ratio < 1.0));
+    let rotation = scene.ocean_wave_band_rotations[table_band / 4u][table_band % 4u];
+    let direction_position = (wind_angle - rotation) / spacing;
+    let nearest = floor(direction_position);
+    let offset = direction_position - nearest;
+    var sums = WaveSums(0.0, 0.0, vec2<f32>(0.0), vec2<f32>(0.0), vec3<f32>(0.0));
+    var band_weight = 0.0;
+    for (var direction = 0u; direction < WAVE_VISITED_DIRECTIONS; direction++) {
+        let step = f32(direction) + 1.0 - 0.5 * f32(WAVE_VISITED_DIRECTIONS);
+        let angle = (step - offset) * spacing;
+        let root_weight = pow(cos(0.5 * angle), spread)
+            * cos(PI * max(abs(angle) / window_width - 0.5, 0.0));
+        let table_direction = u32(i32(nearest) + i32(step)) & (WAVE_DIRECTIONS - 1u);
+        let mode = scene.ocean_wave_table[table_band * WAVE_DIRECTIONS + table_direction];
+        let filtered = mode.z * footprint_m;
+        let amplitude = root_weight * exp(-0.5 * filtered * filtered);
+        let phase = dot(mode.xy, relative_m) + mode.w;
+        let sine = sin(phase);
+        let cosine = cos(phase);
+        sums.displacement_m += amplitude * cosine;
+        sums.quadrature_m += amplitude * sine;
+        sums.gradient -= amplitude * sine * mode.xy;
+        sums.quadrature_gradient += amplitude * cosine * mode.xy;
+        sums.slope_covariance += amplitude * amplitude
+            * vec3<f32>(mode.xy * mode.xy, mode.x * mode.y);
+        band_weight += root_weight * root_weight;
+    }
+    let squared_scale = 2.0 * variance / max(band_weight, 1.0e-20);
+    let scale = sqrt(squared_scale) * depth_scale;
+    return WaveSums(
+        scale * sums.displacement_m,
+        scale * sums.quadrature_m,
+        scale * sums.gradient,
+        scale * sums.quadrature_gradient,
+        0.5 * squared_scale * depth_scale * depth_scale * sums.slope_covariance,
+    );
+}
+
 // The drawn surface: the wind sea's waves, as `ocean_wave_state` in
 // crates/game/src/ocean.rs gives them without swell, each mode filtered by
 // the pixel's footprint, exp(-(k fp)² / 2), and a band skipped once its
@@ -191,84 +292,56 @@ fn physical_water_wave_sample_from_surface(
     let relative_m = camera_relative_position_m(position_m);
     let footprint_m = visual_pixel_footprint_m;
 
-    var displacement_m = 0.0;
-    var quadrature_m = 0.0;
-    var gradient = vec2<f32>(0.0);
-    var quadrature_gradient = vec2<f32>(0.0);
+    // The bands the wave grid holds come from it, scaled by the depth limit,
+    // which scales every band alike. The sums start from them because the
+    // forced pipelines have no registers to hold them beside the loop. Forced
+    // pipelines read the grid and sum its bands per pixel too, as play does in
+    // one view or another.
+    let grid_bands = wave_grid_bands();
+    var grid = WaveSums(0.0, 0.0, vec2<f32>(0.0), vec2<f32>(0.0), vec3<f32>(0.0));
+    if grid_bands > 0 || EVALUATE_ALL_BRANCHES {
+        let taps = wave_grid_sums(relative_m);
+        if grid_bands > 0 {
+            grid = taps;
+        }
+    }
+    var displacement_m = depth_scale * grid.displacement_m;
+    var quadrature_m = depth_scale * grid.quadrature_m;
+    var gradient = depth_scale * grid.gradient;
+    var quadrature_gradient = depth_scale * grid.quadrature_gradient;
+    sample.slope_covariance = depth_scale * depth_scale * grid.slope_covariance;
     // Tayfun's mean wavenumber weights each band's centre by its variance
     // over the whole window, so it holds as the footprint drops bands.
     var weighted_wavenumber = 0.0;
     var window_variance = 0.0;
-    let spacing = TAU / f32(WAVE_DIRECTIONS);
-    let window_width = 0.5 * f32(WAVE_VISITED_DIRECTIONS) * spacing;
     let wind_angle = atan2(surface_wind.y, surface_wind.x);
-    let window = WAVE_GAMEPLAY_WINDOW * sea.peak_wavenumber_per_m;
-    let first_band = i32(floor(
-        WAVE_BANDS_PER_OCTAVE * log2(window.x / WAVE_LOWEST_WAVENUMBER_PER_M),
-    ));
+    let first_band = wind_sea_first_band(sea);
     for (var visited = 0u; visited < WAVE_VISITED_BANDS; visited++) {
         let band = first_band + i32(visited);
-        let edges = WAVE_LOWEST_WAVENUMBER_PER_M
-            * exp2((f32(band) + vec2<f32>(0.0, 1.0)) / WAVE_BANDS_PER_OCTAVE);
-        let lower = max(edges.x, window.x);
-        let upper = min(edges.y, window.y);
-        let in_window = band >= 0 && band < WAVE_BAND_COUNT && upper > lower;
-        let ratio = vec2<f32>(lower, upper) / sea.peak_wavenumber_per_m;
-        let band_variance = select(
-            0.0,
-            sea.variance_m2
-                * (exp(-1.25 / (ratio.y * ratio.y)) - exp(-1.25 / (ratio.x * ratio.x))),
-            in_window,
-        );
-        weighted_wavenumber += band_variance * sqrt(lower * upper);
-        window_variance += band_variance;
-        let skipped = !in_window || edges.x * footprint_m >= 3.0;
+        let window_band = wind_sea_band(sea, band);
+        weighted_wavenumber += window_band.variance_m2
+            * sqrt(window_band.window_edges.x * window_band.window_edges.y);
+        window_variance += window_band.variance_m2;
+        let skipped = !window_band.in_window || window_band.edges.x * footprint_m >= 3.0
+            || band < grid_bands;
         if skipped && !EVALUATE_ALL_BRANCHES {
             continue;
         }
-        let table_band = u32(clamp(band, 0, WAVE_BAND_COUNT - 1));
-        let variance = select(band_variance, 0.0, skipped);
-        let frequency_ratio = sqrt(sqrt(ratio.x * ratio.y));
-        let spread = sea.peak_spread
-            * pow(frequency_ratio, select(-2.5, 5.0, frequency_ratio < 1.0));
-        let rotation = scene.ocean_wave_band_rotations[table_band / 4u][table_band % 4u];
-        let direction_position = (wind_angle - rotation) / spacing;
-        let nearest = floor(direction_position);
-        let offset = direction_position - nearest;
-        var band_displacement = 0.0;
-        var band_quadrature = 0.0;
-        var band_gradient = vec2<f32>(0.0);
-        var band_quadrature_gradient = vec2<f32>(0.0);
-        var band_covariance = vec3<f32>(0.0);
-        var band_weight = 0.0;
-        for (var direction = 0u; direction < WAVE_VISITED_DIRECTIONS; direction++) {
-            let step = f32(direction) + 1.0 - 0.5 * f32(WAVE_VISITED_DIRECTIONS);
-            let angle = (step - offset) * spacing;
-            let root_weight = pow(cos(0.5 * angle), spread)
-                * cos(PI * max(abs(angle) / window_width - 0.5, 0.0));
-            let table_direction = u32(i32(nearest) + i32(step)) & (WAVE_DIRECTIONS - 1u);
-            let mode = scene.ocean_wave_table[table_band * WAVE_DIRECTIONS + table_direction];
-            let filtered = mode.z * footprint_m;
-            let amplitude = root_weight * exp(-0.5 * filtered * filtered);
-            let phase = dot(mode.xy, relative_m) + mode.w;
-            let sine = sin(phase);
-            let cosine = cos(phase);
-            band_displacement += amplitude * cosine;
-            band_quadrature += amplitude * sine;
-            band_gradient -= amplitude * sine * mode.xy;
-            band_quadrature_gradient += amplitude * cosine * mode.xy;
-            band_covariance += amplitude * amplitude
-                * vec3<f32>(mode.xy * mode.xy, mode.x * mode.y);
-            band_weight += root_weight * root_weight;
-        }
-        let squared_scale = 2.0 * variance / max(band_weight, 1.0e-20);
-        let scale = sqrt(squared_scale) * depth_scale;
-        displacement_m += scale * band_displacement;
-        quadrature_m += scale * band_quadrature;
-        gradient += scale * band_gradient;
-        quadrature_gradient += scale * band_quadrature_gradient;
-        sample.slope_covariance += 0.5 * squared_scale * depth_scale * depth_scale
-            * band_covariance;
+        let band_sums = wind_sea_band_sums(
+            band,
+            window_band.ratio,
+            select(window_band.variance_m2, 0.0, skipped),
+            depth_scale,
+            sea,
+            wind_angle,
+            relative_m,
+            footprint_m,
+        );
+        displacement_m += band_sums.displacement_m;
+        quadrature_m += band_sums.quadrature_m;
+        gradient += band_sums.gradient;
+        quadrature_gradient += band_sums.quadrature_gradient;
+        sample.slope_covariance += band_sums.slope_covariance;
     }
     let mean_wavenumber = weighted_wavenumber / max(window_variance, 1.0e-20);
     let linear_m = displacement_m;

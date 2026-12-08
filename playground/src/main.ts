@@ -35,6 +35,7 @@ import {
   production_camera_height_m,
   production_scene_shader_source,
   sample_playground_environment,
+  wave_grid_layer,
   PlaygroundSoundScene,
   sample_playground_view_cloud_state,
   sample_playground_world_geometry,
@@ -108,6 +109,7 @@ const occluderFieldLayers = [
   ...Array.from({ length: 4 }, (_, index) => ({ name: `Lightning ${index + 1} landform horizon`, color: "#b7caff" })),
 ] as const;
 const landformHorizonLayer = landform_horizon_layer();
+const waveGridLayer = wave_grid_layer();
 
 type State = {
   seed: string;
@@ -1338,9 +1340,9 @@ type BakedSurfacePass = {
   outputBindGroup: GPUBindGroup;
 };
 let bakedSurfacePass: BakedSurfacePass | undefined;
-// Environment, occluder, and landform horizon workgroup counts, then spacing and
-// texels per occluder layer.
-let fieldGrids: Float32Array = new Float32Array([1, 1, 1, 1, 5, 1, 1, 2]);
+// Environment, occluder, landform horizon, and wave grid workgroup counts, then
+// spacing and texels per occluder layer.
+let fieldGrids: Float32Array = new Float32Array([1, 1, 1, 1, 5, 1, 1, 2, 0, 0]);
 // First and end landform quad column, then row, that the terrain depth draws.
 let landformQuads: Uint32Array = new Uint32Array(4);
 // The depth of the first surface each scene pixel's eye ray meets, at the
@@ -1392,6 +1394,10 @@ type FieldPasses = {
   occluderInputBindGroup: GPUBindGroup;
   occluderPlaygroundBindGroup: GPUBindGroup;
   occluderOutputBindGroup: GPUBindGroup;
+  waveGridPipeline: GPUComputePipeline;
+  waveGridInputBindGroup: GPUBindGroup;
+  waveGridPlaygroundBindGroup: GPUBindGroup;
+  waveGridOutputBindGroup: GPUBindGroup;
 };
 // Lab shadow comparisons change how far horizons march, so this pass belongs to
 // each scene pipeline variant.
@@ -1455,7 +1461,7 @@ function updateOccluderFieldInfo(resources: RenderResources): void {
   if (!occluderFieldInfoElement) return;
   const lines = resources.fields
     ? occluderFieldLayers.map(({ name, color }, layer) => {
-      const [columnSpacing, rowSpacing, columns, rows] = fieldGrids.subarray(8 + 4 * layer, 12 + 4 * layer);
+      const [columnSpacing, rowSpacing, columns, rows] = fieldGrids.subarray(10 + 4 * layer, 14 + 4 * layer);
       const extent = (texels: number, spacing: number) => ((texels - 1) * spacing / 1000).toFixed(1);
       return `<span><i style="background:${color}"></i>${name} · ${formatDistance(rowSpacing!)} · `
         + `${columns}×${rows} · ${extent(columns!, columnSpacing!)} × ${extent(rows!, rowSpacing!)} km</span>`;
@@ -2169,6 +2175,11 @@ function renderFrame(): Promise<void> {
     occluderPass.setBindGroup(1, fields.landformHorizonPlaygroundBindGroup);
     occluderPass.setBindGroup(2, fields.landformHorizonOutputBindGroup);
     occluderPass.dispatchWorkgroups(fieldGrids[5]!, fieldGrids[6]!, fieldGrids[7]!);
+    occluderPass.setPipeline(fields.waveGridPipeline);
+    occluderPass.setBindGroup(0, fields.waveGridInputBindGroup);
+    occluderPass.setBindGroup(1, fields.waveGridPlaygroundBindGroup);
+    occluderPass.setBindGroup(2, fields.waveGridOutputBindGroup);
+    occluderPass.dispatchWorkgroups(fieldGrids[8]!, fieldGrids[9]!);
     occluderPass.end();
   }
   if (!fields) {
@@ -2636,6 +2647,7 @@ const fullSceneReady = new Promise<void>((resolve) => requestAnimationFrame(() =
       pipelines,
       environmentPipeline,
       occluderPipeline,
+      waveGridPipeline,
       terrainCachePipeline,
       bakedSurfacePipeline,
     ] = await Promise.all([
@@ -2647,6 +2659,10 @@ const fullSceneReady = new Promise<void>((resolve) => requestAnimationFrame(() =
       device.createComputePipelineAsync({
         layout: "auto",
         compute: { module: occluderShader, entryPoint: "generate_occluder_fields" },
+      }),
+      device.createComputePipelineAsync({
+        layout: "auto",
+        compute: { module: occluderShader, entryPoint: "generate_wave_grid" },
       }),
       device.createComputePipelineAsync({
         layout: "auto",
@@ -2685,6 +2701,22 @@ const fullSceneReady = new Promise<void>((resolve) => requestAnimationFrame(() =
       occluderOutputBindGroup: device.createBindGroup({
         layout: occluderPipeline.getBindGroupLayout(2),
         entries: [{ binding: 0, resource: occluderFieldLayersView(0, landformHorizonLayer) }],
+      }),
+      waveGridPipeline,
+      waveGridInputBindGroup: device.createBindGroup({
+        layout: waveGridPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: sceneBuffer } },
+          { binding: 1, resource: environmentFieldView },
+        ],
+      }),
+      waveGridPlaygroundBindGroup: device.createBindGroup({
+        layout: waveGridPipeline.getBindGroupLayout(1),
+        entries: playgroundEntries,
+      }),
+      waveGridOutputBindGroup: device.createBindGroup({
+        layout: waveGridPipeline.getBindGroupLayout(2),
+        entries: [{ binding: 0, resource: occluderFieldLayersView(waveGridLayer, 3) }],
       }),
     };
     installScenePipelines(pipelines, fields);

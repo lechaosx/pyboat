@@ -2,8 +2,9 @@ use std::cmp::Ordering;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use game::{
-    BROAD_LANDFORM_HIGHEST_M, celestial_directions_at_height, celestial_lighting_at_height,
-    celestial_orbit, world_celestial_conditions,
+    BROAD_LANDFORM_HIGHEST_M, OCEAN_GAMEPLAY_WINDOW, OCEAN_WAVE_BAND_COUNT,
+    OCEAN_WAVE_BANDS_PER_OCTAVE, OCEAN_WAVE_LONGEST_M, celestial_directions_at_height,
+    celestial_lighting_at_height, celestial_orbit, world_celestial_conditions,
 };
 use rapier2d_f64::glamx::Vec2 as Vector;
 use simulation::WorldGeometry;
@@ -74,6 +75,19 @@ const LANDFORM_LAYER: usize = 2;
 /// The horizon layers march the landform layer, so a second dispatch fills
 /// them after the others.
 pub const LANDFORM_HORIZON_LAYER: usize = 3;
+/// The three layers wave-grid-generate.wgsl writes follow the occluder layers
+/// in their texture.
+pub const WAVE_GRID_LAYER: usize = OCCLUDER_FIELD_LAYERS;
+pub const OCCLUDER_FIELD_TEXTURE_LAYERS: usize = WAVE_GRID_LAYER + 3;
+/// The wave grid holds a band while its shortest wave spans this many texels.
+/// The lattice's doublings line up with the bands' half octaves, so the
+/// shortest wave held spans 11.3 texels. In 19 views from 15 m to 20 km the
+/// drawn surface then stays within ΔE00 1.8 of per-pixel sums, 0 at the
+/// median; holding bands down to 8 texels reached 1.86 in calm shallows.
+const WAVE_GRID_TEXELS_PER_WAVELENGTH: f64 = 10.0;
+/// The game's 15 m view takes the finest lattice; a finer one would add only
+/// the shortest band.
+const WAVE_GRID_SPACING_M: f64 = 1.0 / 16.0;
 /// Cloud shadow rims span at least the disc's penumbra, about 9 m under the
 /// lowest cumulus seen from sea level, so these texels put two or more across
 /// the narrowest rim.
@@ -155,13 +169,19 @@ pub struct FieldGrids {
     /// the Sun's and the Moon's cloud shadow grids resolve, then the weight
     /// of the Moon's cloud shadows.
     pub cloud_shadow_grids: [f32; 4],
+    /// The grid the scene reads the wind sea's bands below `wave_bands` from;
+    /// it has no texels while they number none.
+    pub wave: FieldGrid,
+    pub wave_bands: u32,
     view_size_m: [f32; 2],
 }
 
-/// Each occluder layer's spacing doublings from the previous frame.
+/// Each occluder layer's and the wave grid's spacing doublings from the
+/// previous frame.
 #[derive(Default)]
 pub struct FieldGridHistory {
     occluder_doublings: [Option<[i32; 2]>; OCCLUDER_FIELD_LAYERS],
+    wave_doublings: Option<[i32; 2]>,
 }
 
 impl FieldGrids {
@@ -182,6 +202,12 @@ impl FieldGrids {
             self.occluders.each_ref().map(|grid| grid.uniforms),
             self.occluders.each_ref().map(FieldGrid::texel_uniforms),
         )
+    }
+
+    /// The scene shader's `wave_grid_m` and `wave_grid_texels` rows.
+    pub fn wave_uniforms(&self) -> ([f32; 4], [u32; 4]) {
+        let [columns, rows] = self.wave.texels;
+        (self.wave.uniforms, [columns, rows, self.wave_bands, 0])
     }
 
     /// One z slice per layer before the landform horizons, each covering the
@@ -250,6 +276,7 @@ pub fn field_grids(
     view_size_m: [f32; 2],
     view_cloud_motion_m: [f32; 4],
     lightning_sources: [[f32; 4]; 4],
+    surface_wind_speed_m_s: f32,
     tuning: FieldGridTuning,
     history: &mut FieldGridHistory,
 ) -> FieldGrids {
@@ -476,6 +503,30 @@ pub fn field_grids(
     let wrapped_view = wrapped_region(world_width_m, view);
     // Every receiver also reads its ground-sky bounce conditions there.
     cloud_weather_region.include(wrapped_view);
+    let wave_doublings = occluder_doublings(
+        world_width_m,
+        wrapped_view,
+        WAVE_GRID_SPACING_M,
+        OCCLUDER_FIELD_TEXELS * OCCLUDER_FIELD_TEXELS,
+        history.wave_doublings,
+    );
+    history.wave_doublings = Some(wave_doublings);
+    // The coarser axis sets the bands held, so the finer gains nothing.
+    let wave_doubling = wave_doublings[0].max(wave_doublings[1]);
+    let mut wave = field_grid_with_spacing(
+        camera,
+        [0.0; 2],
+        wrapped_view,
+        [0, 1]
+            .map(|axis| lattice_spacing_m(world_width_m, WAVE_GRID_SPACING_M, axis, wave_doubling)),
+    );
+    let wave_bands = wave_grid_bands(
+        f64::from(wave.uniforms[2].max(wave.uniforms[3])),
+        surface_wind_speed_m_s,
+    );
+    if wave_bands == 0 {
+        wave.texels = [0; 2];
+    }
     FieldGrids {
         environment: field_grid_with_spacing(
             camera,
@@ -507,7 +558,32 @@ pub fn field_grids(
         occluders,
         landform_sources,
         cloud_shadow_grids,
+        wave,
+        wave_bands,
         view_size_m,
+    }
+}
+
+/// The bands the wave grid holds at `spacing_m`: none while the window of the
+/// sea under the view centre's wind starts above them.
+fn wave_grid_bands(spacing_m: f64, surface_wind_speed_m_s: f32) -> u32 {
+    let bands_per_octave = OCEAN_WAVE_BANDS_PER_OCTAVE as f64;
+    // Band b's shortest wave is the table's longest over 2^((b + 1) / bands per octave).
+    let bands = (bands_per_octave
+        * (OCEAN_WAVE_LONGEST_M / (WAVE_GRID_TEXELS_PER_WAVELENGTH * spacing_m)).log2())
+    .floor()
+    .clamp(0.0, OCEAN_WAVE_BAND_COUNT as f64);
+    if bands == 0.0 {
+        return 0;
+    }
+    let highest_held_wavenumber_per_m =
+        TAU / OCEAN_WAVE_LONGEST_M * 2.0_f64.powf(bands / bands_per_octave);
+    let window_start_per_m = OCEAN_GAMEPLAY_WINDOW[0]
+        * game::wind_sea(f64::from(surface_wind_speed_m_s)).peak_wavenumber_per_m;
+    if window_start_per_m < highest_held_wavenumber_per_m {
+        bands as u32
+    } else {
+        0
     }
 }
 
@@ -1210,6 +1286,7 @@ mod tests {
     use crate::view_width_m;
 
     const NO_MOTION: [f32; 4] = [0.0; 4];
+    const MODERATE_WIND_M_S: f32 = 10.0;
     /// Local midnight at zero longitude in the default world.
     const MIDNIGHT_SECONDS: f64 = 36_001.0;
 
@@ -1226,6 +1303,7 @@ mod tests {
             view_size_m,
             view_cloud_motion_m,
             [[0.0; 4]; 4],
+            MODERATE_WIND_M_S,
             FieldGridTuning::PRODUCTION,
             &mut FieldGridHistory::default(),
         )
@@ -1286,6 +1364,7 @@ mod tests {
                 view,
                 NO_MOTION,
                 [source, [0.0; 4], [0.0; 4], [0.0; 4]],
+                MODERATE_WIND_M_S,
                 FieldGridTuning::PRODUCTION,
                 &mut FieldGridHistory::default(),
             );
@@ -1337,6 +1416,7 @@ mod tests {
                 assert_on_lattice(&grids.occluders[layer], cloud_lattice, "cloud shadow");
             }
             assert_on_lattice(&grids.occluders[LANDFORM_LAYER], world_lattice, "landform");
+            assert_on_lattice(&grids.wave, world_lattice, "wave");
         }
     }
 
@@ -1351,6 +1431,7 @@ mod tests {
                 [100.0, 100.0],
                 NO_MOTION,
                 [[0.0; 4]; 4],
+                MODERATE_WIND_M_S,
                 FieldGridTuning::PRODUCTION,
                 &mut FieldGridHistory::default(),
             );
@@ -1621,6 +1702,7 @@ mod tests {
                     view_size_m,
                     NO_MOTION,
                     [[0.0; 4]; 4],
+                    MODERATE_WIND_M_S,
                     FieldGridTuning::PRODUCTION,
                     &mut FieldGridHistory::default(),
                 );
@@ -1893,6 +1975,7 @@ mod tests {
                     [view_width_m(16.0 / 9.0, view_height_m), view_height_m],
                     NO_MOTION,
                     [[0.0; 4]; 4],
+                    MODERATE_WIND_M_S,
                     FieldGridTuning::PRODUCTION,
                     &mut history,
                 );
@@ -2010,6 +2093,7 @@ mod tests {
             view_size_m,
             NO_MOTION,
             [[0.0; 4]; 4],
+            MODERATE_WIND_M_S,
             FieldGridTuning::PRODUCTION,
             &mut FieldGridHistory::default(),
         );
@@ -2089,5 +2173,68 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn wave_grids(view_size_m: [f32; 2], surface_wind_speed_m_s: f32) -> FieldGrids {
+        field_grids(
+            WorldGeometry::default(),
+            43_200.0,
+            [500.0, 1.0e5],
+            view_size_m,
+            NO_MOTION,
+            [[0.0; 4]; 4],
+            surface_wind_speed_m_s,
+            FieldGridTuning::PRODUCTION,
+            &mut FieldGridHistory::default(),
+        )
+    }
+
+    #[test]
+    fn the_wave_grid_holds_each_band_whose_shortest_wave_spans_enough_texels_over_the_view() {
+        let shortest_wavelength_m = |band: u32| {
+            OCEAN_WAVE_LONGEST_M
+                / 2.0_f64.powf(f64::from(band + 1) / OCEAN_WAVE_BANDS_PER_OCTAVE as f64)
+        };
+        for view_height_m in [5.0, 15.0, 240.0, 1_500.0, 20_000.0] {
+            for aspect in [16.0 / 9.0, 9.0 / 16.0] {
+                let view_size_m = [view_width_m(aspect, view_height_m), view_height_m];
+                let grids = wave_grids(view_size_m, 30.0);
+                let label = format!("{view_size_m:?}");
+                let grid = &grids.wave;
+                let bands = grids.wave_bands;
+                let spacing_m = f64::from(grid.uniforms[2].max(grid.uniforms[3]));
+                assert!(bands > 0, "{label}");
+                let held_m = WAVE_GRID_TEXELS_PER_WAVELENGTH * spacing_m;
+                assert!(
+                    shortest_wavelength_m(bands - 1) >= held_m,
+                    "{label}: {bands} bands at {spacing_m} m",
+                );
+                if bands < OCEAN_WAVE_BAND_COUNT as u32 {
+                    assert!(
+                        shortest_wavelength_m(bands) < held_m,
+                        "{label}: {bands} bands at {spacing_m} m",
+                    );
+                }
+                assert!(
+                    grid.texels
+                        .iter()
+                        .all(|&texels| texels <= OCCLUDER_FIELD_TEXELS),
+                    "{label}",
+                );
+                assert_covers(grid, view_region(view_size_m), &label);
+            }
+        }
+    }
+
+    #[test]
+    fn the_wave_grid_is_left_unwritten_while_the_view_centre_sea_lies_above_its_bands() {
+        // At 20 km the grid can hold only the longest bands: a 30 m/s sea
+        // reaches them, a 10 m/s sea starts above them.
+        let view_size_m = [view_width_m(16.0 / 9.0, 20_000.0), 20_000.0];
+        assert!(wave_grids(view_size_m, 30.0).wave_bands > 0);
+        let grids = wave_grids(view_size_m, MODERATE_WIND_M_S);
+        assert_eq!(grids.wave_bands, 0);
+        assert_eq!(grids.wave.workgroups(), [0, 0]);
+        assert!(wave_grids([26.7, 15.0], 2.0).wave_bands > 0);
     }
 }
