@@ -5,11 +5,11 @@ mod ocean;
 
 use ocean::procedural_wave_state;
 pub use ocean::{
-    HullSurface, OCEAN_WAVE_BAND_COUNT, OCEAN_WAVE_BANDS_PER_OCTAVE, OCEAN_WAVE_DIRECTIONS,
-    OCEAN_WAVE_LONGEST_M, OceanWaveForcing, OceanWaveMode, OceanWaveTable, SeaComponents,
-    SurfaceFit, Swell, SwellClock, Waterplane, WaveComponent, WindSea, background_swell,
-    hull_wave_fit, hull_wave_fit_of_sea, ocean_wave_state, ocean_wave_table, sea_components,
-    sea_orbital_displacement_m, swell_climate_knots, wind_sea, wind_sea_components,
+    HullSurface, OCEAN_GAMEPLAY_WINDOW, OCEAN_WAVE_BAND_COUNT, OCEAN_WAVE_BANDS_PER_OCTAVE,
+    OCEAN_WAVE_DIRECTIONS, OCEAN_WAVE_LONGEST_M, OceanWaveForcing, OceanWaveMode, OceanWaveTable,
+    SeaComponents, SurfaceFit, Swell, SwellClock, Waterplane, WaveComponent, WindSea,
+    background_swell, hull_wave_fit, hull_wave_fit_of_sea, ocean_wave_state, ocean_wave_table,
+    sea_components, sea_orbital_displacement_m, swell_climate_knots, wind_sea, wind_sea_components,
     wind_sea_slope_variance,
 };
 use physics::glamx::Vec2 as Vector;

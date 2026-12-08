@@ -41,7 +41,8 @@ pub use exposure::{
 pub use field_grids::{
     ENVIRONMENT_FIELD_LAYERS, ENVIRONMENT_FIELD_TEXTURE_TEXELS, FieldGrid, FieldGridHistory,
     FieldGridTuning, FieldGrids, LANDFORM_HORIZON_LAYER, OCCLUDER_FIELD_LAYERS,
-    OCCLUDER_FIELD_TEXELS, clear_sky_diffuse_fraction, field_grids, moon_clear_sky_share,
+    OCCLUDER_FIELD_TEXELS, OCCLUDER_FIELD_TEXTURE_LAYERS, WAVE_GRID_LAYER,
+    clear_sky_diffuse_fraction, field_grids, moon_clear_sky_share,
 };
 pub use graphics::{
     FramePacer, GraphicsQuality, GraphicsSettings, MINIMUM_RENDER_SCALE, ResolutionController,
@@ -2035,7 +2036,10 @@ mod tests {
             .collect();
         assert_eq!(
             occluder_entry_points,
-            [(naga::ShaderStage::Compute, "generate_occluder_fields")],
+            [
+                (naga::ShaderStage::Compute, "generate_occluder_fields"),
+                (naga::ShaderStage::Compute, "generate_wave_grid"),
+            ],
         );
 
         let landform_horizons = naga::front::wgsl::parse_str(LANDFORM_HORIZON_SHADER).unwrap();
@@ -2127,7 +2131,7 @@ mod tests {
         )
         .validate(&occluder_fields)
         .unwrap();
-        assert_eq!(occluder_fields.entry_points.len(), 1);
+        assert_eq!(occluder_fields.entry_points.len(), 2);
 
         let landform_horizons =
             naga::front::wgsl::parse_str(PLAYGROUND_LANDFORM_HORIZON_SHADER).unwrap();

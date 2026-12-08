@@ -27,6 +27,36 @@ fn occluder_field(position_m: vec2<f32>, layer: u32) -> vec4<f32> {
     );
 }
 
+// The wave grid holds the wind sea's bands below this, and none while it is
+// unwritten.
+fn wave_grid_bands() -> i32 {
+    return i32(scene.wave_grid_texels.z);
+}
+
+// The sums of the bands the wave grid holds at `relative_m` from the camera.
+fn wave_grid_sums(relative_m: vec2<f32>) -> WaveSums {
+    let grid = scene.wave_grid_m;
+    let last_texel = vec2<f32>(scene.wave_grid_texels.xy - vec2<u32>(1u));
+    let texel = clamp((relative_m - grid.xy) / grid.zw, vec2<f32>(0.0), last_texel);
+    let uv = (texel + vec2<f32>(0.5)) / vec2<f32>(textureDimensions(occluder_fields));
+    let first = textureSampleLevel(occluder_fields, occluder_field_sampler, uv, WAVE_GRID_FIELD, 0.0);
+    let second = textureSampleLevel(
+        occluder_fields,
+        occluder_field_sampler,
+        uv,
+        WAVE_GRID_FIELD + 1u,
+        0.0,
+    );
+    let third = textureSampleLevel(
+        occluder_fields,
+        occluder_field_sampler,
+        uv,
+        WAVE_GRID_FIELD + 2u,
+        0.0,
+    );
+    return WaveSums(first.x, first.y, first.zw, second.xy, vec3<f32>(second.zw, third.x));
+}
+
 fn sampled_broad_landform_elevation_m(position_m: vec2<f32>) -> f32 {
     let field = occluder_field(position_m, LANDFORM_FIELD);
     return field.x + field.y;

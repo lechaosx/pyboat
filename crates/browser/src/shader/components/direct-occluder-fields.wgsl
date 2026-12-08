@@ -1,3 +1,12 @@
+// Direct evaluation sums every band per pixel.
+fn wave_grid_bands() -> i32 {
+    return 0;
+}
+
+fn wave_grid_sums(relative_m: vec2<f32>) -> WaveSums {
+    return WaveSums(0.0, 0.0, vec2<f32>(0.0), vec2<f32>(0.0), vec3<f32>(0.0));
+}
+
 fn sampled_broad_landform_elevation_m(position_m: vec2<f32>) -> f32 {
     return broad_landform_elevation_m(position_m);
 }

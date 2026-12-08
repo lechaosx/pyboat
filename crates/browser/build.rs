@@ -36,7 +36,10 @@ fn main() {
     let occluder_fields = read_component("src/shader/components/occluder-fields.wgsl");
     let direct_occluder_fields =
         read_component("src/shader/components/direct-occluder-fields.wgsl");
-    let occluder_generate = read_component("src/shader/components/occluder-field-generate.wgsl");
+    let occluder_generate = compose(&[
+        &read_component("src/shader/components/occluder-field-generate.wgsl"),
+        &read_component("src/shader/components/wave-grid-generate.wgsl"),
+    ]);
     let landform_horizon_generate =
         read_component("src/shader/components/landform-horizon-generate.wgsl");
     let occluder_inspection_disabled =
@@ -146,7 +149,7 @@ fn main() {
     ]);
     write_shader(
         &production_occluders,
-        &["generate_occluder_fields"],
+        &["generate_occluder_fields", "generate_wave_grid"],
         "occluder-fields.wgsl",
     );
     let production_landform_horizons = compose(&[
@@ -308,7 +311,7 @@ fn main() {
     ]);
     write_shader(
         &playground_occluders,
-        &["generate_occluder_fields"],
+        &["generate_occluder_fields", "generate_wave_grid"],
         "occluder-fields-playground.wgsl",
     );
     let playground_landform_horizons = compose(&[

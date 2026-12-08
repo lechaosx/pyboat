@@ -283,6 +283,13 @@ and verification details.
   authoritative Rust modes, computed once per frame in double precision relative
   to the view centre; shaders evaluate only position-dependent terms and local
   amplitudes.
+- **[Implicit]** A per-frame grid anchored to world coordinates holds the sums
+  of the wind sea's bands that its spacing resolves, each texel at its own sea.
+  The scene reads those bands from it, scaled by each pixel's depth limit, and
+  sums only the shorter bands per pixel.
+- **[Implicit]** The wave grid is written and read only while the sea under the
+  view centre's wind reaches the bands it holds; otherwise every band stays per
+  pixel.
 - **[Implicit]** The wind sea is the fully developed sea of the local unsheltered
   pressure wind, a compromise that gives the caricatured weather systems Earth's
   size and lifetime.
@@ -968,10 +975,9 @@ and verification details.
 | Grazing deck light | Whether decks need sunlight entering through their breaks and edges while the Sun is near the canopy's level, where a plane-parallel layer passes almost none |
 | Vertical cloud structure | How the model gains cloud depth, entrainment and upper-air humidity, which rain onset and optical depth need. Cold low clouds hold too little water for the autoconversion threshold, so the 40–60° oceans rain less often than the 0–30° oceans, while at 2011–2020 MERRA-2 open-ocean points they rain about as often (0.26 of hours at 0.1 mm/h or more, against 0.24) |
 | Adaptation to glare | Whether adaptation should respond to the luminance of glint and snow, as real adaptation does, at the cost of the halos that pooling illumination rather than luminance avoids |
-| Wave grid | Whether a world-anchored grid of the gameplay wave modes earns its pass if wave cost exceeds the budget: it would save about 3–3.5 ms at boat zoom, but short bands at wide views and in low wind stay per pixel, and the drawn surface departs from the server's |
 | Single-sea wave pattern | Whether, only if wave cost exceeds the budget, one FFT tile per frame of the sea state at the boat or view centre should set the waves' period, direction and phases, scaled per pixel by the local significant height: wide views would lose local period and direction, and drawn crests under other players' boats would stop matching the server's waves |
 | Short waves on phones | Whether the low tier can afford a second short-wave tile layer, so phones at boat zoom show the longer chop beside the finest layer they resolve, judged by a phone bench |
-| Drawing the swell | Whether the swell can be drawn within budget: drawing its full spectrum per pixel cost about 2.8 ms on open ocean at boat zoom, for crests visible only from about 2 km. A narrow-band swell of 2–3 components with heights from a per-frame latitude table might cost 0.5–0.8 ms (unmeasured) but risks a too-regular look; a coarse world-anchored grid (see Wave grid) is the other candidate |
+| Drawing the swell | Whether the swell can be drawn within budget: drawing its full spectrum per pixel cost about 2.8 ms on open ocean at boat zoom, for crests visible only from about 2 km. A narrow-band swell of 2–3 components with heights from a per-frame latitude table might cost 0.5–0.8 ms (unmeasured) but risks a too-regular look; a coarse world-anchored grid like the wave grid is the other candidate |
 | Whitecap coverage fit | Whether to adopt Holthuijsen et al.'s own whitecap and streak fits once their coefficients are available |
 | Rain damping | Whether rain damps short wind waves: laboratory measurements at high rain rates disagree on its dependence on rate, and field evidence is thin |
 | Land footprint | How the pixel footprint accounts for slope, and the baked-surface and terrain-cache levels for land height and slope: the levels follow the sea-level view, so land at height z seen from height H is sampled 1/(1 − z/H) more coarsely than its pixels. In lab views, land above about 260 m keeps about 0.6 of the finest texture that direct composition shows; the game's view is unaffected. Composing such pixels directly costs about 9 ns per pixel on the Radeon 780M, 10–20 ms for a view of raised land |
