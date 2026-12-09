@@ -424,3 +424,168 @@ fn shadow_filter_compares_each_tap_on_the_receiver_plane() {
         "receiver-plane correction erased the raised caster's shadow"
     );
 }
+
+/// The scene shader's flash light at each probe's receiver, at sea-level
+/// offset x, y from the camera and height z, with its mirrored ray pointing
+/// straight up for w > 0 and straight down otherwise.
+fn probe_lightning_glow(source: [f32; 4], probes: &[[f32; 4]]) -> Vec<[f32; 2]> {
+    let (_, device, queue) = pollster::block_on(hardware_device(wgpu::Features::empty())).unwrap();
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("lightning glow probes"),
+        source: wgpu::ShaderSource::Wgsl(
+            format!(
+                "{}\n{}",
+                browser::production_scene_shader_source(),
+                r#"
+@group(1) @binding(0) var<storage, read> lightning_probes: array<vec4<f32>>;
+@vertex fn lightning_probe_vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+    return vec4<f32>(p[i], 0.0, 1.0);
+}
+@fragment fn lightning_probe_fragment(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let probe = lightning_probes[u32(p.x)];
+    var receiver: CelestialReceiverLight;
+    receiver.position_m = probe.xy;
+    receiver.height_m = probe.z;
+    return vec4<f32>(lightning_glow(receiver, vec3<f32>(0.0, 0.0, sign(probe.w))), 0.0, 1.0);
+}
+"#
+            )
+            .into(),
+        ),
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("lightning glow probes"),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("lightning_probe_vertex"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("lightning_probe_fragment"),
+            targets: &[Some(wgpu::TextureFormat::Rgba32Float.into())],
+            compilation_options: Default::default(),
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+    let mut uniforms = SceneUniforms::zeroed();
+    uniforms.world_size_m = [1.0e7; 2];
+    uniforms.inverse_world_size_m = [1.0e-7; 2];
+    uniforms.lightning_sources[0] = source;
+    let scene = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: None,
+        contents: bytemuck::bytes_of(&uniforms),
+        usage: wgpu::BufferUsages::UNIFORM,
+    });
+    let input = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: None,
+        contents: bytemuck::cast_slice(probes),
+        usage: wgpu::BufferUsages::STORAGE,
+    });
+    let bind_groups: Vec<_> = [scene, input]
+        .iter()
+        .enumerate()
+        .map(|(group, buffer)| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &pipeline.get_bind_group_layout(group as u32),
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                }],
+            })
+        })
+        .collect();
+    let output = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: probes.len() as u32,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba32Float,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &output.create_view(&Default::default()),
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&pipeline);
+        for (group, bind_group) in bind_groups.iter().enumerate() {
+            pass.set_bind_group(group as u32, bind_group, &[]);
+        }
+        pass.draw(0..3, 0..1);
+    }
+    let texels = read_texture(&device, &queue, encoder, &output).unwrap();
+    bytemuck::cast_slice::<u8, [f32; 4]>(&texels)
+        .iter()
+        .map(|texel| [texel[0], texel[1]])
+        .collect()
+}
+
+#[test]
+fn flash_glow_sends_half_the_flash_down_from_a_diffusely_glowing_base() {
+    let intensity = 1000.0;
+    let base_m = 2000.0;
+    // Level sea receivers along one radius out to where the rest of the
+    // downward light is under 0.1%.
+    let radii: Vec<f32> = (0..=4000).map(|i| 25.0 * i as f32).collect();
+    let probes: Vec<_> = radii.iter().map(|&r| [0.0, r, 0.0, -1.0]).collect();
+    let light = probe_lightning_glow([0.0, 0.0, base_m, intensity], &probes);
+    let downward: f32 = light
+        .windows(2)
+        .zip(radii.windows(2))
+        .map(|(e, r)| std::f32::consts::PI * (e[0][0] * r[0] + e[1][0] * r[1]) * (r[1] - r[0]))
+        .sum();
+    let half_the_flash = 2.0 * std::f32::consts::PI * intensity;
+    assert!(
+        (downward / half_the_flash - 1.0).abs() < 0.01,
+        "{downward} of {half_the_flash}"
+    );
+    // Far away the base lights the sea as a small diffuse emitter carrying
+    // that light: by the cosines at both ends over the squared distance.
+    for distance_m in [40_000.0, 60_000.0] {
+        let lambertian = half_the_flash / std::f32::consts::PI * base_m * base_m
+            / (distance_m * distance_m + base_m * base_m).powi(2);
+        let far = light[(distance_m / 25.0) as usize][0];
+        assert!(
+            (far / lambertian - 1.0).abs() < 0.025,
+            "{far} at {distance_m} m, diffuse base {lambertian}"
+        );
+    }
+    // Just beneath the base, the glow overhead fills the view, so a level
+    // surface there takes the light the mirrored view of it carries.
+    let under = probe_lightning_glow(
+        [0.0, 0.0, base_m, intensity],
+        &[[0.0, 0.0, base_m - 1.0, 1.0]],
+    )[0];
+    assert!(
+        under[0] > 0.0 && (under[1] / under[0] - 1.0).abs() < 0.01,
+        "{under:?}"
+    );
+}
