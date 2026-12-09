@@ -17,7 +17,8 @@ use protocol::{
 };
 use rapier2d::prelude::Vector;
 use simulation::{
-    BoatMotion, BoatParameters, HullContact, MotionIntent, SharedSimulation, WorldGeometry,
+    BoatMotion, BoatParameters, HullContact, MotionIntent, SharedSimulation, TICKS_PER_SECOND,
+    WorldGeometry,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{interval, timeout};
@@ -52,6 +53,17 @@ const COLLISION_IMPULSE_PER_DAMAGE_N_S: f64 = 8.0;
 const BOW_STRENGTH_MULTIPLIER: f64 = 2.0;
 const SIDE_STRENGTH_MULTIPLIER: f64 = 1.0;
 const STERN_STRENGTH_MULTIPLIER: f64 = 0.6;
+// A wall-sided hull holed low floods at a steady rate: the head across the
+// breach is the draft its dry weight alone sets, however much water it has
+// shipped, so it founders a fixed time after it is wrecked.
+// Compromise: that time is a gameplay choice, a few minutes in which the wreck
+// stays part of the scene before it frees its place in the match, rather than
+// one derived from a breach and reserve buoyancy. The swamped hull loses all
+// buoyancy, though a light unballasted wooden boat would float awash. A boat
+// abandoned intact founders on the same clock, and a wreck leaves the match
+// whole on the tick it goes under, without settling lower in view or coming
+// to rest on a shallow bed first.
+const WRECK_FOUNDERING_TICKS: u64 = 3 * 60 * TICKS_PER_SECOND;
 
 enum ConnectionEvent {
     Upgraded {
@@ -150,7 +162,7 @@ impl SessionState {
             .iter_mut()
             .find(|boat| boat.id == boat_id)
         {
-            boat.make_wreck();
+            boat.make_wreck(game_match.tick);
         }
         self.boat_id = None;
     }
@@ -227,12 +239,14 @@ struct Player {
     health: f32,
     last_hit_tick: Option<u64>,
     wreck: bool,
+    wrecked_tick: u64,
 }
 
 impl Player {
-    fn make_wreck(&mut self) {
+    fn make_wreck(&mut self, tick: u64) {
         self.health = 0.0;
         self.wreck = true;
+        self.wrecked_tick = tick;
         self.intent = MotionIntent::default();
         self.pending_inputs.clear();
     }
@@ -379,6 +393,7 @@ impl GameMatch {
             health: BOAT_MAX_HEALTH,
             last_hit_tick: None,
             wreck: false,
+            wrecked_tick: 0,
         });
     }
 
@@ -421,6 +436,15 @@ impl GameMatch {
     }
 
     fn advance(&mut self) {
+        for boat in (0..self.players.len()).rev() {
+            let player = &self.players[boat];
+            if player.wreck
+                && self.tick.saturating_sub(player.wrecked_tick) >= WRECK_FOUNDERING_TICKS
+            {
+                self.players.remove(boat);
+                self.simulation.remove_boat(boat);
+            }
+        }
         let mut environments = Vec::with_capacity(self.players.len());
         let mut targets = Vec::with_capacity(self.players.len());
         for (boat, player) in self.players.iter_mut().enumerate() {
@@ -482,7 +506,7 @@ impl GameMatch {
         player.health = (player.health - damage as f32).max(0.0);
         player.last_hit_tick = Some(self.tick);
         if player.health == 0.0 {
-            player.make_wreck();
+            player.make_wreck(self.tick);
         }
     }
 
@@ -1067,6 +1091,7 @@ mod tests {
                 health: BOAT_MAX_HEALTH,
                 last_hit_tick: None,
                 wreck: false,
+                wrecked_tick: 0,
             });
         }
         GameMatch {
@@ -1132,6 +1157,7 @@ mod tests {
                     health: BOAT_MAX_HEALTH,
                     last_hit_tick: None,
                     wreck: false,
+                    wrecked_tick: 0,
                 })
                 .collect(),
             active_hull_contacts: HashSet::new(),
@@ -1570,18 +1596,57 @@ mod tests {
     }
 
     #[test]
-    fn retained_wrecks_consume_the_finite_match_capacity() {
+    fn destroyed_and_abandoned_wrecks_founder_and_free_the_match_capacity() {
         let world = WorldGeometry::new(8_000.0, 8_000.0).unwrap();
-        let positions = vec![Vector::ZERO; MAX_MATCH_BOATS];
+        let positions = (0..MAX_MATCH_BOATS)
+            .map(|boat| Vector::new(10.0 * boat as f64, 0.0))
+            .collect::<Vec<_>>();
         let mut game_match = game_match_with_boats(world, &positions);
-        for player in &mut game_match.players {
-            player.wreck = true;
+        session_for("player-1").leave_boat(&mut game_match, "player-1");
+        for boat in 2..=MAX_MATCH_BOATS {
+            game_match.apply_collision_damage(&format!("player-{boat}"), 2000.0, -1.5);
         }
+        let mut spectator = session_for("");
+        spectator.set_viewport(1, f32::MAX, None);
 
+        game_match.tick = WRECK_FOUNDERING_TICKS - 1;
+        game_match.advance();
         assert!(!game_match.has_player_capacity());
-        let mut session = session_for("player-1");
-        session.set_viewport(1, f32::MAX, None);
-        assert_eq!(session.visible_boats(&game_match).len(), MAX_MATCH_BOATS);
+        assert_eq!(spectator.visible_boats(&game_match).len(), MAX_MATCH_BOATS);
+
+        game_match.advance();
+        assert!(game_match.has_player_capacity());
+        assert!(spectator.visible_boats(&game_match).is_empty());
+    }
+
+    #[test]
+    fn owner_spectates_the_live_match_once_its_wreck_founders() {
+        let world = WorldGeometry::new(8_000.0, 8_000.0).unwrap();
+        let mut game_match = game_match_with_boats(world, &[Vector::ZERO, Vector::new(400.0, 0.0)]);
+        game_match.apply_collision_damage("player-1", 2000.0, -1.5);
+        let owner = session_for("player-1");
+
+        game_match.tick = WRECK_FOUNDERING_TICKS;
+        game_match.advance();
+
+        let ServerMessage::Snapshot {
+            controlled_boat_id,
+            boats,
+            focus_m,
+            ..
+        } = owner.snapshot(&game_match)
+        else {
+            unreachable!();
+        };
+        assert_eq!(controlled_boat_id, None);
+        assert_eq!(
+            boats
+                .iter()
+                .map(|boat| boat.id.as_str())
+                .collect::<Vec<_>>(),
+            ["player-2"]
+        );
+        assert_eq!(focus_m, [boats[0].x, boats[0].y]);
     }
 
     #[test]
@@ -1606,7 +1671,7 @@ mod tests {
     }
 
     #[test]
-    fn destroyed_boat_becomes_a_persistent_spectated_wreck() {
+    fn destroyed_boat_becomes_a_spectated_wreck_that_outlives_its_owner() {
         let mut game_match = GameMatch::new(42);
         game_match.add_player("player-1".to_owned(), 1);
         game_match.set_input(
