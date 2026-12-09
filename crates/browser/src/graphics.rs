@@ -1,8 +1,7 @@
 /// Memory for the baked surface's textures by device class; above it the bake
-/// coarsens. At 28 bytes per texel and two levels on the √2 ladder, 256 MiB
-/// holds a 1080p scene at one texel per pixel (223 MiB) and 512 MiB a 1440p
-/// one (396 MiB). The raised cap needs `navigator.deviceMemory`'s largest
-/// report, 8 GB; browsers without it keep 256 MiB.
+/// coarsens. 256 MiB holds a 1080p scene at one texel per pixel and 512 MiB a
+/// 1440p one. The raised cap needs `navigator.deviceMemory`'s largest report,
+/// 8 GB; browsers without it keep 256 MiB.
 pub fn baked_surface_memory_bytes(touch_screen: bool, device_memory_gb: Option<f64>) -> u64 {
     if touch_screen {
         64 << 20
@@ -246,6 +245,16 @@ impl GraphicsSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_bake_memory_holds_1080p_and_raised_memory_1440p_at_one_texel_per_pixel() {
+        let density = |size, device_memory_gb| {
+            crate::baked_surface_sizes(size, baked_surface_memory_bytes(false, device_memory_gb))
+                .density
+        };
+        assert_eq!(density((1920, 1080), None), 1.0);
+        assert_eq!(density((2560, 1440), Some(8.0)), 1.0);
+    }
 
     #[test]
     fn a_large_reported_device_memory_raises_only_the_desktop_bake_memory() {
