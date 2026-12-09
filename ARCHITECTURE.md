@@ -33,6 +33,9 @@ and verification details.
 - **[Implicit]** A flash's light is its strokes' measured optical energy spread
   over the eye's integration time, since the eye sees a brief flash by its
   energy.
+- **[Implicit]** Flashes occur at the rate that convective energy and rain
+  set (Romps et al. 2014), once convection is strong enough to electrify
+  oceanic storms (Cheng et al. 2021).
 - **[Explicit]** JavaScript tooling runs on Node.js for ecosystem compatibility.
 - **[Implicit]** Development follows the latest Node.js LTS line.
 - **[Implicit]** npm manages JavaScript dependencies and scripts.

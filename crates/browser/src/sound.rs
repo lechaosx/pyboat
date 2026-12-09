@@ -47,7 +47,7 @@ mod tests {
         let geometry = WorldGeometry::default();
         let listener = [48_126.919_571_367_784, 463.973_433_833_122_5];
         let event =
-            crate::StormField::default().events(geometry, 0x5eed, listener, 171.0, 174.0)[0];
+            crate::StormField::default().events(geometry, 0x5eed, listener, 23_691.0, 23_694.0)[0];
         let arrival = event.arrival(geometry, listener);
         let mut sampler = SoundSampler::default();
         let mut sample = |time: f64, wall, realtime| {

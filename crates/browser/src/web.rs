@@ -904,6 +904,7 @@ pub fn playground_scene_uniforms(
         view_height_m,
     ];
     let lightning_sources = crate::lightning_sources(
+        &mut crate::StormField::default(),
         geometry,
         match_seed,
         lightning_from_seconds,
@@ -1621,6 +1622,7 @@ struct Renderer {
     adaptation_clock: AdaptationClock,
     vision_noise_phase: f64,
     lightning_clock: crate::storm::LightningClock,
+    lightning_storms: crate::StormField,
     graphics: GraphicsSettings,
     frame_pacer: FramePacer,
     render_scale: f32,
@@ -2116,6 +2118,7 @@ impl Renderer {
             adaptation_clock: AdaptationClock::default(),
             vision_noise_phase: 0.0,
             lightning_clock: Default::default(),
+            lightning_storms: Default::default(),
             frame_pacer: FramePacer::default(),
             render_scale: graphics.render_scale,
             resolution: graphics
@@ -2221,6 +2224,7 @@ impl Renderer {
             .frame_rendered(self.graphics.frame_rate_cap);
         let [lightning_from, lightning_to] = self.lightning_clock.advance(world_time_seconds);
         let lightning_sources = crate::lightning_sources(
+            &mut self.lightning_storms,
             world_geometry,
             match_seed,
             lightning_from,
