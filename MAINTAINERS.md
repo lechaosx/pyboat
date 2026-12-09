@@ -98,9 +98,10 @@ cargo run --release -p playground-capture -- --bench --output-dir /tmp/bench-aft
 
 Each run writes `report.json`, one PNG per scenario, and a contact sheet; a
 baseline adds timing ratios, image differences, and difference images. On
-thermally limited hardware, consecutive runs can differ by about 5% in timing,
-so repeat runs or start comparisons from a similar thermal state. Use `--help`
-for resolution, frame counts, and the frame budget.
+thermally limited hardware and on integrated GPUs, runs of the same build can
+differ by up to about 10% per scenario, so compare at least two runs of each,
+interleaved.
+Use `--help` for resolution, frame counts, and the frame budget.
 
 The same run then follows the camera paths in
 [bench-sequences.json](playground/src/bench-sequences.json), timed as shipped
