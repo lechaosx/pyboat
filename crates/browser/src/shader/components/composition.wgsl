@@ -557,7 +557,7 @@ fn lightning_scene_light(
     receiver: CelestialReceiverLight,
     scene_surface: SceneSurface,
     albedo: vec3<f32>,
-    inherent: InherentOptics,
+    sediment_g_m3: f32,
     wetness: f32,
     illumination: bool,
 ) -> vec3<f32> {
@@ -578,6 +578,9 @@ fn lightning_scene_light(
                 beam.sun_direction = source.direction;
                 beam.moon_direction = source.direction;
                 let visibility = water_material_color_visibility() * vec3<f32>(1.0, effect_feature_visibility().y, 1.0);
+                // Rebuilt from the sediment load, so the optics are not held in
+                // registers from the water's response through the surface light.
+                let inherent = scene_water_optics(albedo, sediment_g_m3);
                 let body = water_body_response(albedo, tide_height_m() - scene_surface.elevation_m, inherent,
                     1.0 - water_fresnel_reflectance(dot(view, facet_normal)), view.z,
                     vec2<f32>(source.direction.z), visibility.xy, bed_relief_light(scene_surface, beam));
@@ -635,7 +638,7 @@ fn lit_scene_surface(
     );
     let view = camera_view_direction(surface_height_m);
     var wetness = 0.0;
-    var inherent = SEAWATER_OPTICS;
+    var sediment_g_m3 = 0.0;
     if is_land {
         let wettable = scene_surface.wettable > 0.0 && !illumination;
         if wettable || EVALUATE_ALL_BRANCHES {
@@ -658,21 +661,9 @@ fn lit_scene_surface(
         response.moon *= split.normal.y;
     } else if !illumination {
         let depth_m = water_height_m - scene_surface.elevation_m;
-        let sediment_g_m3 = scene_stirred_sediment_g_m3(scene_surface, water_height_m);
+        sediment_g_m3 = scene_stirred_sediment_g_m3(scene_surface, water_height_m);
         let stirred = sediment_g_m3 > 0.0;
-        if stirred || EVALUATE_ALL_BRANCHES {
-            let turbid = stirred_sediment_optics(albedo, sediment_g_m3);
-            inherent = InherentOptics(
-                WaterBands(
-                    select(inherent.absorption.low, turbid.absorption.low, stirred),
-                    select(inherent.absorption.high, turbid.absorption.high, stirred),
-                ),
-                WaterBands(
-                    select(inherent.backscattering.low, turbid.backscattering.low, stirred),
-                    select(inherent.backscattering.high, turbid.backscattering.high, stirred),
-                ),
-            );
-        }
+        let inherent = scene_water_optics(albedo, sediment_g_m3);
         var bed_light = vec3<f32>(1.0);
         let bed_shows = select(
             water_shows_bed(depth_m, SEAWATER_OPTICS),
@@ -726,7 +717,28 @@ fn lit_scene_surface(
         contribution,
         cloud_shadow_visibility,
     ) + max(contribution.x, contribution.y) * lightning_scene_light(
-        surface_direct_light, scene_surface, albedo, inherent, wetness, illumination);
+        surface_direct_light, scene_surface, albedo, sediment_g_m3, wetness, illumination);
+}
+
+// The optics of water holding `sediment_g_m3` of fine sediment stirred from a
+// bed of linear `bed_albedo`: seawater's without any.
+fn scene_water_optics(bed_albedo: vec3<f32>, sediment_g_m3: f32) -> InherentOptics {
+    var inherent = SEAWATER_OPTICS;
+    let stirred = sediment_g_m3 > 0.0;
+    if stirred || EVALUATE_ALL_BRANCHES {
+        let turbid = stirred_sediment_optics(bed_albedo, sediment_g_m3);
+        inherent = InherentOptics(
+            WaterBands(
+                select(inherent.absorption.low, turbid.absorption.low, stirred),
+                select(inherent.absorption.high, turbid.absorption.high, stirred),
+            ),
+            WaterBands(
+                select(inherent.backscattering.low, turbid.backscattering.low, stirred),
+                select(inherent.backscattering.high, turbid.backscattering.high, stirred),
+            ),
+        );
+    }
+    return inherent;
 }
 
 fn final_scene_color(
