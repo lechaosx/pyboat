@@ -58,12 +58,18 @@ mod tests {
         let arrival = event.arrival(geometry, listener);
         // Thunder heard at 30 frames a second from before the flash until after
         // its thunder, by a listener at `listener` from `arrives`, until then
-        // 32 km away.
-        let heard = |arrives: f64, boat: Option<&str>| {
+        // 32 km away. Every sixth frame's world clock lags `step_back` behind,
+        // as a spectator's does when a snapshot rebuilds it.
+        let heard = |arrives: f64, boat: Option<&str>, step_back: f64| {
             let mut sampler = SoundSampler::default();
             let mut heard = Vec::new();
             for frame in ((event.seconds - 1.0) * 30.0) as u64..((arrival + 1.0) * 30.0) as u64 {
-                let time = frame as f64 / 30.0;
+                let wall = frame as f64 / 30.0;
+                let time = if frame % 6 == 0 {
+                    wall - step_back
+                } else {
+                    wall
+                };
                 let ticks = time / simulation::DT_SECONDS;
                 let (position, boat) = if time < arrives {
                     ([listener[0] + 32_000.0, listener[1]], None)
@@ -75,7 +81,7 @@ mod tests {
                     0x5eed,
                     ticks.floor() as u64,
                     ticks.fract() as f32,
-                    time,
+                    wall,
                     1,
                     true,
                     position.into(),
@@ -91,8 +97,13 @@ mod tests {
             }
             heard
         };
-        // A listener there throughout, and a boat that arrives after the flash.
-        for heard in [heard(0.0, None), heard(event.seconds + 2.0, Some("boat"))] {
+        // A listener there throughout, a boat that arrives after the flash, and
+        // a listener whose clock steps back.
+        for heard in [
+            heard(0.0, None, 0.0),
+            heard(event.seconds + 2.0, Some("boat"), 0.0),
+            heard(0.0, None, 2.0 / 30.0),
+        ] {
             assert_eq!(heard.len(), 1, "{heard:?}");
             assert!((heard[0] - arrival).abs() < 0.05, "{heard:?} for {arrival}");
         }
