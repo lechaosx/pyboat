@@ -293,20 +293,57 @@ impl GameMatch {
     }
 
     fn add_player(&mut self, player_id: String, player_number: u64) {
-        let spawn_origin_m = self.spawn_origin_m.unwrap_or(Vector::ZERO);
-        let fleet_radius_m = (0..self.players.len())
-            .map(|boat| {
-                Vector::from(self.world_geometry.minimum_image_displacement_m(
-                    (self.simulation.motion(boat).position_m - spawn_origin_m).into(),
-                ))
+        let world_geometry = self.world_geometry;
+        let distance_m = |from_m: Vector, to_m: Vector| {
+            Vector::from(world_geometry.minimum_image_displacement_m((to_m - from_m).into()))
                 .length()
-            })
-            .fold(0.0_f64, f64::max);
-        let minimum_radius_m = if self.players.is_empty() {
-            0.0
-        } else {
-            fleet_radius_m + SPAWN_CLEARANCE_M
         };
+        let boats_m: Vec<Vector> = (0..self.players.len())
+            .map(|boat| self.simulation.motion(boat).position_m)
+            .collect();
+        let live_boats_m: Vec<Vector> = boats_m
+            .iter()
+            .zip(&self.players)
+            .filter(|(_, player)| !player.wreck)
+            .map(|(boat_m, _)| *boat_m)
+            .collect();
+        let medoid_m = |group_m: &[Vector]| {
+            group_m.iter().copied().min_by(|first_m, second_m| {
+                let spread_m = |centre_m: Vector| {
+                    group_m
+                        .iter()
+                        .map(|boat_m| distance_m(centre_m, *boat_m))
+                        .sum::<f64>()
+                };
+                spread_m(*first_m).total_cmp(&spread_m(*second_m))
+            })
+        };
+        // The fleet is the boats chained to its centre by hops no longer than
+        // a session's view radius before its client reports one. The centre
+        // is the medoid of the live boats, or of the wrecks when none is
+        // live, so stragglers out of sight neither move nor widen the fleet.
+        let fleet_centre_m = medoid_m(&live_boats_m)
+            .or_else(|| medoid_m(&boats_m))
+            .or(self.spawn_origin_m)
+            .unwrap_or(Vector::ZERO);
+        let mut frontier_m = vec![fleet_centre_m];
+        let mut outside_m = boats_m.clone();
+        let mut fleet_radius_m = None;
+        while let Some(member_m) = frontier_m.pop() {
+            outside_m.retain(|boat_m| {
+                let linked = distance_m(member_m, *boat_m) <= DEFAULT_VISIBILITY_RADIUS_M;
+                if linked {
+                    frontier_m.push(*boat_m);
+                    fleet_radius_m = Some(
+                        fleet_radius_m
+                            .unwrap_or(0.0_f64)
+                            .max(distance_m(fleet_centre_m, *boat_m)),
+                    );
+                }
+                !linked
+            });
+        }
+        let minimum_radius_m = fleet_radius_m.map_or(0.0, |radius_m| radius_m + SPAWN_CLEARANCE_M);
         let mut random_bits = self.match_seed ^ player_number.wrapping_mul(0x9e37_79b9_7f4a_7c15);
         random_bits = (random_bits ^ (random_bits >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         random_bits = (random_bits ^ (random_bits >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
@@ -319,14 +356,14 @@ impl GameMatch {
                 let bearing_rad = initial_bearing_rad
                     + std::f64::consts::TAU * candidate as f64 / SPAWN_BEARING_CANDIDATES as f64;
                 let candidate_m =
-                    spawn_origin_m + Vector::new(bearing_rad.cos(), bearing_rad.sin()) * radius_m;
+                    fleet_centre_m + Vector::new(bearing_rad.cos(), bearing_rad.sin()) * radius_m;
                 let candidate_m =
                     Vector::from(self.world_geometry.wrap_position_m(candidate_m.into()));
-                let cylindrical_displacement_m = Vector::from(
-                    self.world_geometry
-                        .minimum_image_displacement_m((candidate_m - spawn_origin_m).into()),
-                );
-                if cylindrical_displacement_m.length() < minimum_radius_m {
+                if distance_m(fleet_centre_m, candidate_m) < minimum_radius_m
+                    || boats_m
+                        .iter()
+                        .any(|boat_m| distance_m(candidate_m, *boat_m) < SPAWN_CLEARANCE_M)
+                {
                     continue;
                 }
                 // Compromise: spawning asks for the minimum depth under a
@@ -1334,25 +1371,20 @@ mod tests {
     }
 
     #[test]
-    fn new_players_spawn_safely_beyond_the_fleet_downwind_at_rest_in_the_water() {
+    fn new_players_spawn_safely_clear_of_the_fleet_downwind_at_rest_in_the_water() {
         // Seed 37's first spawns lie in water that its significant trough
         // leaves shallower than the minimum.
         for seed in [42, 37] {
             let mut game_match = GameMatch::new(seed);
             for player_number in 1..=5 {
-                let spawn_origin_m = game_match.spawn_origin_m.unwrap_or(Vector::ZERO);
-                let fleet_radius_m = (0..game_match.players.len())
-                    .map(|boat| {
-                        (game_match.simulation.motion(boat).position_m - spawn_origin_m).length()
-                    })
-                    .fold(0.0_f64, f64::max);
                 game_match.add_player(format!("player-{player_number}"), player_number);
 
                 let spawned = game_match.simulation.motion(player_number as usize - 1);
-                if player_number > 1 {
+                for boat in 0..player_number as usize - 1 {
                     assert!(
-                        (spawned.position_m - game_match.spawn_origin_m.unwrap()).length()
-                            >= fleet_radius_m + SPAWN_CLEARANCE_M
+                        (spawned.position_m - game_match.simulation.motion(boat).position_m)
+                            .length()
+                            >= SPAWN_CLEARANCE_M
                     );
                 }
                 let sample = procedural_world_environment(
@@ -1414,20 +1446,155 @@ mod tests {
     }
 
     #[test]
-    fn spawn_clearance_survives_longitude_wrapping() {
-        let world = WorldGeometry::new(8_000.0, 8_000.0).unwrap();
-        let fleet_radius_m = 4_500.0;
+    fn a_straggler_does_not_draw_new_spawns_away_from_the_fleet() {
+        let mut first = GameMatch::new(42);
+        first.add_player("player-1".to_owned(), 1);
+        let first_m = first.simulation.motion(0).position_m;
+        // Out of one another's view.
+        let fleet_m: Vec<Vector> = (0..4)
+            .map(|boat| first_m + Vector::new(30.0 * boat as f64, 0.0))
+            .collect();
+        let mut boats_m = fleet_m.clone();
+        boats_m.push(first_m + Vector::new(0.0, 3_000.0));
         for player_number in 1..=64 {
-            let mut game_match = game_match_with_boats(world, &[Vector::new(0.0, fleet_radius_m)]);
-            game_match.spawn_origin_m = Some(Vector::ZERO);
+            let mut game_match = game_match_with_boats(WorldGeometry::default(), &boats_m);
 
             game_match.add_player("new-player".to_owned(), player_number);
 
-            let spawned = game_match.simulation.motion(1).position_m;
-            let displacement = Vector::from(world.minimum_image_displacement_m(spawned.into()));
+            let spawned_m = game_match.simulation.motion(boats_m.len()).position_m;
+            let fleet_distance_m = fleet_m
+                .iter()
+                .map(|boat_m| (spawned_m - *boat_m).length())
+                .fold(f64::INFINITY, f64::min);
             assert!(
-                displacement.length() >= fleet_radius_m + SPAWN_CLEARANCE_M,
-                "player number {player_number} spawned at {spawned:?}",
+                fleet_distance_m < 100.0,
+                "player number {player_number} spawned {fleet_distance_m} m from the fleet",
+            );
+        }
+    }
+
+    #[test]
+    fn new_players_spawn_outside_the_fleet() {
+        let mut first = GameMatch::new(42);
+        first.add_player("player-1".to_owned(), 1);
+        let centre_m = first.simulation.motion(0).position_m;
+        // The ring leaves room within it for a boat clear of every other.
+        let mut fleet_m = vec![centre_m];
+        fleet_m.extend((0..8).map(|boat| {
+            let bearing_rad = std::f64::consts::TAU * boat as f64 / 8.0;
+            centre_m + Vector::new(bearing_rad.cos(), bearing_rad.sin()) * 20.0
+        }));
+        for player_number in 1..=64 {
+            let mut game_match = game_match_with_boats(WorldGeometry::default(), &fleet_m);
+
+            game_match.add_player("new-player".to_owned(), player_number);
+
+            // Outside the fleet's convex hull, the fleet spans less than a
+            // half-turn of bearings from the new boat.
+            let spawned_m = game_match.simulation.motion(fleet_m.len()).position_m;
+            let mut bearings_rad: Vec<f64> = fleet_m
+                .iter()
+                .map(|boat_m| (boat_m.y - spawned_m.y).atan2(boat_m.x - spawned_m.x))
+                .collect();
+            bearings_rad.sort_by(f64::total_cmp);
+            let widest_gap_rad = bearings_rad.windows(2).map(|pair| pair[1] - pair[0]).fold(
+                bearings_rad[0] + std::f64::consts::TAU - bearings_rad[bearings_rad.len() - 1],
+                f64::max,
+            );
+            assert!(
+                widest_gap_rad > std::f64::consts::PI,
+                "player number {player_number} spawned inside the fleet at {spawned_m:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn new_players_spawn_by_wrecks_when_no_boat_is_live() {
+        let mut first = GameMatch::new(42);
+        first.add_player("player-1".to_owned(), 1);
+        let wrecks_m: Vec<Vector> = (0..5)
+            .map(|boat| first.simulation.motion(0).position_m + Vector::new(5.0 * boat as f64, 0.0))
+            .collect();
+        let mut game_match = game_match_with_boats(WorldGeometry::default(), &wrecks_m);
+        game_match.spawn_origin_m = Some(wrecks_m[0] + Vector::new(0.0, 3_000.0));
+        for player in &mut game_match.players {
+            player.make_wreck(0);
+        }
+
+        game_match.add_player("new-player".to_owned(), 1);
+
+        let spawned_m = game_match.simulation.motion(wrecks_m.len()).position_m;
+        let wreck_distance_m = wrecks_m
+            .iter()
+            .map(|wreck_m| (spawned_m - *wreck_m).length())
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            wreck_distance_m < 100.0,
+            "spawned {wreck_distance_m} m from the wrecks"
+        );
+    }
+
+    #[test]
+    fn boats_sailing_apart_out_of_view_do_not_widen_the_fleet() {
+        let mut first = GameMatch::new(42);
+        first.add_player("player-1".to_owned(), 1);
+        let start_m = first.simulation.motion(0).position_m;
+        let mut boats_m: Vec<Vector> = (0..3)
+            .map(|boat| start_m + Vector::new(3.0 * boat as f64, 0.0))
+            .collect();
+        // Golden-angle bearings keep each boat out of view of every other.
+        boats_m.extend((1..=12).map(|boat| {
+            let bearing_rad = 2.4 * boat as f64;
+            start_m + Vector::new(bearing_rad.cos(), bearing_rad.sin()) * (15.0 * boat as f64)
+        }));
+        for player_number in 1..=64 {
+            let mut game_match = game_match_with_boats(WorldGeometry::default(), &boats_m);
+
+            game_match.add_player("new-player".to_owned(), player_number);
+
+            let start_distance_m =
+                (game_match.simulation.motion(boats_m.len()).position_m - start_m).length();
+            assert!(
+                start_distance_m < 100.0,
+                "player number {player_number} spawned {start_distance_m} m from the start",
+            );
+        }
+    }
+
+    #[test]
+    fn new_spawns_join_the_main_fleet_across_the_longitude_seam() {
+        let world = WorldGeometry::new(8_000.0, 8_000.0).unwrap();
+        let distance_m = |from_m: Vector, to_m: Vector| {
+            Vector::from(world.minimum_image_displacement_m((to_m - from_m).into())).length()
+        };
+        let seam_m = world.width_m() / 2.0;
+        let seam_fleet_m = [
+            Vector::new(seam_m - 5.0, 0.0),
+            Vector::new(seam_m - 5.0, 10.0),
+            Vector::new(5.0 - seam_m, 0.0),
+            Vector::new(5.0 - seam_m, 10.0),
+        ];
+        let smaller_fleet_m = [
+            Vector::new(-2_000.0, 0.0),
+            Vector::new(-2_000.0, 10.0),
+            Vector::new(-1_990.0, 5.0),
+        ];
+        let boats_m = [seam_fleet_m.as_slice(), smaller_fleet_m.as_slice()].concat();
+        for player_number in 1..=64 {
+            let mut game_match = game_match_with_boats(world, &boats_m);
+
+            game_match.add_player("new-player".to_owned(), player_number);
+
+            let spawned_m = game_match.simulation.motion(boats_m.len()).position_m;
+            let nearest_m = |fleet_m: &[Vector]| {
+                fleet_m
+                    .iter()
+                    .map(|boat_m| distance_m(spawned_m, *boat_m))
+                    .fold(f64::INFINITY, f64::min)
+            };
+            assert!(
+                nearest_m(&boats_m) >= SPAWN_CLEARANCE_M && nearest_m(&seam_fleet_m) < 100.0,
+                "player number {player_number} spawned at {spawned_m:?}",
             );
         }
     }
