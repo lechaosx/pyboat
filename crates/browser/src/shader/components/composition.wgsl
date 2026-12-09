@@ -97,18 +97,10 @@ struct SceneSurface {
     bed_unresolved_slope: f32,
 };
 
-fn direct_sea_ice_detail(position_m: vec2<f32>, terrain: TerrainSample) -> SeaIceDetail {
-    var detail = SeaIceDetail(0.0, 0.0, vec2<f32>(0.0));
-    if terrain.water_ice_amount > 0.0 || EVALUATE_ALL_BRANCHES {
-        detail = sea_ice_detail_at(position_m, ice_micro_relief_sample(position_m));
-    }
-    return detail;
-}
-
 fn composed_scene_surface(
     position_m: vec2<f32>,
     terrain: TerrainSample,
-    sea_ice_detail: SeaIceDetail,
+    direct_sea_ice_detail: bool,
     water_height_m: f32,
     atmosphere: SurfaceAtmosphereSample,
 ) -> SceneSurface {
@@ -125,25 +117,13 @@ fn composed_scene_surface(
     }
     let sea_ice = terrain.water_ice_amount > 0.0;
     let land_ice = !sea_ice && is_land && terrain.ice_amount >= 1.0;
-    var surface: TerrainSurface;
-    if sea_ice || EVALUATE_ALL_BRANCHES {
-        surface = sea_ice_surface(
-            position_m,
-            terrain.water_ice_amount,
-            terrain.bedrock_elevation_m,
-            sea_ice_detail,
-        );
-    }
-    if land_ice || EVALUATE_ALL_BRANCHES {
-        surface = select_terrain_surface(
-            surface,
-            ice_surface(position_m, land_surface),
-            land_ice,
-        );
-    }
     let composed = !(sea_ice || land_ice);
+    // The ice follows the terrain surface: with every branch forced, the
+    // compiler shares the land and sea ice's noise and would hold it in
+    // registers through the terrain's waves.
+    var surface: TerrainSurface;
     if composed || EVALUATE_ALL_BRANCHES {
-        surface = select_terrain_surface(surface, terrain_surface(
+        surface = terrain_surface(
             position_m,
             terrain.elevation_m,
             terrain.gradient,
@@ -155,14 +135,27 @@ fn composed_scene_surface(
             water_height_m,
             land_surface,
             atmosphere,
-        ), composed);
+        );
+    }
+    if sea_ice || EVALUATE_ALL_BRANCHES {
+        var detail = SeaIceDetail(0.0, 0.0, vec2<f32>(0.0));
+        if direct_sea_ice_detail {
+            detail = sea_ice_detail_at(position_m, ice_micro_relief_sample(position_m));
+        }
+        surface = select_terrain_surface(surface, sea_ice_surface(
+            position_m,
+            terrain.water_ice_amount,
+            terrain.bedrock_elevation_m,
+            detail,
+        ), sea_ice);
     }
     let factors = surface_bake_factors;
     let partial_land_ice = bare_land
         && terrain.ice_amount > 0.0
         && terrain.ice_amount < 1.0;
-    if partial_land_ice || EVALUATE_ALL_BRANCHES {
+    if land_ice || partial_land_ice || EVALUATE_ALL_BRANCHES {
         let ice = ice_surface(position_m, land_surface);
+        surface = select_terrain_surface(surface, ice, land_ice);
         surface = select_terrain_surface(surface, TerrainSurface(
             mix(surface.color, ice.color, terrain.ice_amount),
             mix(surface.detail_gradient, ice.detail_gradient, terrain.ice_amount),
