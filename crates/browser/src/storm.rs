@@ -4,7 +4,7 @@ mod tests {
     #[test]
     fn flash_light_looks_the_same_at_any_frame_rate() {
         let event = LightningEvent {
-            id: (0, 0, 0),
+            id: (0, 0, 0, 0),
             seconds: 10.0,
             position_m: [0.0; 2],
             strength: 1.0,
@@ -26,7 +26,7 @@ mod tests {
         };
         for id in 0..16 {
             let event = LightningEvent {
-                id: (id, 0, 0),
+                id: (id, 0, 0, 0),
                 ..event
             };
             // A frame opening as the first stroke strikes, closing before any
@@ -57,7 +57,7 @@ mod tests {
         let peaks = |id| {
             frames(
                 LightningEvent {
-                    id: (id, 0, 0),
+                    id: (id, 0, 0, 0),
                     ..event
                 },
                 144.0,
@@ -73,7 +73,7 @@ mod tests {
     #[test]
     fn first_stroke_has_the_measured_luminous_intensity() {
         let event = LightningEvent {
-            id: (0, 0, 0),
+            id: (0, 0, 0, 0),
             seconds: 10.0,
             position_m: [0.0; 2],
             strength: 1.0,
@@ -115,20 +115,20 @@ mod tests {
         let mut a = StormField::default();
         let mut b = StormField::default();
         let p = [48_126.919_571_367_784, 463.973_433_833_122_5];
-        let first = a.events(g, 0x5eed, p, 171.0, 174.0);
+        let first = a.events(g, 0x5eed, p, 23_691.0, 23_694.0);
         b.events(g, 0x5eed, [0.0, 1_000_000.0], 12.0, 40.0);
-        let wrapped = b.events(g, 0x5eed, [p[0] - g.width_m(), p[1]], 171.0, 174.0);
+        let wrapped = b.events(g, 0x5eed, [p[0] - g.width_m(), p[1]], 23_691.0, 23_694.0);
         assert!(
             !first.is_empty(),
             "natural convective-weather fixture must produce a channel"
         );
         assert_eq!(first, wrapped);
-        assert_eq!(first, a.events(g, 0x5eed, p, 171.0, 174.0));
+        assert_eq!(first, a.events(g, 0x5eed, p, 23_691.0, 23_694.0));
     }
     #[test]
     fn low_frame_rate_does_not_skip_arriving_thunder() {
         let e = LightningEvent {
-            id: (0, 0, 0),
+            id: (0, 0, 0, 0),
             seconds: 10.0,
             position_m: [0.0; 2],
             strength: 1.0,
@@ -141,22 +141,94 @@ mod tests {
         assert_eq!(cursor.advance(t + 0.25, 0.5, &[e], g, [0.0; 2]).len(), 1);
     }
     #[test]
-    fn rain_without_convection_is_not_electrified() {
-        assert_eq!(electrification(1.0, 0.0, 1.0), 0.0);
-        assert_eq!(electrification(1.0, 1.0, 0.0), 0.0);
-        assert!(electrification(1.0, 1.0, 1.0) > 0.0);
+    fn stable_or_dry_air_does_not_flash() {
+        // Warm, humid surface air under cold air aloft, in heavy rain.
+        let mut storm = game::procedural_weather(
+            WorldGeometry::default(),
+            0x5eed,
+            0,
+            rapier2d_f64::glamx::Vec2::ZERO,
+        );
+        storm.surface_air_temperature_c = 30.0;
+        storm.relative_humidity = 0.8;
+        storm.primary.pressure_hpa = 1010.0;
+        storm.primary.air_temperature_500_hpa_c = -8.0;
+        storm.rain_intensity = 0.9;
+        assert!(flash_rate_per_m2_s(storm) > 0.0);
+        let dry = game::ProceduralWeather {
+            rain_intensity: 0.0,
+            ..storm
+        };
+        assert_eq!(flash_rate_per_m2_s(dry), 0.0);
+        // Surface air lifted to 500 hPa ends up colder than the air there.
+        let mut stable = storm;
+        stable.primary.air_temperature_500_hpa_c = 5.0;
+        assert_eq!(flash_rate_per_m2_s(stable), 0.0);
+        // Over the ocean, weakly buoyant air rains without lightning.
+        let mut weak = storm;
+        weak.primary.air_temperature_500_hpa_c = 1.5;
+        assert_eq!(flash_rate_per_m2_s(weak), 0.0);
+    }
+    /// Lightning over a population of worlds, each watched for 10 minutes
+    /// within 20 km of a random place at a random time of year. Over 4096 such
+    /// windows of other worlds, 0.279 of windows held a flash and flashes came
+    /// at 19.7 per km² per year, with a standard deviation of 43.1 between
+    /// windows; the bands allow three standard errors of these 128 windows.
+    #[test]
+    fn flashes_occur_only_in_wet_deep_convection_and_as_often_as_it_sets() {
+        const WINDOWS: u64 = 128;
+        const WINDOW_SECONDS: f64 = 600.0;
+        let geometry = WorldGeometry::default();
+        let mut field = StormField::default();
+        let (mut flashes, mut windows_with_flash) = (0, 0);
+        for case in 0..WINDOWS {
+            let seed = 0x5eed_cafe_dead_beef_u64.wrapping_add(case * 0x9e37_79b9);
+            let random = |key: u64| unit(hash(seed ^ key));
+            let listener = [
+                (random(1) - 0.5) * geometry.width_m(),
+                (random(2) - 0.5) * geometry.height_m(),
+            ];
+            let start = random(3) * 365.0 * 86_400.0;
+            let events = field.events(geometry, seed, listener, start, start + WINDOW_SECONDS);
+            for event in &events {
+                let weather = game::procedural_weather(
+                    geometry,
+                    seed,
+                    (event.seconds / simulation::DT_SECONDS) as u64,
+                    rapier2d_f64::glamx::Vec2::new(
+                        event.position_m[0] as f32,
+                        event.position_m[1] as f32,
+                    ),
+                );
+                assert!(
+                    flash_rate_per_m2_s(weather) > 0.0,
+                    "{event:?} in {weather:?}"
+                );
+            }
+            flashes += events.len();
+            windows_with_flash += usize::from(!events.is_empty());
+        }
+        let share = windows_with_flash as f64 / WINDOWS as f64;
+        let flashes_per_km2_year = flashes as f64 / WINDOWS as f64 * 365.25 * 86_400.0
+            / WINDOW_SECONDS
+            / (std::f64::consts::PI * (RADIUS_M / 1_000.0).powi(2));
+        assert!((0.160..=0.398).contains(&share), "share {share}");
+        assert!(
+            (8.3..=31.2).contains(&flashes_per_km2_year),
+            "{flashes_per_km2_year} flashes per km² per year"
+        );
     }
     #[test]
     fn capped_sources_keep_fresh_light_over_faded_nearby_channels() {
         let old = LightningEvent {
-            id: (0, 0, 0),
+            id: (0, 0, 0, 0),
             seconds: 10.0,
             position_m: [0.0; 2],
             strength: 1.0,
             temperature_c: 15.0,
         };
         let fresh = LightningEvent {
-            id: (1, 0, 0),
+            id: (1, 0, 0, 0),
             seconds: 10.79,
             position_m: [1000.0, 0.0],
             ..old
@@ -176,7 +248,7 @@ mod tests {
     #[test]
     fn thunder_crosses_intervals_once_and_resets_on_seek() {
         let e = LightningEvent {
-            id: (0, 0, 0),
+            id: (0, 0, 0, 0),
             seconds: 10.0,
             position_m: [0.0, 0.0],
             strength: 1.0,
@@ -222,9 +294,52 @@ const EPOCH_SECONDS: f64 = 16.0;
 const RADIUS_M: f64 = 20_000.0;
 const HEIGHT_M: f64 = 2_000.0;
 
+// Romps et al. (2014, Science 346, 851): cloud-to-ground flashes per area
+// F = η·P·CAPE/E, storms turning CAPE times the rain's mass into lightning
+// with an efficiency η of 1% at E = 1 GJ per flash. Compromise: fitted to
+// means over the contiguous US, it takes the local rain and CAPE.
+const CLOUD_TO_GROUND_FLASHES_PER_J: f64 = 0.01 / 1.0e9;
+// Cheng, Kim and Holzworth (2021, J. Geophys. Res. Atmos. 126,
+// e2021JD035621, eq. 2): oceanic storms rarely electrify with little CAPE,
+// so over the ocean the rate takes CAPE less 225 J/kg. Compromise: the
+// weather has no land flag, so islands take the ocean's offset too.
+const OCEAN_CAPE_OFFSET_J_KG: f64 = 225.0;
+// Boccippio et al. (2001, Mon. Weather Rev. 129, 108): "The mean ratio
+// over this region is 2.64-2.94" intracloud flashes per cloud-to-ground
+// flash over the contiguous US; the midpoint stands for the range. Medici et
+// al. (2017, Mon. Weather Rev. 145, 4481) find no clear difference in the
+// intracloud share between land and coastal ocean.
+const FLASHES_PER_CLOUD_TO_GROUND_FLASH: f64 = 1.0 + 0.5 * (2.64 + 2.94);
+// Mazzetti and Fuelberg (2017, J. Geophys. Res. Atmos. 122, 12812): in five
+// years of Florida's total lightning counted in 0.2° cells over 5 minutes,
+// the most was 185 flashes a minute; a cell at 28° N spans 22.2 × 19.6 km.
+const PEAK_FLASHES_PER_M2_S: f64 = 185.0 / 60.0 / (22.2e3 * 19.6e3);
+
+/// Flashes per square metre per second where `weather` holds: Romps's rate
+/// with Cheng's ocean offset, saturating smoothly at the peak observed rate.
+fn flash_rate_per_m2_s(weather: game::ProceduralWeather) -> f64 {
+    let rain_kg_m2_s = f64::from(game::rain_rate_mm_h(weather.rain_intensity)) / 3_600.0;
+    if rain_kg_m2_s == 0.0 {
+        return 0.0;
+    }
+    let cape_j_kg = f64::from(game::convective_available_potential_energy_j_kg(
+        weather.surface_air_temperature_c,
+        weather.relative_humidity,
+        weather.primary.pressure_hpa,
+        weather.primary.air_temperature_500_hpa_c,
+    ));
+    let rate = FLASHES_PER_CLOUD_TO_GROUND_FLASH
+        * CLOUD_TO_GROUND_FLASHES_PER_J
+        * rain_kg_m2_s
+        * (cape_j_kg - OCEAN_CAPE_OFFSET_J_KG).max(0.0);
+    -PEAK_FLASHES_PER_M2_S * (-rate / PEAK_FLASHES_PER_M2_S).exp_m1()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LightningEvent {
-    pub id: (i64, i64, u64),
+    /// The flash's cell column and row, its epoch, and its order among the
+    /// candidates there.
+    pub id: (i64, i64, u64, u32),
     pub seconds: f64,
     pub position_m: [f64; 2],
     pub strength: f32,
@@ -243,13 +358,10 @@ impl LightningEvent {
             + d[0].hypot(d[1]).hypot(HEIGHT_M) / (331.0 + 0.6 * f64::from(self.temperature_c))
     }
 }
-fn electrification(rain: f32, instability: f32, moisture: f32) -> f32 {
-    rain * instability * moisture
-}
 #[derive(Default)]
 pub struct StormField {
     identity: Option<(WorldGeometry, u64)>,
-    accepted: HashMap<(i64, i64, u64), Option<LightningEvent>>,
+    accepted: HashMap<(i64, i64, u64, u32), Option<LightningEvent>>,
 }
 impl StormField {
     #[cfg(any(target_arch = "wasm32", test))]
@@ -282,62 +394,65 @@ impl StormField {
                 d.min(columns - d) <= reach
             }
         });
+        // Candidates arrive in each cell and epoch as a Poisson process at the
+        // peak flash rate, and each one's own weather thins them to its rate
+        // (Lewis and Shedler 1979, Nav. Res. Logist. Q. 26, 403).
+        let candidates_per_s = PEAK_FLASHES_PER_M2_S * spacing * CELL_M;
         let mut result = Vec::new();
         for epoch in first..=last {
             for y in cy - 3..=cy + 3 {
                 for offset in 0..columns.min(2 * reach + 1) {
                     let x = (cx - reach + offset).rem_euclid(columns);
-                    let id = (x, y, epoch);
-                    let h = hash(
+                    let cell = hash(
                         seed ^ hash(x as u64)
                             ^ hash(y as u64).rotate_left(19)
                             ^ hash(epoch).rotate_left(37),
                     );
-                    // Sparse candidate channels; weather then controls acceptance.
-                    if h & 3 != 0 {
-                        continue;
-                    }
-                    let seconds = (epoch as f64 + unit(hash(h))) * EPOCH_SECONDS;
-                    if seconds < start || seconds > end {
-                        continue;
-                    }
-                    let position_m = [
-                        (x as f64 + unit(hash(h ^ 1))) * spacing,
-                        (y as f64 + unit(hash(h ^ 2))) * CELL_M,
-                    ];
-                    let delta = geometry.minimum_image_displacement_m([
-                        position_m[0] - listener[0],
-                        position_m[1] - listener[1],
-                    ]);
-                    if delta[0].hypot(delta[1]) > RADIUS_M {
-                        continue;
-                    }
-                    let event = self.accepted.entry(id).or_insert_with(|| {
-                        let weather = game::procedural_weather(
-                            geometry,
-                            seed,
-                            (seconds / simulation::DT_SECONDS) as u64,
-                            rapier2d_f64::glamx::Vec2::new(
-                                position_m[0] as f32,
-                                position_m[1] as f32,
-                            ),
-                        );
-                        // This weather model has no charge/microphysics. Rain,
-                        // instability and moist ascent stand in for electrification.
-                        let moisture = (weather.ascent_m / 1_000.0).clamp(0.0, 1.0)
-                            * weather.relative_humidity;
-                        let activity =
-                            electrification(weather.rain_intensity, weather.instability, moisture);
-                        (unit(hash(h ^ 3)) < f64::from(activity)).then_some(LightningEvent {
-                            id,
-                            seconds,
-                            position_m,
-                            strength: 0.7 + unit(hash(h ^ 4)) as f32 * 0.6,
-                            temperature_c: weather.surface_air_temperature_c,
-                        })
-                    });
-                    if let Some(event) = event {
-                        result.push(*event);
+                    let mut seconds = epoch as f64 * EPOCH_SECONDS;
+                    for index in 0_u32.. {
+                        let h = hash(cell.wrapping_add(u64::from(index)));
+                        seconds -= (1.0 - unit(h)).ln() / candidates_per_s;
+                        if seconds >= (epoch + 1) as f64 * EPOCH_SECONDS {
+                            break;
+                        }
+                        if seconds < start || seconds > end {
+                            continue;
+                        }
+                        let position_m = [
+                            (x as f64 + unit(hash(h ^ 1))) * spacing,
+                            (y as f64 + unit(hash(h ^ 2))) * CELL_M,
+                        ];
+                        let delta = geometry.minimum_image_displacement_m([
+                            position_m[0] - listener[0],
+                            position_m[1] - listener[1],
+                        ]);
+                        if delta[0].hypot(delta[1]) > RADIUS_M {
+                            continue;
+                        }
+                        let id = (x, y, epoch, index);
+                        let event = self.accepted.entry(id).or_insert_with(|| {
+                            let weather = game::procedural_weather(
+                                geometry,
+                                seed,
+                                (seconds / simulation::DT_SECONDS) as u64,
+                                rapier2d_f64::glamx::Vec2::new(
+                                    position_m[0] as f32,
+                                    position_m[1] as f32,
+                                ),
+                            );
+                            (unit(hash(h ^ 3)) * PEAK_FLASHES_PER_M2_S
+                                < flash_rate_per_m2_s(weather))
+                            .then_some(LightningEvent {
+                                id,
+                                seconds,
+                                position_m,
+                                strength: 0.7 + unit(hash(h ^ 4)) as f32 * 0.6,
+                                temperature_c: weather.surface_air_temperature_c,
+                            })
+                        });
+                        if let Some(event) = event {
+                            result.push(*event);
+                        }
                     }
                 }
             }
@@ -351,7 +466,7 @@ impl StormField {
 pub(crate) struct ThunderCursor {
     pub(crate) reset: bool,
     previous: Option<(f64, f64)>,
-    heard: HashMap<(i64, i64, u64), f64>,
+    heard: HashMap<(i64, i64, u64, u32), f64>,
 }
 #[cfg(any(target_arch = "wasm32", test))]
 impl ThunderCursor {
@@ -446,7 +561,8 @@ fn lightning_light(event: LightningEvent, from: f64, to: f64) -> f64 {
     let mut state = hash(
         hash(event.id.0 as u64)
             ^ hash(event.id.1 as u64).rotate_left(19)
-            ^ hash(event.id.2).rotate_left(37),
+            ^ hash(event.id.2).rotate_left(37)
+            ^ hash(u64::from(event.id.3)).rotate_left(53),
     );
     let strokes = 1 + state % 5;
     let mut onset = event.seconds;
@@ -476,8 +592,10 @@ fn lightning_light(event: LightningEvent, from: f64, to: f64) -> f64 {
 
 /// The flashes lighting a frame that shows the world from `previous_seconds`
 /// to `seconds`: each one's offset from the camera, the height of the cloud
-/// base its light leaves through, and its luminous intensity.
+/// base its light leaves through, and its luminous intensity. `storms` keeps
+/// the flashes it resolved for the following frames.
 pub fn lightning_sources(
+    storms: &mut StormField,
     geometry: WorldGeometry,
     seed: u64,
     previous_seconds: f64,
@@ -488,7 +606,7 @@ pub fn lightning_sources(
     // flashes that began in its last two flash lengths, which bounds the
     // candidate lookup.
     let earliest_stroke = previous_seconds.max(seconds - FLASH_SECONDS);
-    let events = StormField::default().events(
+    let events = storms.events(
         geometry,
         seed,
         camera,

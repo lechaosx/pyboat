@@ -3739,6 +3739,7 @@ fn capture_lightning_sources(options: &Options) -> [[f32; 4]; 4] {
         return [source, [0.0; 4], [0.0; 4], [0.0; 4]];
     }
     browser::lightning_sources(
+        &mut browser::StormField::default(),
         WorldGeometry::new(
             f64::from(options.world_width_m),
             f64::from(options.world_height_m),
