@@ -18,6 +18,7 @@ mod tests {
             rapier2d_f64::prelude::Vector::ZERO,
             &[],
             &[],
+            None,
         );
         let second = sampler.sample(
             geometry,
@@ -30,6 +31,7 @@ mod tests {
             rapier2d_f64::prelude::Vector::ZERO,
             &[],
             &[],
+            None,
         );
         assert_eq!(first[..56], second[..56]);
         assert!(first.iter().all(|value| value.is_finite()));
@@ -41,6 +43,59 @@ mod tests {
         assert_eq!(open_water(4.0, 1.0), 0.0);
         assert_eq!(open_water(-1.0, 0.0), 0.0);
         assert_eq!(open_water(4.0, 0.0), 1.0);
+    }
+    #[test]
+    fn a_listener_hears_a_flash_once_when_its_thunder_arrives() {
+        let geometry = WorldGeometry::default();
+        let listener = [48_126.919_571_367_784, 463.973_433_833_122_5];
+        let event =
+            crate::StormField::default().events(geometry, 0x5eed, listener, 23_691.0, 23_694.0)[0];
+        let distance_m = geometry.minimum_image_displacement_m([
+            event.position_m[0] - listener[0],
+            event.position_m[1] - listener[1],
+        ]);
+        let distance_m = distance_m[0].hypot(distance_m[1]).hypot(2_000.0) as f32;
+        let arrival = event.arrival(geometry, listener);
+        // Thunder heard at 30 frames a second from before the flash until after
+        // its thunder, by a listener at `listener` from `arrives`, until then
+        // 32 km away.
+        let heard = |arrives: f64, boat: Option<&str>| {
+            let mut sampler = SoundSampler::default();
+            let mut heard = Vec::new();
+            for frame in ((event.seconds - 1.0) * 30.0) as u64..((arrival + 1.0) * 30.0) as u64 {
+                let time = frame as f64 / 30.0;
+                let ticks = time / simulation::DT_SECONDS;
+                let (position, boat) = if time < arrives {
+                    ([listener[0] + 32_000.0, listener[1]], None)
+                } else {
+                    (listener, boat)
+                };
+                let scene = sampler.sample(
+                    geometry,
+                    0x5eed,
+                    ticks.floor() as u64,
+                    ticks.fract() as f32,
+                    time,
+                    1,
+                    true,
+                    position.into(),
+                    &[],
+                    &[],
+                    boat,
+                );
+                for thunder in scene[59..].chunks(4).take(scene[57] as usize) {
+                    if thunder[3] == distance_m {
+                        heard.push(time);
+                    }
+                }
+            }
+            heard
+        };
+        // A listener there throughout, and a boat that arrives after the flash.
+        for heard in [heard(0.0, None), heard(event.seconds + 2.0, Some("boat"))] {
+            assert_eq!(heard.len(), 1, "{heard:?}");
+            assert!((heard[0] - arrival).abs() < 0.05, "{heard:?} for {arrival}");
+        }
     }
     #[test]
     fn returning_to_realtime_starts_thunder_at_the_present() {
@@ -63,6 +118,7 @@ mod tests {
                 listener.into(),
                 &[],
                 &[],
+                None,
             )
         };
         sample(arrival - 0.1, 0.0, false);
@@ -103,6 +159,7 @@ mod tests {
                 rapier2d_f64::prelude::Vector::ZERO,
                 &[],
                 impacts,
+                None,
             )
         };
         assert_eq!(sample(100, 1, &[])[58], 0.0);
@@ -120,8 +177,32 @@ mod tests {
         let mut sampler = SoundSampler::default();
         let geometry = WorldGeometry::default();
         let listener = rapier2d_f64::prelude::Vector::ZERO;
-        sampler.sample(geometry, 1, 1000, 0.0, 0.0, 1, true, listener, &[], &[]);
-        sampler.sample(geometry, 2, 100, 0.0, 1.0, 1, true, listener, &[], &[]);
+        sampler.sample(
+            geometry,
+            1,
+            1000,
+            0.0,
+            0.0,
+            1,
+            true,
+            listener,
+            &[],
+            &[],
+            None,
+        );
+        sampler.sample(
+            geometry,
+            2,
+            100,
+            0.0,
+            1.0,
+            1,
+            true,
+            listener,
+            &[],
+            &[],
+            None,
+        );
         let impact = protocol::HullImpact {
             id: 1,
             tick: 101,
@@ -139,7 +220,8 @@ mod tests {
                 true,
                 listener,
                 &[],
-                std::slice::from_ref(&impact)
+                std::slice::from_ref(&impact),
+                None,
             )[58],
             1.0
         );
@@ -154,7 +236,8 @@ mod tests {
                 true,
                 listener,
                 &[],
-                &[impact]
+                &[impact],
+                None,
             )[58],
             0.0
         );
@@ -191,6 +274,7 @@ mod tests {
             [0.0, 0.0].into(),
             &[(1, motion)],
             &[],
+            None,
         );
         assert!((first[0] - expected.length() as f32).abs() < 1e-5);
         let impact = protocol::HullImpact {
@@ -210,6 +294,7 @@ mod tests {
             [0.0, 0.0].into(),
             &[(1, motion)],
             &[impact],
+            None,
         );
         assert_eq!(next[58], 1.0);
         assert_eq!(next[next.len() - 3], 3.0);
@@ -279,6 +364,11 @@ struct ShoreCache {
 pub(crate) struct SoundSampler {
     shore_cache: Option<ShoreCache>,
     storms: crate::StormField,
+    // The thunder window's flashes, resolved up to `thunder_until` for the
+    // listener at `thunder_boat`.
+    thunder_events: Vec<crate::LightningEvent>,
+    thunder_until: Option<f64>,
+    thunder_boat: Option<String>,
     thunder: crate::storm::ThunderCursor,
     playback_epoch: u32,
     impact_ids: std::collections::HashMap<u64, u64>,
@@ -303,6 +393,7 @@ impl SoundSampler {
         listener: rapier2d_f64::prelude::Vector,
         boats: &[(u32, BoatMotion)],
         impacts: &[protocol::HullImpact],
+        listener_boat: Option<&str>,
     ) -> Vec<f32> {
         let center = listener.as_vec2();
         let environment =
@@ -447,19 +538,41 @@ impl SoundSampler {
             self.playback_epoch = playback_epoch;
         }
         if !realtime {
+            self.thunder_until = None;
             result.extend([1.0, 0.0, 0.0]);
             return result;
         }
-        let events = self.storms.events(
-            geometry,
-            seed,
-            listener.into(),
-            (seconds - 96.0).max(0.0),
+        // Each frame resolves only the flashes since the last, within 20 km
+        // of the listener as they strike; a step back in time resolves only
+        // the window's start that it uncovers. A reset or a new listening
+        // boat resolves the whole window around the listener.
+        let window_start = (seconds - 96.0).max(0.0);
+        let resolved_until = self
+            .thunder_until
+            .filter(|_| !reset && self.thunder_boat.as_deref() == listener_boat);
+        if resolved_until.is_none() {
+            self.thunder_events.clear();
+            self.thunder_boat = listener_boat.map(str::to_owned);
+        }
+        let (from, to) = match resolved_until {
+            None => (window_start, seconds),
+            Some(until) if until <= seconds => (until.max(window_start), seconds),
+            Some(until) => (window_start, (until - 96.0).clamp(window_start, seconds)),
+        };
+        let events = self
+            .storms
+            .events(geometry, seed, listener.into(), from, to);
+        self.thunder_events
+            .retain(|event| event.seconds >= window_start && !events.contains(event));
+        self.thunder_events.extend(events);
+        self.thunder_until = Some(resolved_until.map_or(seconds, |until| until.max(seconds)));
+        let arrivals = self.thunder.advance(
             seconds,
+            now_seconds,
+            &self.thunder_events,
+            geometry,
+            listener.into(),
         );
-        let arrivals =
-            self.thunder
-                .advance(seconds, now_seconds, &events, geometry, listener.into());
         result.extend([f32::from(self.thunder.reset), arrivals.len() as f32, 0.0]);
         for thunder in arrivals {
             result.extend(thunder);
@@ -508,12 +621,10 @@ impl crate::MultiplayerClient {
         ) else {
             return Vec::new();
         };
-        let listener = self
-            .local_motion()
-            .filter(|_| {
-                self.spectator_target.is_none() || self.health().is_some_and(|health| health > 0.0)
-            })
-            .map_or(spectator.as_dvec2(), |motion| motion.position_m);
+        let boat = self.local_motion().filter(|_| {
+            self.spectator_target.is_none() || self.health().is_some_and(|health| health > 0.0)
+        });
+        let listener = boat.map_or(spectator.as_dvec2(), |motion| motion.position_m);
         let mut nearest: Vec<_> = self
             .boats
             .keys()
@@ -548,6 +659,7 @@ impl crate::MultiplayerClient {
             listener,
             &boats,
             &self.impacts,
+            boat.and(self.player_id()),
         )
     }
 }
