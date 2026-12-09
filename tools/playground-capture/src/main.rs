@@ -2767,7 +2767,6 @@ fn render_world(
             capture_camera(options)?.height_m,
             visual_pixel_footprint_m(options.view_height_m, options.height),
             options.world_time_seconds,
-            scene_uniforms(options, &terrain_cache_frame, &baked_surface_frame)?.lightning_sources,
         );
     }
     let empty_shadows = browser::BoatShadowMaps::new(device);
@@ -3174,7 +3173,6 @@ fn capture_field_grids(options: &Options) -> Result<FieldGrids, String> {
             options.view_height_m,
         ],
         view_cloud_motion_m(options),
-        capture_lightning_sources(options),
         capture_surface_wind_m_s(world_geometry, options).length(),
         FieldGridTuning {
             landform_shadow_reach_m: options.landform_lighting[2],

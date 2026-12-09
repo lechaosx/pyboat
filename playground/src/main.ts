@@ -106,7 +106,6 @@ const occluderFieldLayers = [
   { name: "Landform", color: "#33bf4d" },
   { name: "Sun landform horizon", color: "#ffd84d" },
   { name: "Moon landform horizon", color: "#7f8cff" },
-  ...Array.from({ length: 4 }, (_, index) => ({ name: `Lightning ${index + 1} landform horizon`, color: "#b7caff" })),
 ] as const;
 const landformHorizonLayer = landform_horizon_layer();
 const waveGridLayer = wave_grid_layer();
@@ -1121,7 +1120,6 @@ function frameRateCap(): number | undefined {
 }
 let sceneUniforms: Uint8Array = new Uint8Array(playground_scene_uniform_bytes());
 const lightningClock = new PlaygroundLightningClock();
-let lightningSeconds: [number, number] = [0, 0];
 const tuningFloats = new Float32Array(48);
 const tuningUints = new Uint32Array(tuningFloats.buffer);
 const sceneBuffer = device.createBuffer({ size: sceneUniforms.byteLength, usage: 0x40 | 0x08 });
@@ -1804,7 +1802,6 @@ function updateUniforms(
   const upperWind: [number, number] = [viewCloud[2]!, viewCloud[3]!];
   adaptationClock.advance(elapsedSeconds);
   const [lightningFrom, lightningTo] = lightningClock.advance(worldTimeSeconds);
-  lightningSeconds = [lightningFrom!, lightningTo!];
   const frame = playground_scene_uniforms(
     state.worldWidthM,
     state.worldHeightM,
@@ -1827,7 +1824,8 @@ function updateUniforms(
       Number(canvasHdr),
       (presentationTimeMs * 0.008) % 4096,
     ]),
-    ...lightningSeconds,
+    lightningFrom!,
+    lightningTo!,
     state.landformShadowReach,
     terrainCache,
     bakedSurface,
@@ -2072,7 +2070,7 @@ function renderFrame(): Promise<void> {
     }
   }
   const encoder = device.createCommandEncoder();
-  if (boatPass?.prepareShadows(encoder, state.diagnostic === "scene" ? drivingBoat.driver : undefined, { x: state.cameraX, y: state.cameraY, height: viewHeightM(), cameraHeight: state.cameraHeightM, outputWidth: previewCanvas.width, outputHeight: previewCanvas.height, sceneHeight: sceneSize[1]!, time: state.worldTimeSeconds }, lightningSeconds)) {
+  if (boatPass?.prepareShadows(encoder, state.diagnostic === "scene" ? drivingBoat.driver : undefined, { x: state.cameraX, y: state.cameraY, height: viewHeightM(), cameraHeight: state.cameraHeightM, outputWidth: previewCanvas.width, outputHeight: previewCanvas.height, sceneHeight: sceneSize[1]!, time: state.worldTimeSeconds })) {
     if (installedScenePipelines && sceneFields) installScenePipelines(installedScenePipelines, sceneFields);
     for (const resources of diagnosticRenderResources.values()) {
       resources.sceneBindGroup = diagnosticSceneBindGroup(resources.pipeline);

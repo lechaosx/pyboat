@@ -208,13 +208,13 @@ export class BoatPass {
       { binding: 2, visibility: 2, texture: { sampleType: "unfilterable-float" } },
     ] });
     this.compositeShader = device.createShaderModule({ code: playground_boat_composite_shader_source() });
-    this.shadowFrame = device.createBuffer({ size: 480, usage: 0x40 | 0x08 });
-    this.shadowProjections = device.createBuffer({ size: 6 * 256, usage: 0x40 | 0x08 });
-    this.shadowTexture = device.createTexture({ size: [1, 1, 6], format: "depth32float", usage: 0x10 | 0x04 });
+    this.shadowFrame = device.createBuffer({ size: 144, usage: 0x40 | 0x08 });
+    this.shadowProjections = device.createBuffer({ size: 2 * 256, usage: 0x40 | 0x08 });
+    this.shadowTexture = device.createTexture({ size: [1, 1, 2], format: "depth32float", usage: 0x10 | 0x04 });
     this.shadowView = this.shadowTexture.createView({ dimension: "2d-array" });
     const shadowLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: 1, buffer: { type: "uniform", hasDynamicOffset: true } }] });
     const shadowShader = device.createShaderModule({ code: playground_boat_shadow_shader_source() });
-    this.shadowInput = device.createBindGroup({ layout: shadowLayout, entries: [{ binding: 0, resource: { buffer: this.shadowProjections, size: 80 } }] });
+    this.shadowInput = device.createBindGroup({ layout: shadowLayout, entries: [{ binding: 0, resource: { buffer: this.shadowProjections, size: 64 } }] });
     this.shadowPipeline = device.createRenderPipeline({
       layout: device.createPipelineLayout({ bindGroupLayouts: [shadowLayout, this.imageLayout] }),
       vertex: { module: shadowShader, entryPoint: "vertex", buffers: [{ arrayStride: 28, attributes: [
@@ -269,18 +269,18 @@ export class BoatPass {
     this.targets = undefined;
   }
   shadowEntries(): GPUBindGroupEntry[] { return [{ binding: 9, resource: this.shadowView }, { binding: 10, resource: { buffer: this.shadowFrame } }]; }
-  prepareShadows(encoder: GPUCommandEncoder, driver: PlaygroundBoatDriver | undefined, view: BoatView, lightningSeconds: [number, number]): boolean {
-    let frame: Float32Array = new Float32Array(120);
+  prepareShadows(encoder: GPUCommandEncoder, driver: PlaygroundBoatDriver | undefined, view: BoatView): boolean {
+    let frame: Float32Array = new Float32Array(36);
     if (driver) {
       driver.prepare_mesh(view.x, view.y, view.outputWidth, view.outputHeight, view.sceneHeight, view.height, view.cameraHeight, view.time);
       this.vertices = driver.vertices(); this.batches = driver.batches();
-      frame = driver.shadow_frame(view.x, view.y, view.time, ...lightningSeconds);
+      frame = driver.shadow_frame(view.x, view.y, view.time);
     } else { this.vertices = new Uint8Array(); this.batches = new Uint32Array(); }
-    const occupied = Array.from({ length: 6 }, (_, i) => frame[96 + i * 4]! > 0).some(Boolean);
+    const occupied = Array.from({ length: 2 }, (_, i) => frame[32 + i]! > 0).some(Boolean);
     const changed = occupied !== this.shadowOccupied;
     if (changed) {
       this.shadowTexture.destroy();
-      this.shadowTexture = this.device.createTexture({ size: [occupied ? 1024 : 1, occupied ? 1024 : 1, 6], format: "depth32float", usage: 0x10 | 0x04 });
+      this.shadowTexture = this.device.createTexture({ size: [occupied ? 1024 : 1, occupied ? 1024 : 1, 2], format: "depth32float", usage: 0x10 | 0x04 });
       this.shadowView = this.shadowTexture.createView({ dimension: "2d-array" }); this.shadowOccupied = occupied;
       this.scene = this.device.createBindGroup({ layout: this.sceneLayout, entries: [...this.sceneEntries, ...this.shadowEntries()] });
     }
@@ -290,16 +290,16 @@ export class BoatPass {
       this.vertex = this.device.createBuffer({ size: this.vertexBytes, usage: 0x20 | 0x08 });
     }
     if (this.vertices.byteLength) this.device.queue.writeBuffer(this.vertex, 0, this.vertices);
-    const projections = new Float32Array(6 * 64);
-    for (let i = 0; i < 6; i++) { projections.set(frame.subarray(i * 16, i * 16 + 16), i * 64); projections.set(frame.subarray(96 + i * 4, 100 + i * 4), i * 64 + 16); }
+    const projections = new Float32Array(2 * 64);
+    for (let i = 0; i < 2; i++) projections.set(frame.subarray(i * 16, i * 16 + 16), i * 64);
     this.device.queue.writeBuffer(this.shadowProjections, 0, projections);
-    for (let light = 0; light < 6; light++) {
-      if (!frame[96 + light * 4]) continue;
+    for (let light = 0; light < 2; light++) {
+      if (!frame[32 + light]) continue;
       const pass = encoder.beginRenderPass({ colorAttachments: [], depthStencilAttachment: {
         view: this.shadowTexture.createView({ dimension: "2d", baseArrayLayer: light, arrayLayerCount: 1 }), depthLoadOp: "clear", depthStoreOp: "store", depthClearValue: 1,
       } });
       pass.setPipeline(this.shadowPipeline); pass.setBindGroup(0, this.shadowInput, [light * 256]); pass.setVertexBuffer(0, this.vertex);
-      for (let i = 0; i < this.batches.length; i += 4) { pass.setBindGroup(1, this.images[this.batches[i]!]!); pass.draw(this.batches[i + 3]! - this.batches[i + 2]!, light >= 2 ? 3 : 1, this.batches[i + 2]!); }
+      for (let i = 0; i < this.batches.length; i += 4) { pass.setBindGroup(1, this.images[this.batches[i]!]!); pass.draw(this.batches[i + 3]! - this.batches[i + 2]!, 1, this.batches[i + 2]!); }
       pass.end();
     }
     return changed;
