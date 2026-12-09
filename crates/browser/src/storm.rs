@@ -487,11 +487,14 @@ impl ThunderCursor {
         let elapsed = seconds - before;
         // Accelerated lab playback, seeks and resumed audio establish a new
         // cursor instead of replaying stale thunder.
-        if elapsed < 0.0 || (elapsed - (wall - wall_before)).abs() > 0.15 {
+        if (elapsed - (wall - wall_before)).abs() > 0.15 {
             self.heard.clear();
             self.reset = true;
             return Vec::new();
         }
+        // A world clock stepping back with the wall clock, as on a snapshot
+        // rebuild, hears nothing until it passes the latest time heard.
+        self.previous = Some((seconds.max(before), wall));
         self.heard.retain(|_, time| *time > seconds - 100.0);
         let mut result = Vec::new();
         for event in events {
