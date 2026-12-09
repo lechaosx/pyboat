@@ -439,7 +439,7 @@ fn clear_sky_intensity(receiver: CelestialReceiverLight) -> f32 {
 // regional cover `cover` sends down from each beam, for lights at `z`, the sines
 // of their elevations above the layer's level, by the two-stream form along
 // the slant path that measured transmittance under uniform cloud follows
-// against measured optical depth (Ezhova et al. 2020, Atmos. Meas. Tech. 13).
+// against measured optical depth (Ylivinkka et al. 2020, Atmos. Meas. Tech. 13).
 // A light above the level lights the layer's top with `top`, its direct light
 // on level ground, and the layer passes its slant transmittance less the
 // unscattered beam, which reaches the ground through the upper field's deck
