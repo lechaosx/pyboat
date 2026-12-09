@@ -1542,6 +1542,89 @@ fn dew_point_c(air_temperature_c: f32, relative_humidity: f32) -> f32 {
     offset_c * saturation_exponent / (growth - saturation_exponent)
 }
 
+/// Convective available potential energy of surface air, in J/kg: the work
+/// its buoyancy does, R_d·∫(T_parcel − T) d ln p, as it rises from its
+/// condensation level to where it is no longer buoyant. Compromise: the
+/// weather has no temperature profile but the 500 hPa one, so the parcel's
+/// excess over it, the negative lifted index, stands for the whole profile:
+/// buoyancy rises linearly in ln p from zero at the condensation level to that
+/// excess at 500 hPa and falls back to zero as far above, a triangle of area
+/// R_d·(−LI)·ln(p_condensation / 500 hPa).
+pub fn convective_available_potential_energy_j_kg(
+    surface_air_temperature_c: f32,
+    relative_humidity: f32,
+    surface_pressure_hpa: f32,
+    air_temperature_500_hpa_c: f32,
+) -> f32 {
+    let (parcel_c, condensation_hpa) = surface_parcel_at_500_hpa(
+        surface_air_temperature_c,
+        relative_humidity,
+        surface_pressure_hpa,
+    );
+    DRY_AIR_GAS_CONSTANT_J_KG_K
+        * (parcel_c - air_temperature_500_hpa_c).max(0.0)
+        * libm::logf(condensation_hpa / 500.0).max(0.0)
+}
+
+/// The temperature surface air reaches at 500 hPa, lifted dry-adiabatically
+/// to saturation and then along its pseudo-adiabat, and the pressure where it
+/// saturates. It conserves its pseudo-equivalent potential temperature θe,
+/// whose form and condensation temperature are Bolton's (1980, Mon. Weather
+/// Rev. 108, eqs. 43 and 15). Compromise: the condensate's latent heat is
+/// vaporization's at every temperature, as in the lifted index, without the
+/// heat of the mixed-phase cloud's freezing.
+fn surface_parcel_at_500_hpa(
+    surface_air_temperature_c: f32,
+    relative_humidity: f32,
+    surface_pressure_hpa: f32,
+) -> (f32, f32) {
+    let mixing_ratio_g_kg =
+        |vapor_hpa: f32, pressure_hpa: f32| 622.0 * vapor_hpa / (pressure_hpa - vapor_hpa);
+    let dry_exponent = |mixing_ratio_g_kg: f32| 0.2854 * (1.0 - 0.28e-3 * mixing_ratio_g_kg);
+    let theta_e_k =
+        |temperature_k: f32, pressure_hpa: f32, mixing_ratio_g_kg: f32, condensation_k: f32| {
+            temperature_k
+                * libm::powf(1000.0 / pressure_hpa, dry_exponent(mixing_ratio_g_kg))
+                * libm::expf(
+                    (3.376 / condensation_k - 0.00254)
+                        * mixing_ratio_g_kg
+                        * (1.0 + 0.81e-3 * mixing_ratio_g_kg),
+                )
+        };
+    let humidity = relative_humidity.min(1.0);
+    let temperature_k = surface_air_temperature_c + 273.15;
+    let dew_point_k = dew_point_c(surface_air_temperature_c, humidity) + 273.15;
+    let condensation_k =
+        1.0 / (1.0 / (dew_point_k - 56.0) + libm::logf(temperature_k / dew_point_k) / 800.0) + 56.0;
+    let mixing = mixing_ratio_g_kg(
+        humidity
+            * magnus_vapor_pressure_hpa(
+                saturation_vapor_pressure_coefficients(surface_air_temperature_c),
+                surface_air_temperature_c,
+            ),
+        surface_pressure_hpa,
+    );
+    let theta_e = theta_e_k(temperature_k, surface_pressure_hpa, mixing, condensation_k);
+    let (mut cold_k, mut warm_k) = (150.0, condensation_k);
+    for _ in 0..24 {
+        let middle_k = 0.5 * (cold_k + warm_k);
+        let saturation_g_kg = mixing_ratio_g_kg(
+            magnus_vapor_pressure_hpa(WATER_MAGNUS_COEFFICIENTS, middle_k - 273.15),
+            500.0,
+        );
+        if theta_e_k(middle_k, 500.0, saturation_g_kg, middle_k) > theta_e {
+            warm_k = middle_k;
+        } else {
+            cold_k = middle_k;
+        }
+    }
+    (
+        0.5 * (cold_k + warm_k) - 273.15,
+        surface_pressure_hpa
+            * libm::powf(condensation_k / temperature_k, 1.0 / dry_exponent(mixing)),
+    )
+}
+
 /// Hydrostatic pressure at `height_m` above sea level, falling e-fold per
 /// R_d·T̄/g for the column's mean temperature T̄.
 fn pressure_at_height_hpa(height_m: f32, column_mean_temperature_c: f32) -> f32 {
@@ -1579,6 +1662,8 @@ const DRY_ADIABATIC_LAPSE_RATE_C_PER_M: f32 = 0.0098;
 // Physical: R_d/g, 287.05 J/(kg K) over 9.81 m/s², the hypsometric scale
 // height per kelvin of the column's mean temperature.
 const DRY_AIR_SCALE_HEIGHT_M_PER_K: f32 = 29.26;
+// Physical: R_d, the gas constant of dry air.
+const DRY_AIR_GAS_CONSTANT_J_KG_K: f32 = 287.05;
 // Physical: L_v/c_p, 2.501 MJ/kg over 1004 J/(kg K), per g/kg of condensate,
 // and L_s/c_p, 2.834 MJ/kg, per g/kg deposited as ice.
 const LATENT_WARMING_C_PER_G_KG: f32 = 2.49;
@@ -4635,6 +4720,34 @@ pub fn sailor_targets(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// References: dry-adiabatic ascent to saturation, then fourth-order
+    /// Runge–Kutta along the pseudo-adiabat dT/dp = (R_d·T + L_v·r_s) /
+    /// (c_p + L_v²·r_s·ε / (R_d·T²)) / p, the lapse rate MetPy's `moist_lapse`
+    /// integrates, with Bolton's (1980) saturation over water.
+    #[test]
+    fn surface_parcel_follows_the_pseudo_adiabat_to_500_hpa() {
+        // Surface temperature, relative humidity and pressure; the reference
+        // condensation pressure and temperature at 500 hPa.
+        for (temperature_c, humidity, pressure_hpa, condensation_hpa, parcel_c) in [
+            (30.0, 0.8, 1010.0, 955.6, 2.66),
+            (20.0, 0.9, 1013.25, 988.2, -11.35),
+            (10.0, 0.7, 1000.0, 923.7, -30.34),
+            (25.0, 1.0, 1005.0, 1005.0, -0.34),
+            (0.0, 0.8, 1013.25, 966.4, -43.77),
+        ] {
+            let (parcel, condensation) =
+                surface_parcel_at_500_hpa(temperature_c, humidity, pressure_hpa);
+            assert!(
+                (parcel - parcel_c).abs() < 0.5,
+                "{temperature_c} °C: parcel {parcel} °C, reference {parcel_c}"
+            );
+            assert!(
+                (condensation - condensation_hpa).abs() < 3.0,
+                "{temperature_c} °C: condensation {condensation} hPa, reference {condensation_hpa}"
+            );
+        }
+    }
 
     #[test]
     fn elevated_cloud_layers_see_the_sun_below_the_surface_horizon() {
