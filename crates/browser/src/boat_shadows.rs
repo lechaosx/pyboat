@@ -1,20 +1,21 @@
 use bytemuck::{Pod, Zeroable};
 use rapier2d_f64::glamx::{Mat4, Vec2, Vec3, Vec4};
 
-pub const SHADOW_LIGHTS: usize = 6;
+pub const SHADOW_LIGHTS: usize = 2;
 pub const SHADOW_TEXELS: u32 = 1024;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct BoatShadowUniforms {
     pub matrices: [[[f32; 4]; 4]; SHADOW_LIGHTS],
-    pub active: [[f32; 4]; SHADOW_LIGHTS],
+    pub active: [f32; SHADOW_LIGHTS],
+    /// Rounds the uniform up to its 16-byte alignment.
+    _padding: [f32; 2],
 }
 
 pub fn boat_shadow_uniforms(
     positions: &[[f32; 3]],
-    directions: [[f32; 3]; 2],
-    lightning: [[f32; 4]; 4],
+    directions: [[f32; 3]; SHADOW_LIGHTS],
     world_size_m: [f32; 2],
 ) -> BoatShadowUniforms {
     let mut frame = BoatShadowUniforms::zeroed();
@@ -36,46 +37,37 @@ pub fn boat_shadow_uniforms(
     let highest = maximum.z.max(game::BROAD_LANDFORM_HIGHEST_M as f32);
     let horizon =
         game::earth_horizon_z_at_height(f64::from(highest)) as f32 - 0.00465 - angular_extent;
-    for index in 0..SHADOW_LIGHTS {
-        let finite = index >= 2;
-        let light = if finite {
-            Vec3::from_slice(&lightning[index - 2][..3])
-        } else {
-            Vec3::from_array(directions[index])
-        };
-        let active = if finite {
-            lightning[index - 2][3] > 0.0
-        } else {
-            light.z > horizon
-        };
-        if active {
-            let (mut lower, mut upper) = (minimum, maximum);
-            if finite {
-                lower = Vec3::splat(f32::INFINITY);
-                upper = Vec3::splat(f32::NEG_INFINITY);
-                for &position in positions {
-                    let mut point = Vec3::from_array(position);
-                    point.x -= ((point.x - light.x) / world_size_m[0]).round() * world_size_m[0];
-                    lower = lower.min(point);
-                    upper = upper.max(point);
-                }
-            }
+    for (index, &direction) in directions.iter().enumerate() {
+        let light = Vec3::from_array(direction);
+        if light.z > horizon {
             let corners: [Vec3; 8] = std::array::from_fn(|corner| {
                 Vec3::new(
-                    if corner & 1 == 0 { lower.x } else { upper.x },
-                    if corner & 2 == 0 { lower.y } else { upper.y },
-                    if corner & 4 == 0 { lower.z } else { upper.z },
+                    if corner & 1 == 0 {
+                        minimum.x
+                    } else {
+                        maximum.x
+                    },
+                    if corner & 2 == 0 {
+                        minimum.y
+                    } else {
+                        maximum.y
+                    },
+                    if corner & 4 == 0 {
+                        minimum.z
+                    } else {
+                        maximum.z
+                    },
                 )
             });
-            frame.matrices[index] = light_projection(&corners, light, finite).to_cols_array_2d();
-            frame.active[index] = [1.0, world_size_m[0], light.x, f32::from(finite)];
+            frame.matrices[index] = light_projection(&corners, light).to_cols_array_2d();
+            frame.active[index] = 1.0;
         }
     }
     frame
 }
 
-fn light_projection(points: &[Vec3], light: Vec3, finite: bool) -> Mat4 {
-    let forward = if finite { -Vec3::Z } else { -light.normalize() };
+fn light_projection(points: &[Vec3], light: Vec3) -> Mat4 {
+    let forward = -light.normalize();
     let reference = if forward.z.abs() < 0.99 {
         Vec3::Z
     } else {
@@ -83,18 +75,15 @@ fn light_projection(points: &[Vec3], light: Vec3, finite: bool) -> Mat4 {
     };
     let right = forward.cross(reference).normalize();
     let up = right.cross(forward);
-    let origin = if finite { light } else { Vec3::ZERO };
-    let row = |axis: Vec3| axis.extend(-axis.dot(origin));
-    let x = row(right);
-    let y = row(up);
-    let depth = row(forward);
-    let w = if finite { depth } else { Vec4::W };
+    let x = right.extend(0.0);
+    let y = up.extend(0.0);
+    let depth = forward.extend(0.0);
+    let w = Vec4::W;
     let mut minimum = Vec3::splat(f32::INFINITY);
     let mut maximum = Vec3::splat(f32::NEG_INFINITY);
     for point in points {
         let p = point.extend(1.0);
-        let scale = w.dot(p);
-        let projected = Vec3::new(x.dot(p) / scale, y.dot(p) / scale, depth.dot(p));
+        let projected = Vec3::new(x.dot(p), y.dot(p), depth.dot(p));
         minimum = minimum.min(projected);
         maximum = maximum.max(projected);
     }
@@ -106,13 +95,7 @@ fn light_projection(points: &[Vec3], light: Vec3, finite: bool) -> Mat4 {
     let span = maximum - minimum;
     let x_clip = (x * 2.0 - w * (maximum.x + minimum.x)) / span.x;
     let y_clip = (y * 2.0 - w * (maximum.y + minimum.y)) / span.y;
-    let z_clip = if finite {
-        let near = (minimum.z - 1.0).max(minimum.z * 0.5);
-        let far = maximum.z + 1.0;
-        (depth - Vec4::W * near) * (far / (far - near))
-    } else {
-        (depth - Vec4::W * (minimum.z - 1.0)) / (span.z + 2.0)
-    };
+    let z_clip = (depth - Vec4::W * (minimum.z - 1.0)) / (span.z + 2.0);
     Mat4::from_cols(x_clip, y_clip, z_clip, w).transpose()
 }
 
@@ -207,7 +190,7 @@ impl BoatShadowMaps {
                 resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                     buffer: &projections,
                     offset: 0,
-                    size: std::num::NonZeroU64::new(80),
+                    size: std::num::NonZeroU64::new(64),
                 }),
             }],
         });
@@ -271,7 +254,7 @@ impl BoatShadowMaps {
         queue: &wgpu::Queue,
         frame: &BoatShadowUniforms,
     ) -> bool {
-        self.active = frame.active.map(|row| row[0] > 0.0);
+        self.active = frame.active.map(|active| active > 0.0);
         let occupied = self.active.contains(&true);
         let resized = self.occupied != occupied;
         if resized {
@@ -283,8 +266,6 @@ impl BoatShadowMaps {
         let mut rows = [0u8; SHADOW_LIGHTS * 256];
         for (index, matrix) in frame.matrices.iter().enumerate() {
             rows[index * 256..index * 256 + 64].copy_from_slice(bytemuck::bytes_of(matrix));
-            rows[index * 256 + 64..index * 256 + 80]
-                .copy_from_slice(bytemuck::bytes_of(&frame.active[index]));
         }
         queue.write_buffer(&self.projections, 0, &rows);
         resized
@@ -321,7 +302,7 @@ impl BoatShadowMaps {
             pass.set_vertex_buffer(0, vertices.slice(..));
             for batch in batches {
                 pass.set_bind_group(1, &images[batch.image], &[]);
-                pass.draw(batch.vertices.clone(), 0..if index >= 2 { 3 } else { 1 });
+                pass.draw(batch.vertices.clone(), 0..1);
             }
         }
     }
@@ -389,7 +370,7 @@ mod tests {
     fn directional_shadow_depth_orders_points_along_the_same_light_ray() {
         let light = Vec3::new(0.6, 0.0, 0.8);
         let points = [Vec3::new(-2.0, -1.0, 0.0), Vec3::new(2.0, 1.0, 5.0)];
-        let matrix = light_projection(&points, light, false);
+        let matrix = light_projection(&points, light);
         let caster = Vec3::new(0.0, 0.0, 3.0);
         let receiver = caster - light * 3.0;
         let a = projected(matrix, caster);
@@ -400,22 +381,5 @@ mod tests {
             let p = projected(matrix, p);
             assert!(p.x.abs() <= 1.0 && p.y.abs() <= 1.0 && (0.0..=1.0).contains(&p.z));
         }
-    }
-
-    #[test]
-    fn finite_shadow_projection_preserves_source_rays_and_translation() {
-        let source = Vec3::new(100.0, -40.0, 2000.0);
-        let points = [Vec3::new(-2.0, -1.0, 0.0), Vec3::new(2.0, 1.0, 5.0)];
-        let matrix = light_projection(&points, source, true);
-        let caster = Vec3::new(0.0, 0.0, 3.0);
-        let receiver = source + (caster - source) * 1.1;
-        let a = projected(matrix, caster);
-        let b = projected(matrix, receiver);
-        assert!((a.truncate() - b.truncate()).length() < 1e-4);
-        assert!(a.z < b.z);
-        let offset = Vec3::new(250.0, -100.0, 0.0);
-        let translated = points.map(|p| p + offset);
-        let moved = light_projection(&translated, source + offset, true);
-        assert!((projected(moved, caster + offset) - a).length() < 1e-3);
     }
 }

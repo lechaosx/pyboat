@@ -473,7 +473,6 @@ impl BoatSprites {
         camera_height_m: f32,
         scene_footprint_m: f32,
         time_seconds: f64,
-        lightning: [[f32; 4]; 4],
     ) -> bool {
         let (vertices, batches) = sprite_vertices(
             scenes,
@@ -498,7 +497,6 @@ impl BoatSprites {
         let frame = crate::boat_shadows::boat_shadow_uniforms(
             &positions,
             [directions.0, directions.1],
-            lightning,
             [
                 world_geometry.width_m() as f32,
                 world_geometry.height_m() as f32,

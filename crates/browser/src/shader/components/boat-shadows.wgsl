@@ -1,23 +1,17 @@
 struct BoatShadowFrame {
-    matrices: array<mat4x4<f32>, 6>,
-    enabled: array<vec4<f32>, 6>,
+    matrices: array<mat4x4<f32>, 2>,
+    enabled: vec2<f32>,
 };
 @group(0) @binding(9) var boat_shadow_maps: texture_depth_2d_array;
 @group(0) @binding(10) var<uniform> boat_shadow_frame: BoatShadowFrame;
 var<private> boat_shadow_receiver_normal: vec3<f32>;
 
 fn boat_shadow_transmittance(position_m: vec3<f32>, source_index: u32) -> f32 {
-    if boat_shadow_frame.enabled[source_index].x == 0.0 {
+    if boat_shadow_frame.enabled[source_index] == 0.0 {
         return 1.0;
     }
-    let periodic = boat_shadow_frame.enabled[source_index];
-    var point = position_m;
-    if periodic.w > 0.0 {
-        point.x -= round((point.x - periodic.z) / periodic.y) * periodic.y;
-    }
-    let clip = boat_shadow_frame.matrices[source_index] * vec4<f32>(point, 1.0);
-    let projected = clip.xyz / clip.w;
-    if clip.w <= 0.0 || any(abs(projected.xy) > vec2<f32>(1.0)) || projected.z < 0.0 {
+    let projected = (boat_shadow_frame.matrices[source_index] * vec4<f32>(position_m, 1.0)).xyz;
+    if any(abs(projected.xy) > vec2<f32>(1.0)) || projected.z < 0.0 {
         return 1.0;
     }
     let size = vec2<i32>(textureDimensions(boat_shadow_maps));
@@ -27,10 +21,8 @@ fn boat_shadow_transmittance(position_m: vec3<f32>, source_index: u32) -> f32 {
         let axis = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 1.0, 0.0), abs(normal.z) > 0.9);
         let tangent = cross(normal, axis);
         let other = cross(normal, tangent);
-        let a = boat_shadow_frame.matrices[source_index] * vec4<f32>(tangent, 0.0);
-        let b = boat_shadow_frame.matrices[source_index] * vec4<f32>(other, 0.0);
-        let da = (a.xyz - projected * a.w) / clip.w;
-        let db = (b.xyz - projected * b.w) / clip.w;
+        let da = (boat_shadow_frame.matrices[source_index] * vec4<f32>(tangent, 0.0)).xyz;
+        let db = (boat_shadow_frame.matrices[source_index] * vec4<f32>(other, 0.0)).xyz;
         let determinant = da.x * db.y - da.y * db.x;
         if abs(determinant) > 1e-12 {
             depth_gradient = vec2<f32>(da.z * db.y - db.z * da.y, db.z * da.x - da.z * db.x) / determinant;

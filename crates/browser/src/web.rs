@@ -924,7 +924,6 @@ pub fn playground_scene_uniforms(
         [camera_x_m, camera_y_m],
         view_size_m,
         view_cloud_motion_m,
-        lightning_sources,
         wind_m_s.length(),
         FieldGridTuning {
             landform_shadow_reach_m,
@@ -2253,7 +2252,6 @@ impl Renderer {
             canonical_camera_m,
             [view_width_m, view_height_m],
             view_cloud_motion_m,
-            lightning_sources,
             view_cloud_state.low_wind_velocity_m_s.length(),
             FieldGridTuning::PRODUCTION,
             &mut self.field_grid_history,
@@ -2451,7 +2449,6 @@ impl Renderer {
             camera.height_m,
             pixel_footprint_m,
             world_time_seconds,
-            lightning_sources,
         ) {
             self.rebuild_scene_bind_group();
         }

@@ -132,7 +132,7 @@ fn boat(position: Vector) -> BoatScene {
 }
 
 #[test]
-fn mast_casts_a_finite_source_shadow_beyond_the_caster_far_plane() {
+fn mast_casts_a_shadow_beyond_the_caster_far_plane() {
     let (_, device, queue) = pollster::block_on(hardware_device(wgpu::Features::empty())).unwrap();
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: None,
@@ -190,12 +190,14 @@ fn mast_casts_a_finite_source_shadow_beyond_the_caster_far_plane() {
     let scene = boat(Vector::new(-14900.0, -5330.0));
     let world = WorldGeometry::default();
     let camera = Vector::new(-14900.0, -5330.0);
-    let source = [1000.0, 0.0, 2000.0, 4.0];
+    let conditions = world_celestial_conditions(world, 37.0, camera);
+    let sun = rapier2d_f64::glamx::Vec3::from_array(
+        game::celestial_directions_at_height(world, celestial_orbit(conditions), conditions, 0.0).0,
+    );
     let pose = browser::drawn_boat_pose(world, 0x5eed, 37.0, camera, 0.0, None, 0.01);
     let mast = scene.sail_m[0] - camera;
     let caster = rapier2d_f64::glamx::Vec3::new(mast.x, mast.y, pose.sheer_m + 2.0);
-    let source_point = rapier2d_f64::glamx::Vec3::from_slice(&source[..3]);
-    let receiver = source_point + (caster - source_point) * 1.02;
+    let receiver = caster - sun * 40.0;
     let mut encoder = device.create_command_encoder(&Default::default());
     sprites.prepare_shadows(
         &device,
@@ -211,7 +213,6 @@ fn mast_casts_a_finite_source_shadow_beyond_the_caster_far_plane() {
         browser::DroneCamera::PRODUCTION_HEIGHT_M,
         0.01,
         37.0,
-        [source, [0.0; 4], [0.0; 4], [0.0; 4]],
     );
     let rgba = probe_shadows(
         &device,
@@ -221,9 +222,9 @@ fn mast_casts_a_finite_source_shadow_beyond_the_caster_far_plane() {
         &sprites.shadows.uniforms,
         [1.0, 0.0, 0.0],
         &[
-            receiver.extend(2.0).to_array(),
+            receiver.extend(0.0).to_array(),
             (receiver + rapier2d_f64::glamx::Vec3::Y * 0.5)
-                .extend(2.0)
+                .extend(0.0)
                 .to_array(),
         ],
     );
@@ -258,8 +259,7 @@ fn mast_casts_a_finite_source_shadow_beyond_the_caster_far_plane() {
         })
         .sum::<rapier2d_f64::glamx::Vec3>()
         / 3.0;
-    let fraction = (source_point.z - caster.z) / (source_point.z - receiver.z);
-    let target = source_point + (receiver - source_point) * fraction;
+    let target = receiver + sun * ((caster.z - receiver.z) / sun.z);
     let shift = (target - caster).truncate();
     for point in caster_boat
         .hull_m
@@ -293,7 +293,6 @@ fn mast_casts_a_finite_source_shadow_beyond_the_caster_far_plane() {
         browser::DroneCamera::PRODUCTION_HEIGHT_M,
         0.01,
         37.0,
-        [source, [0.0; 4], [0.0; 4], [0.0; 4]],
     );
     let rgba = probe_shadows(
         &device,
@@ -302,7 +301,7 @@ fn mast_casts_a_finite_source_shadow_beyond_the_caster_far_plane() {
         &cloth_caster.shadows.view,
         &cloth_caster.shadows.uniforms,
         [1.0, 0.0, 0.0],
-        &[receiver.extend(2.0).to_array()],
+        &[receiver.extend(0.0).to_array()],
     );
     assert!(
         rgba[0] < 50,
@@ -391,7 +390,7 @@ fn shadow_filter_compares_each_tap_on_the_receiver_plane() {
     }
     let mut frame = browser::BoatShadowUniforms::zeroed();
     frame.matrices[0] = rapier2d_f64::glamx::Mat4::IDENTITY.to_cols_array_2d();
-    frame.active[0][0] = 1.0;
+    frame.active[0] = 1.0;
     let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: None,
         contents: bytemuck::bytes_of(&frame),
