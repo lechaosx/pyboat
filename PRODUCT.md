@@ -207,8 +207,8 @@ See [README.md](README.md) for what is playable now and
 - **[Explicit]** During play, the menu locks the nickname and camera to the
   player's boat; Resume returns to control. Escape or the touch-friendly menu
   button opens it.
-- **[Explicit]** Leaving a boat from the menu keeps it at sea as a wreck and
-  returns the player to spectating. Joining again spawns a new boat.
+- **[Explicit]** Leaving a boat from the menu turns it into a wreck and returns
+  the player to spectating. Joining again spawns a new boat.
 - **[Explicit]** Settings is a nested view within the menu.
 - **[Explicit]** A gear opens Settings directly from the menu or during play.
 - **[Explicit]** Destruction or connection failure returns to the welcome dialog
@@ -216,7 +216,9 @@ See [README.md](README.md) for what is playable now and
 - **[Explicit]** Boats spawn beyond the fleet at a random bearing, point with
   local wind, and have safe under-keel clearance.
 - **[Explicit]** Collision damage depends on impact and hull region. Destroyed
-  boats remain physical uncontrolled wrecks; owners can spectate live players.
+  boats become wrecks; owners can spectate live players.
+- **[Explicit]** Wrecks, destroyed or abandoned, stay physical and uncontrolled
+  for a few minutes, then founder and leave the match, freeing their place in it.
 - **[Explicit]** Disconnection is clearly reported. A surviving local boat can
   cruise locally, remote boats become wrecks, and an already-destroyed local boat
   continues its wreck scene.
@@ -266,7 +268,6 @@ See [README.md](README.md) for what is playable now and
 | Area | Unresolved choice |
 | --- | --- |
 | Boat artwork | Whether to adopt semi-stylized hull sprites with animated cloth sails |
-| Wreck lifecycle | Cleanup timing and whether time, distance, capacity, or salvage governs it |
 | Progression | Progression, matchmaking, ship-class, weapon, and custom-action rules |
 | Grounding | Recovery, rock damage, draft, spawn clearance, and friction tuning |
 | Seakeeping | Whether steep or breaking seas swamp, damage, capsize, or broach hulls |

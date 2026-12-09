@@ -119,7 +119,7 @@ and verification details.
 - **[Explicit]** Rendered and collision hull geometry agree.
 - **[Explicit]** Destruction removes the controller while retaining bodies,
   momentum, fluid forces, and collisions. Spectating falls back to the owned wreck
-  when no live target is selected.
+  when no live target is selected, and to the live match once it founders.
 
 ## Procedural contracts
 
@@ -894,8 +894,9 @@ and verification details.
 - **[Explicit]** A connected session can spectate without owning a boat; an
   explicit join requests a server-authoritative spawn.
 - **[Implicit]** Session identity survives destruction, leaving a boat, and
-  respawn. Each boat has its own identity so earlier wrecks persist independently
-  of their owner and a delayed leave command can only affect the boat it names.
+  respawn. Each boat has its own identity so earlier wrecks stay at sea
+  independently of their owner and a delayed leave command can only affect the
+  boat it names.
 - **[Explicit]** Browser replication waits for Welcome, retaining the newest
   pending snapshot. Environmental render motion starts with the first
   authoritative snapshot; late messages after disconnection cannot restart replication.
@@ -913,9 +914,9 @@ and verification details.
 - **[Implicit]** The protocol version also gates shared simulation compatibility,
   including the world generated from a match seed and collision geometry, so
   clients predict the same physical world as their server.
-- **[Implicit]** Match boat and session capacity is bounded, including wrecks,
-  to bound simulation, complete snapshots, and rendering without a distance cap.
-  Excess sessions close before registration.
+- **[Implicit]** Match boat and session capacity is bounded, including wrecks
+  until they founder, to bound simulation, complete snapshots, and rendering
+  without a distance cap. Excess sessions close before registration.
 - **[Explicit]** Source-style prediction includes local/nearby boat interaction
   before contact. Bubble transitions and authoritative corrections remain visually smooth.
 - **[Implicit]** Reconciliation restores acknowledged physics and input

@@ -1,7 +1,7 @@
 # Sailing game
 
 A browser sailing game with multiplayer naval combat. The prototype supports
-steering, ramming, collision damage, and persistent wrecks in a procedural
+steering, ramming, collision damage, and foundering wrecks in a procedural
 world, whose islands a drone-like camera shows in perspective. Wooden hull
 sprites carry cloth sails that fill or luff with apparent wind. Day/night
 lighting models eye sensitivity and color as illumination changes; darkness
@@ -85,8 +85,9 @@ or choose your own, then Join when ready; the camera moves to your spawned boat.
 Choose a live player to follow while spectating. Escape or the corner menu
 button opens the menu during play. Resume returns to your boat. Leave boat
 returns to spectating. Join spawns a new boat. Abandoned and destroyed boats
-persist as wrecks. Destruction or connection failure returns to the menu with
-a reason and an action to join again or reconnect.
+stay at sea as wrecks for a few minutes, then founder. Destruction or
+connection failure returns to the menu with a reason and an action to join
+again or reconnect.
 
 Gameplay has a fixed zoom and a compact player list. The scale appears with the
 world view, and a tiny FPS counter appears at the top left once measured.

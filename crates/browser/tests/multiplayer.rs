@@ -224,6 +224,47 @@ fn destroyed_player_spectates_their_passive_wreck_without_sending_input() {
 }
 
 #[test]
+fn destroyed_player_spectates_the_match_once_their_wreck_founders() {
+    let mut client = MultiplayerClient::new();
+    client.accept(ServerMessage::Welcome {
+        player_id: "player-1".to_owned(),
+        match_seed: 42,
+        world_geometry: WorldGeometry::default(),
+    });
+    let mut local = boat("player-1", 0.0);
+    local.health = 0.0;
+    local.wreck = true;
+    client.accept(ServerMessage::Snapshot {
+        tick: 1,
+        controlled_boat_id: Some("player-1".into()),
+        focus_m: [0.0, 2.0],
+        players: None,
+        boats: vec![local],
+        removed_player_ids: Vec::new(),
+        impacts: Vec::new(),
+    });
+    client.accept(ServerMessage::Snapshot {
+        tick: 2,
+        controlled_boat_id: None,
+        focus_m: [400.0, 2.0],
+        players: None,
+        boats: vec![boat("player-2", 400.0)],
+        removed_player_ids: Vec::new(),
+        impacts: Vec::new(),
+    });
+    client.set_motion_intent(1.0, 1.0);
+
+    assert!(client.take_inputs(0.25).is_empty());
+    assert_eq!(client.player_id(), None);
+    assert_eq!(client.health(), None);
+    assert!(client.boat("player-1").is_none());
+    assert_eq!(client.camera_m().unwrap().x, 400.0);
+    let scenes = client.scenes();
+    assert_eq!(scenes.len(), 1);
+    assert_eq!(scenes[0].id.as_deref(), Some("player-2"));
+}
+
+#[test]
 fn multiplayer_client_derives_camera_and_view_from_authoritative_state() {
     let mut client = MultiplayerClient::new();
     let world_geometry = WorldGeometry::new(80_000.0, 40_000.0).unwrap();
