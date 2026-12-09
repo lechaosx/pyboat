@@ -12,7 +12,7 @@ fn scene_surface_at(
     return composed_scene_surface(
         position_m,
         terrain,
-        direct_sea_ice_detail(position_m, terrain),
+        true,
         water_height_m,
         atmosphere,
     );

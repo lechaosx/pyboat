@@ -209,7 +209,7 @@ fn scene_surface_at(
         return composed_scene_surface(
             position_m,
             solid_ice_sample(bed, cluster, climate, position_m),
-            SeaIceDetail(0.0, 0.0, vec2<f32>(0.0)),
+            false,
             water_height_m,
             atmosphere,
         );
@@ -224,7 +224,7 @@ fn scene_surface_at(
         return composed_scene_surface(
             position_m,
             terrain,
-            direct_sea_ice_detail(position_m, terrain),
+            true,
             water_height_m,
             atmosphere,
         );
