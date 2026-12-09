@@ -71,7 +71,7 @@ mod tests {
         assert!(counts.iter().any(|&n| n != counts[0]));
     }
     #[test]
-    fn overhead_first_stroke_gives_the_measured_light() {
+    fn first_stroke_has_the_measured_luminous_intensity() {
         let event = LightningEvent {
             id: (0, 0, 0),
             seconds: 10.0,
@@ -87,10 +87,10 @@ mod tests {
             [0.0; 2],
             vec![event],
         );
-        // 1-4 MJ of optical energy at 100 lm/W, isotropic, 2 km below,
-        // spread over the dark-adapted eye's 0.1 s.
-        let lux = rows[0][3] * game::ZENITH_DAYLIGHT_LUX;
-        assert!((19.8..=79.6).contains(&lux), "{lux} lx");
+        // 1-4 MJ of optical energy at 100 lm/W over 4π sr, spread over the
+        // dark-adapted eye's 0.1 s.
+        let candela = rows[0][3] * game::ZENITH_DAYLIGHT_LUX;
+        assert!((7.9e7..=3.2e8).contains(&candela), "{candela} cd");
     }
     #[test]
     fn world_clock_steps_back_without_showing_strokes_twice() {
@@ -440,8 +440,8 @@ const EYE_CRITICAL_SECONDS: f64 = 0.1;
 /// Outlasts every flash's light: its last stroke plus the eye's summation.
 const FLASH_SECONDS: f64 = 0.8;
 
-/// Light, in lux, that a flash gives the sea directly below it: its mean over
-/// `(from, to]`, or its value at `to` when that interval is empty.
+/// A flash's luminous intensity, in candela: its mean over `(from, to]`, or
+/// its value at `to` when that interval is empty.
 fn lightning_light(event: LightningEvent, from: f64, to: f64) -> f64 {
     let mut state = hash(
         hash(event.id.0 as u64)
@@ -470,14 +470,13 @@ fn lightning_light(event: LightningEvent, from: f64, to: f64) -> f64 {
         onset += 0.04 + 0.04 * unit(hash(state));
     }
     energy * f64::from(event.strength) * FIRST_STROKE_LUMINOUS_ENERGY_LM_S
-        / (4.0 * std::f64::consts::PI * HEIGHT_M * HEIGHT_M)
+        / (4.0 * std::f64::consts::PI)
         / EYE_CRITICAL_SECONDS
 }
 
-/// Cloud-scattered flashes represented by finite sources, lighting a frame
-/// that shows the world from `previous_seconds` to `seconds`. Their height and
-/// range stand in for a channel illuminating its cloud; each source is compact
-/// enough to give nearby surfaces a direction and cast shadows.
+/// The flashes lighting a frame that shows the world from `previous_seconds`
+/// to `seconds`: each one's offset from the camera, the height of the cloud
+/// base its light leaves through, and its luminous intensity.
 pub fn lightning_sources(
     geometry: WorldGeometry,
     seed: u64,
@@ -501,8 +500,8 @@ pub fn lightning_sources(
 
 /// A stroke lasts under a millisecond, far below the eye's critical duration,
 /// so the eye at the camera sees its energy spread over that duration (Bloch's
-/// law). Each source carries that light's mean over the frame, in scene light
-/// on the sea directly below it, so a flash looks alike at any frame rate.
+/// law). Each source carries that light's mean over the frame, as luminous
+/// intensity in scene light at 1 m, so a flash looks alike at any frame rate.
 fn lightning_rows(
     geometry: WorldGeometry,
     previous_seconds: f64,

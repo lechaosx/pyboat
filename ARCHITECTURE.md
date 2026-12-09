@@ -27,8 +27,9 @@ and verification details.
   spectating, the view center at sea level.
 - **[Implicit]** Lightning and thunder share client-generated events from the
   match seed, world clock, and weather at the source.
-- **[Explicit]** Lightning enters shared illumination and exposure as direct
-  light from its world position, with distance attenuation and occlusion.
+- **[Explicit]** Lightning enters shared illumination and exposure as the glow
+  of the cloud around it, which lights the scene diffusely and shows in the
+  water.
 - **[Implicit]** A flash's light is its strokes' measured optical energy spread
   over the eye's integration time, since the eye sees a brief flash by its
   energy.

@@ -1960,7 +1960,9 @@ fn print_help() {
                                   top; grid scene compositions only\n\
            --boat X,Y,HEADING     draw the game's boat at rest at X,Y metres, heading HEADING\n\
                                   degrees from world x; repeat for more boats; scene_production only\n\
-           --lightning X,Y,Z,I   override flashes with one camera-relative source above terrain; intensity at ground below it\n\
+           --lightning X,Y,Z,I   override flashes with one camera-relative flash whose light leaves\n\
+                                  a cloud base Z metres up, above terrain, with luminous\n\
+                                  intensity I in scene light at 1 m\n\
            --boat-hull-only       draw only the boat's hull\n\
            --boat-unhidden        draw the boat in front of every surface\n\n\
          The PNG gets a JSON sidecar containing world inputs, derived conditions,\n\

@@ -542,51 +542,32 @@ fn camera_view_direction(height_m: f32) -> vec3<f32> {
     return normalize(vec3<f32>(-surface_view_offset_m, scene.drone_camera.x - height_m));
 }
 
+// The flashes' light on a rendered surface whose response to an isotropic
+// sky's light is `diffuse`: their glow lights it as that sky would, and
+// water's surface mirrors the glow where the view's reflection meets it,
+// unless `illumination` asks for the light alone.
+fn lightning_scene_light(
+    receiver: CelestialReceiverLight,
+    scene_surface: SceneSurface,
+    diffuse: vec3<f32>,
+    view: vec3<f32>,
+    illumination: bool,
+) -> vec3<f32> {
+    var mirrored = vec3<f32>(0.0, 0.0, -1.0);
+    var reflectance = 0.0;
+    if !scene_surface.is_land && !illumination {
+        let normal = normalize(vec3<f32>(-scene_surface.surface.detail_gradient, 1.0));
+        mirrored = reflect(-view, normal);
+        reflectance = water_material_color_visibility().z * water_fresnel_reflectance(dot(view, normal));
+    }
+    let glow = lightning_glow(receiver, mirrored);
+    return LIGHTNING_COLOR * (glow.x * diffuse + reflectance * (glow.y - glow.x));
+}
+
 // The colour of a rendered surface, or with `illumination` the light reaching
 // it: its colour were it white and without water's surface reflection.
 // `contribution` and `cloud_shadow_visibility` as `fragment_surface_light`
 // takes them.
-fn lightning_scene_light(
-    receiver: CelestialReceiverLight,
-    scene_surface: SceneSurface,
-    albedo: vec3<f32>,
-    sediment_g_m3: f32,
-    wetness: f32,
-    illumination: bool,
-) -> vec3<f32> {
-    var light = vec3<f32>(0.0);
-    let view = camera_view_direction(receiver.height_m);
-    let normal = normalize(vec3<f32>(-scene_surface.gradient - scene_surface.surface.detail_gradient, 1.0));
-    for (var index = 0u; index < 4u; index++) {
-        if scene.lightning_sources[index].w > 0.0 {
-            let source = lightning_light(receiver, index);
-            var response = vec3<f32>(max(source.direction.z, 0.0));
-            if scene_surface.is_land {
-                let cosine = max(dot(normal, source.direction), 0.0);
-                response = land_light_response(albedo, wetness, vec3<f32>(1.0, cosine, cosine), view.z).sun;
-            } else if !illumination {
-                let surface = scene_surface.surface;
-                let facet_normal = normalize(vec3<f32>(-surface.detail_gradient, 1.0));
-                var beam = receiver;
-                beam.sun_direction = source.direction;
-                beam.moon_direction = source.direction;
-                let visibility = water_material_color_visibility() * vec3<f32>(1.0, effect_feature_visibility().y, 1.0);
-                // Rebuilt from the sediment load, so the optics are not held in
-                // registers from the water's response through the surface light.
-                let inherent = scene_water_optics(albedo, sediment_g_m3);
-                let body = water_body_response(albedo, tide_height_m() - scene_surface.elevation_m, inherent,
-                    1.0 - water_fresnel_reflectance(dot(view, facet_normal)), view.z,
-                    vec2<f32>(source.direction.z), visibility.xy, bed_relief_light(scene_surface, beam));
-                response = body.sun * max(source.direction.z, 0.0) + visibility.z * water_glint(view,
-                    source.direction, surface.detail_gradient, unresolved_slope_covariance(surface),
-                    sampled_water_slope_covariance, 0.0);
-            }
-            light += source.irradiance * response;
-        }
-    }
-    return light;
-}
-
 fn lit_scene_surface(
     position_m: vec2<f32>,
     atmosphere: SurfaceAtmosphereSample,
@@ -630,9 +611,8 @@ fn lit_scene_surface(
         vec3<f32>(split.direct.y),
     );
     let view = camera_view_direction(surface_height_m);
-    var wetness = 0.0;
-    var sediment_g_m3 = 0.0;
     if is_land {
+        var wetness = 0.0;
         let wettable = scene_surface.wettable > 0.0 && !illumination;
         if wettable || EVALUATE_ALL_BRANCHES {
             wetness = select(0.0, scene_surface.wettable * ground_wet_share(
@@ -654,7 +634,7 @@ fn lit_scene_surface(
         response.moon *= split.normal.y;
     } else if !illumination {
         let depth_m = water_height_m - scene_surface.elevation_m;
-        sediment_g_m3 = scene_stirred_sediment_g_m3(scene_surface, water_height_m);
+        let sediment_g_m3 = scene_stirred_sediment_g_m3(scene_surface, water_height_m);
         let stirred = sediment_g_m3 > 0.0;
         let inherent = scene_water_optics(albedo, sediment_g_m3);
         var bed_light = vec3<f32>(1.0);
@@ -710,7 +690,7 @@ fn lit_scene_surface(
         contribution,
         cloud_shadow_visibility,
     ) + max(contribution.x, contribution.y) * lightning_scene_light(
-        surface_direct_light, scene_surface, albedo, sediment_g_m3, wetness, illumination);
+        surface_direct_light, scene_surface, response.bounce, view, illumination);
 }
 
 // The optics of water holding `sediment_g_m3` of fine sediment stirred from a
