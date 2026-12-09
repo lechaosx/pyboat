@@ -3808,6 +3808,7 @@ impl PlaygroundSoundScene {
             rapier2d_f64::prelude::Vector::new(x, y),
             &boats,
             &[],
+            None,
         ))
     }
 }
