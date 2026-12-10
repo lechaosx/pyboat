@@ -709,16 +709,18 @@ pub fn tls_config(address: SocketAddr, identity: Identity) -> ServerResult<Serve
 }
 
 pub async fn serve(endpoint: Endpoint<Server>) -> ServerResult<()> {
-    serve_with_world_geometry(endpoint, WorldGeometry::default()).await
+    serve_with_world_geometry(endpoint, WorldGeometry::default(), new_match_seed()).await
 }
 
 pub async fn serve_with_world_geometry(
     endpoint: Endpoint<Server>,
     world_geometry: WorldGeometry,
+    match_seed: u64,
 ) -> ServerResult<()> {
     serve_with_world_geometry_until(
         &endpoint,
         world_geometry,
+        match_seed,
         pending::<Result<(), io::Error>>(),
     )
     .await
@@ -729,12 +731,19 @@ where
     F: Future<Output = Result<(), E>>,
     E: Error + Send + Sync + 'static,
 {
-    serve_with_world_geometry_until(endpoint, WorldGeometry::default(), shutdown).await
+    serve_with_world_geometry_until(
+        endpoint,
+        WorldGeometry::default(),
+        new_match_seed(),
+        shutdown,
+    )
+    .await
 }
 
 pub async fn serve_with_world_geometry_until<F, E>(
     endpoint: &Endpoint<Server>,
     world_geometry: WorldGeometry,
+    match_seed: u64,
     shutdown: F,
 ) -> ServerResult<()>
 where
@@ -743,7 +752,7 @@ where
 {
     let (events, mut incoming_events) = mpsc::channel(MAX_PENDING_CONNECTION_EVENTS);
     let mut connections: HashMap<String, SessionState> = HashMap::new();
-    let mut game_match = GameMatch::new_with_world_geometry(new_match_seed(), world_geometry);
+    let mut game_match = GameMatch::new_with_world_geometry(match_seed, world_geometry);
     let mut next_player_number = 1_u64;
     let mut next_boat_number = 1_u64;
     let mut ticker = interval(Duration::from_secs_f64(1.0 / 60.0));
