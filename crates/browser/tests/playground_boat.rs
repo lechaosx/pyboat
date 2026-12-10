@@ -35,9 +35,12 @@ fn world_rebase_preserves_physical_state() {
 
 #[test]
 fn spawning_finds_safe_water_and_does_not_advance_clock() {
-    let boat = PlaygroundBoat::spawn(WorldGeometry::default(), 7, 3600, Vector::ZERO).unwrap();
-    assert_eq!(boat.tick(), 3600);
-    assert!(boat.environment().water_depth_m > game::dinghy_parameters().draft_m);
+    let center = Vector::new(-13_722.0, -29_750.0);
+    let boat = PlaygroundBoat::spawn(WorldGeometry::default(), 0x5eed, 2220, center).unwrap();
+    assert_eq!(boat.tick(), 2220);
+    let depth_m = boat.environment().water_depth_m;
+    let draft_m = game::dinghy_parameters().draft_m;
+    assert!(depth_m > draft_m, "depth {depth_m} m, draft {draft_m} m");
 }
 
 #[test]
