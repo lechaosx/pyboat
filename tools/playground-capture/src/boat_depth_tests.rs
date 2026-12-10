@@ -4,6 +4,9 @@ use wgpu::util::DeviceExt;
 
 const SIZE: (u32, u32) = (512, 512);
 const VIEW_M: f32 = 9.0;
+// A day on which no deck overcasts the origin, so the light keeps the
+// sprites' colours bright.
+const WORLD_TIME_SECONDS: f64 = 5.0 * 86_400.0 + 0.3;
 
 struct Fixture {
     device: wgpu::Device,
@@ -39,7 +42,7 @@ impl Fixture {
             width: size.0,
             height: size.1,
             view_height_m: view_m,
-            world_time_seconds: 0.3,
+            world_time_seconds: WORLD_TIME_SECONDS,
             ..default_options()
         };
         let mut uniforms = scene_uniforms(
@@ -157,7 +160,7 @@ impl Fixture {
             view_m,
             DroneCamera::PRODUCTION_HEIGHT_M,
             view_m / size.1 as f32,
-            0.3,
+            WORLD_TIME_SECONDS,
         );
         let rgba = read_texture(&self.device, &self.queue, encoder, &output).unwrap();
         if let Ok(dir) = env::var("PYBOAT_BOAT_DEPTH_ARTIFACTS") {
@@ -414,7 +417,7 @@ fn nearby_boats_keep_rig_depth_order_while_rocking() {
     let pose = browser::drawn_boat_pose(
         WorldGeometry::default(),
         0x5eed,
-        0.3,
+        WORLD_TIME_SECONDS,
         Vector::new(0.0, 1.05),
         0.3,
         a.sea.as_ref(),

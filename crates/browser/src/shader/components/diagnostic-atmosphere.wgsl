@@ -89,11 +89,11 @@ fn diagnostic_atmosphere_condition(input: VertexOutput, output: u32) -> vec4<f32
         return vec4<f32>(scalar_debug_color(drivers.condensation), 1.0);
     }
     if output == 8u {
-        return vec4<f32>(scalar_debug_color(drivers.pressure_lift), 1.0);
+        return vec4<f32>(scalar_debug_color(drivers.deck_cover), 1.0);
     }
     if output == 9u {
         return vec4<f32>(scalar_debug_color(
-            drivers.condensation * drivers.pressure_lift * drivers.instability,
+            rain_capable_share(drivers.deck_cover, drivers.deck_optical_thickness),
         ), 1.0);
     }
     let canopy = regional_canopy_conditions(weather);

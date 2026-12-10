@@ -78,15 +78,10 @@ const WATER_VAPOR_NOISE_FIELD: u32 = 14;
 const OCEAN_CURRENT_NOISE_FIELD: u32 = 15;
 const PRESSURE_BAND_NOISE_FIELDS: [u32; 4] = [16, 17, 18, 19];
 // Four-dimensional slices use field-specific gains to preserve the independently
-// calibrated temperature tails. The deck look's humidity keeps a gain fitted to
-// the clear/cloudy/storm occupancy of the cover and rain ramps that preceded the
-// statistical cloud scheme: 67.6% clear, 24.4% cloudy, and 8.0% raining weather
-// against a calibrated 65.9%, 25.0%, and 9.1%. Compromise: that tuned gain stands
-// in for the upper-air humidity that decks need. Total water takes the moisture
-// noise without a gain, normalised by the noise's own spread.
+// calibrated temperature tails. Total water takes the moisture noise without a
+// gain, normalised by the noise's own spread.
 const SURFACE_AIR_TEMPERATURE_NOISE_SCALE: f64 = 0.85;
 const AIR_TEMPERATURE_500_HPA_NOISE_SCALE: f64 = 0.75;
-const DECK_WATER_VAPOR_NOISE_SCALE: f64 = 0.86;
 // Calibrated from 1991–2020 NASA POWER/MERRA-2 daily T2M, T2M_MIN, and T2M_MAX:
 // eight longitude-balanced, low-elevation land sites per 10° absolute-latitude
 // band, with Southern Hemisphere seasons shifted and grid elevation removed by
@@ -319,18 +314,16 @@ pub struct AtmospherePrimary {
     /// Gradient of the weather's climatological surface air temperature
     /// without its daily cycle.
     pub climate_air_temperature_gradient_c_per_m: Vector,
-    pub regional: RegionalAtmosphere,
+    pub climate_band: ClimatePressureBand,
 }
 
-/// The broad weather that sets the regional cloud canopy: the climate pressure
-/// band, and the broadest octave of the air-mass temperature anomaly, water
-/// vapour, and 500 hPa temperature.
+/// The resolved surface wind of the climate pressure band and the zonal belts
+/// alone, as `AtmospherePrimary` gives the whole resolved wind's.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct RegionalAtmosphere {
-    pub pressure_hpa: f32,
-    pub air_temperature_anomaly_c: f32,
-    pub water_vapor_g_kg: f32,
-    pub air_temperature_500_hpa_c: f32,
+pub struct ClimatePressureBand {
+    pub pressure_gradient_hpa_per_m: Vector,
+    pub surface_wind_convergence_per_s: f32,
+    pub surface_wind_strain_per_s: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -493,7 +486,6 @@ struct OceanQuery {
 struct TemperatureSample {
     value: f32,
     gradient_per_m: Vector,
-    broad_value: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -2045,11 +2037,12 @@ fn celestial_direction(latitude: f64, declination: f64, hour_angle: f64) -> [f32
 #[derive(Clone, Copy)]
 struct PressureSample {
     potential_m2_s: f64,
-    /// The climate band's and zonal belts' potential.
-    climate_potential_m2_s: f32,
     gradient_m_s: Vector,
     /// The derivatives of `gradient_m_s`: xx, xy, and yy.
     hessian_per_s: [f32; 3],
+    /// The climate band's and zonal belts' share of the gradient and Hessian.
+    climate_gradient_m_s: Vector,
+    climate_hessian_per_s: [f32; 3],
     synoptic_gradient_m_s: Vector,
     surface_gust_signal: f32,
 }
@@ -2433,8 +2426,7 @@ fn procedural_current_velocity_m_s(query: OceanQuery) -> Vector {
         query.current_time_coordinate,
         OCEAN_CURRENT_OCTAVE_COUNT,
         0.5,
-    )
-    .0;
+    );
     let basin_squared = (basin.value * basin.value) as f32;
     let basin_squared_gradient = Vector::new(
         (2.0 * basin.value * basin.gradient_x_per_m) as f32,
@@ -2486,10 +2478,9 @@ fn spatiotemporal_fractal_noise_sample(
     time_coordinate: f64,
     octave_count: usize,
     persistence: f32,
-) -> (ScalarNoiseSample, f64) {
+) -> ScalarNoiseSample {
     let mut time = NoiseTime::new(time_coordinate);
     let mut value = 0.0;
-    let mut broad_value = 0.0;
     let mut gradient = Vector::ZERO;
     let mut amplitude = 1.0;
     let mut amplitude_sum = 0.0;
@@ -2501,9 +2492,6 @@ fn spatiotemporal_fractal_noise_sample(
             wavelength_m,
             time,
         );
-        if octave == 0 {
-            broad_value = octave_sample.0;
-        }
         value += amplitude * octave_sample.0;
         gradient += amplitude * octave_sample.1;
         amplitude_sum += amplitude;
@@ -2511,14 +2499,11 @@ fn spatiotemporal_fractal_noise_sample(
         wavelength_m *= 0.5;
         time = time.scaled(2);
     }
-    (
-        ScalarNoiseSample {
-            value: f64::from(value / amplitude_sum),
-            gradient_x_per_m: f64::from(gradient.x / amplitude_sum),
-            gradient_y_per_m: f64::from(gradient.y / amplitude_sum),
-        },
-        f64::from(broad_value),
-    )
+    ScalarNoiseSample {
+        value: f64::from(value / amplitude_sum),
+        gradient_x_per_m: f64::from(gradient.x / amplitude_sum),
+        gradient_y_per_m: f64::from(gradient.y / amplitude_sum),
+    }
 }
 
 fn ocean_basin_capacity_sample(
@@ -2690,6 +2675,12 @@ fn procedural_atmosphere_primary_with_conditions(
         pressure.gradient_m_s,
         pressure.hessian_per_s,
     );
+    let climate_wind_gradient = resolved_surface_wind_gradient(
+        world_geometry,
+        position_m,
+        pressure.climate_gradient_m_s,
+        pressure.climate_hessian_per_s,
+    );
     let surface_temperature = sample_surface_air_temperature_anomaly_c(
         world_geometry,
         match_seed,
@@ -2698,7 +2689,7 @@ fn procedural_atmosphere_primary_with_conditions(
     );
     let surface_air_temperature_anomaly_c = surface_temperature.value;
     let climate_500_hpa_temperature_c = current_500_hpa_air_temperature_c(climate, celestial);
-    let [upper_air_noise, broad_upper_air_noise] = procedural_weather_noise(
+    let upper_air_noise = procedural_weather_noise(
         world_geometry,
         match_seed,
         position_m,
@@ -2709,7 +2700,7 @@ fn procedural_atmosphere_primary_with_conditions(
         + SURFACE_AIR_MASS_COUPLING_500_HPA * surface_air_temperature_anomaly_c
         + INDEPENDENT_AIR_TEMPERATURE_500_HPA_RANGE_C * upper_air_noise as f32;
     let climate_air_temperature_c = marine_air_climate_c(climate, celestial);
-    let [water_vapor_noise, broad_water_vapor_noise] = procedural_weather_noise(
+    let water_vapor_noise = procedural_weather_noise(
         world_geometry,
         match_seed,
         position_m,
@@ -2729,11 +2720,6 @@ fn procedural_atmosphere_primary_with_conditions(
             climate_air_temperature_c + surface_air_temperature_anomaly_c,
             SEA_LEVEL_PRESSURE_HPA,
         );
-    // The deck look's tuned humidity, from the climate's saturation.
-    let regional_water_vapor_g_kg =
-        (water_vapor_saturation_capacity_g_kg(climate_air_temperature_c, SEA_LEVEL_PRESSURE_HPA)
-            * (0.72 + 0.65 * (DECK_WATER_VAPOR_NOISE_SCALE * broad_water_vapor_noise) as f32))
-            .max(0.0);
 
     let pressure_hpa_per_potential = pressure_hpa_per_potential_m2_s(latitude_degrees);
     let primary = AtmospherePrimary {
@@ -2754,13 +2740,11 @@ fn procedural_atmosphere_primary_with_conditions(
             celestial,
             position_m,
         ),
-        regional: RegionalAtmosphere {
-            pressure_hpa: 1013.25 + pressure.climate_potential_m2_s * pressure_hpa_per_potential,
-            air_temperature_anomaly_c: surface_temperature.broad_value,
-            water_vapor_g_kg: regional_water_vapor_g_kg,
-            air_temperature_500_hpa_c: climate_500_hpa_temperature_c
-                + SURFACE_AIR_MASS_COUPLING_500_HPA * surface_temperature.broad_value
-                + INDEPENDENT_AIR_TEMPERATURE_500_HPA_RANGE_C * broad_upper_air_noise as f32,
+        climate_band: ClimatePressureBand {
+            pressure_gradient_hpa_per_m: pressure.climate_gradient_m_s
+                / PRESSURE_WIND_SCALE_M_S_PER_HPA_PER_M,
+            surface_wind_convergence_per_s: climate_wind_gradient.convergence_per_s,
+            surface_wind_strain_per_s: climate_wind_gradient.strain_per_s,
         },
     };
     (primary, pressure.potential_m2_s)
@@ -3048,6 +3032,32 @@ pub fn derive_weather(
     let surface_gust_velocity_m_s =
         primary.surface_gust_signal * (mechanical_gust_velocity_m_s + convective_gust_velocity_m_s);
     let wind_velocity_m_s = resolved_surface_wind_m_s + surface_gust_velocity_m_s;
+    // The regional deck is the cloud of the surface air that the climate
+    // pressure band and the zonal belts lift. They are broader than the sky
+    // that a receiver sees beneath the deck, while the finer bands' lift
+    // changes within minutes and a few hundred metres. Compromise: rain from
+    // the finer bands' lift can fall beneath a clear canopy. Compromise: the
+    // resolved ascent stays in the lower troposphere, short of the deep ascent
+    // that builds real decks, so the deck is the lifted air's cloud wherever it
+    // forms, drawn at the canopy's height. Compromise: the climate band's
+    // pattern dissolves at the finest resolved band's evolution rate.
+    // `climate_deck` in `crates/browser/src/shader/components/environment.wgsl`
+    // mirrors this deck.
+    let climate_band = primary.climate_band;
+    let (_, _, deck_lifted_m) = lift_surface_air(
+        wind_from_pressure_gradient(
+            climate_band.pressure_gradient_hpa_per_m,
+            conditions.geographic_latitude_degrees,
+        ),
+        climate_band.surface_wind_convergence_per_s,
+        climate_band.surface_wind_strain_per_s,
+    );
+    let deck_cover = low_cloud(
+        primary.water_vapor_g_kg,
+        surface_air_temperature_c,
+        deck_lifted_m.max(0.0),
+    )
+    .cover;
     // Sinking air above the boundary layer warms the free troposphere, not the
     // surface air, which cannot sink below the ground. Compromise: the
     // climatological gradient's glide lifts poleward flow and lowers
@@ -3065,9 +3075,7 @@ pub fn derive_weather(
         primary.surface_air_temperature_anomaly_c,
         conditions,
     );
-    let upper_cloudiness = 1.0
-        - (1.0 - regional_deck_cover(primary.regional, climate, conditions))
-            * (1.0 - stratus_cover);
+    let upper_cloudiness = 1.0 - (1.0 - deck_cover) * (1.0 - stratus_cover);
 
     ProceduralWeather {
         primary,
@@ -3086,45 +3094,13 @@ pub fn derive_weather(
     }
 }
 
-/// The regional deck's cover: the `sky_fraction` that
-/// `regional_canopy_conditions_from_drivers` in
-/// `crates/browser/src/shader/components/clouds.wgsl` computes from
-/// `regional_cloud_drivers_from_fields` in `environment.wgsl` before joining
-/// the boundary layer's stratus. Compromise: the
-/// tuned deck look of humidity, pressure, and instability ramps, standing in
-/// for the deep ascent and upper-air humidity that decks need and the world
-/// lacks.
-fn regional_deck_cover(
-    regional: RegionalAtmosphere,
-    climate: ClimateConditions,
-    conditions: CelestialConditions,
-) -> f32 {
-    let climate_air_temperature_c = marine_air_climate_c(climate, conditions);
-    let regional_air_temperature_c = climate_air_temperature_c + regional.air_temperature_anomaly_c;
-    let climate_water_vapor_g_kg = 0.72
-        * water_vapor_saturation_capacity_g_kg(climate_air_temperature_c, SEA_LEVEL_PRESSURE_HPA);
-    let relative_humidity = (0.8 * climate_water_vapor_g_kg + 0.2 * regional.water_vapor_g_kg)
-        / water_vapor_saturation_capacity_g_kg(regional_air_temperature_c, SEA_LEVEL_PRESSURE_HPA);
-    let condensation = smoothstep_range(0.45, 0.95, f64::from(relative_humidity)) as f32;
-    let pressure_lift =
-        1.0 - smoothstep_range(1009.0, 1017.0, f64::from(regional.pressure_hpa)) as f32;
-    let instability = smoothstep_range(
-        28.0,
-        48.0,
-        f64::from(regional_air_temperature_c - regional.air_temperature_500_hpa_c),
-    ) as f32;
-    let cloud_potential =
-        0.55 * condensation + 0.25 * pressure_lift + 0.20 * condensation * instability;
-    smoothstep_range(0.30, 0.88, f64::from(cloud_potential)) as f32
-}
-
 fn sample_surface_air_temperature_anomaly_c(
     world_geometry: WorldGeometry,
     match_seed: u64,
     time_coordinate: f64,
     position_m: Vector,
 ) -> TemperatureSample {
-    let (noise, broad_noise) = procedural_weather_noise_sample(
+    let noise = procedural_weather_noise_sample(
         world_geometry,
         match_seed,
         position_m,
@@ -3141,7 +3117,6 @@ fn sample_surface_air_temperature_anomaly_c(
             (f64::from(scale_c) * noise.gradient_x_per_m) as f32,
             (f64::from(scale_c) * noise.gradient_y_per_m) as f32,
         ),
-        broad_value: scale_c * broad_noise as f32,
     }
 }
 
@@ -3618,8 +3593,8 @@ fn procedural_weather_noise(
     position_m: Vector,
     parameters: WeatherNoiseParameters,
     time: f64,
-) -> [f64; 2] {
-    let (sample, broad_value) = spatiotemporal_fractal_noise_sample(
+) -> f64 {
+    let sample = spatiotemporal_fractal_noise_sample(
         world_geometry,
         match_seed,
         parameters.noise_field,
@@ -3629,10 +3604,7 @@ fn procedural_weather_noise(
         parameters.octave_count,
         0.5,
     );
-    [
-        parameters.scale * sample.value,
-        parameters.scale * broad_value,
-    ]
+    parameters.scale * sample.value
 }
 
 fn procedural_weather_noise_sample(
@@ -3641,8 +3613,8 @@ fn procedural_weather_noise_sample(
     position_m: Vector,
     parameters: WeatherNoiseParameters,
     time: f64,
-) -> (ScalarNoiseSample, f64) {
-    let (mut sample, broad_value) = spatiotemporal_fractal_noise_sample(
+) -> ScalarNoiseSample {
+    let mut sample = spatiotemporal_fractal_noise_sample(
         world_geometry,
         match_seed,
         parameters.noise_field,
@@ -3655,7 +3627,7 @@ fn procedural_weather_noise_sample(
     sample.value *= parameters.scale;
     sample.gradient_x_per_m *= parameters.scale;
     sample.gradient_y_per_m *= parameters.scale;
-    (sample, parameters.scale * broad_value)
+    sample
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4504,9 +4476,10 @@ fn procedural_pressure_sample_at_time(
         * latitude_gradient_rad_per_m
         * latitude_gradient_rad_per_m;
     let mut potential_m2_s = 0.0_f32;
-    let mut climate_potential_m2_s = 0.0_f32;
     let mut gradient_m_s = Vector::ZERO;
     let mut hessian_per_s = [0.0; 3];
+    let mut climate_gradient_m_s = Vector::ZERO;
+    let mut climate_hessian_per_s = [0.0; 3];
     let mut synoptic_gradient_m_s = Vector::ZERO;
     let mut surface_gust_signal = 0.0;
     for (band_index, band) in WIND_BANDS.into_iter().enumerate().take(band_count) {
@@ -4584,15 +4557,20 @@ fn procedural_pressure_sample_at_time(
         let band_gradient_m_s = potential_scale_m2_s * noise.1
             + Vector::new(0.0, potential_scale_gradient_m_s * noise.0);
         let [noise_xx, noise_xy, noise_yy] = noise.2;
-        hessian_per_s[0] += potential_scale_m2_s * noise_xx;
-        hessian_per_s[1] +=
-            potential_scale_m2_s * noise_xy + potential_scale_gradient_m_s * noise.1.x;
-        hessian_per_s[2] += potential_scale_m2_s * noise_yy
-            + 2.0 * potential_scale_gradient_m_s * noise.1.y
-            + potential_scale_curvature_per_s * noise.0;
+        let band_hessian_per_s = [
+            potential_scale_m2_s * noise_xx,
+            potential_scale_m2_s * noise_xy + potential_scale_gradient_m_s * noise.1.x,
+            potential_scale_m2_s * noise_yy
+                + 2.0 * potential_scale_gradient_m_s * noise.1.y
+                + potential_scale_curvature_per_s * noise.0,
+        ];
+        for (total, band) in hessian_per_s.iter_mut().zip(band_hessian_per_s) {
+            *total += band;
+        }
         potential_m2_s += potential_scale_m2_s * noise.0;
         if band_index == 0 {
-            climate_potential_m2_s = potential_scale_m2_s * noise.0;
+            climate_gradient_m_s = band_gradient_m_s;
+            climate_hessian_per_s = band_hessian_per_s;
         }
         gradient_m_s += band_gradient_m_s;
         synoptic_gradient_m_s += band.synoptic_coupling * band_gradient_m_s;
@@ -4609,16 +4587,19 @@ fn procedural_pressure_sample_at_time(
     let zonal_gradient_m_s =
         Vector::new(0.0, PLANETARY_ZONAL_WIND_PEAK_M_S * libm::sinf(zonal_phase));
     potential_m2_s += zonal_potential_m2_s;
-    climate_potential_m2_s += zonal_potential_m2_s;
     gradient_m_s += zonal_gradient_m_s;
-    hessian_per_s[2] +=
+    climate_gradient_m_s += zonal_gradient_m_s;
+    let zonal_hessian_yy_per_s =
         6.0 * PLANETARY_ZONAL_WIND_PEAK_M_S * libm::cosf(zonal_phase) * latitude_gradient_rad_per_m;
+    hessian_per_s[2] += zonal_hessian_yy_per_s;
+    climate_hessian_per_s[2] += zonal_hessian_yy_per_s;
     synoptic_gradient_m_s += zonal_gradient_m_s;
     PressureSample {
         potential_m2_s: f64::from(potential_m2_s),
-        climate_potential_m2_s,
         gradient_m_s,
         hessian_per_s,
+        climate_gradient_m_s,
+        climate_hessian_per_s,
         synoptic_gradient_m_s,
         surface_gust_signal,
     }

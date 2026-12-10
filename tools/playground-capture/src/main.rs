@@ -1196,7 +1196,7 @@ fn parse_diagnostic(value: &str) -> Result<ShaderSelection, String> {
             "atmosphere_conditions",
             &[("ATMOSPHERE_CONDITION_OUTPUT", 7.0)],
         ),
-        "weather_broad_pressure_lift" => diagnostic(
+        "weather_deck_cover" => diagnostic(
             value,
             "atmosphere_conditions",
             &[("ATMOSPHERE_CONDITION_OUTPUT", 8.0)],

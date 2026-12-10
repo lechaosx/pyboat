@@ -5,7 +5,7 @@ export type DiagnosticId =
   | "weather_lift"
   | "weather_low_coverage"
   | "weather_regional_condensation"
-  | "weather_broad_pressure_lift"
+  | "weather_deck_cover"
   | "weather_storm_potential"
   | "weather_sky_fraction"
   | "weather_canopy_optical_thickness"
@@ -96,7 +96,7 @@ export const diagnosticShaders: Record<DiagnosticId, DiagnosticShader> = {
     name: "atmosphere_conditions",
     constants: { ATMOSPHERE_CONDITION_OUTPUT: 7 },
   },
-  weather_broad_pressure_lift: {
+  weather_deck_cover: {
     name: "atmosphere_conditions",
     constants: { ATMOSPHERE_CONDITION_OUTPUT: 8 },
   },
@@ -218,7 +218,7 @@ export const diagnosticGroups: Record<DiagnosticDomain, DiagnosticGroup[]> = {
       ["weather_lift", "Combined lift"],
       ["weather_low_coverage", "Low-cloud coverage"],
       ["weather_regional_condensation", "Regional condensation"],
-      ["weather_broad_pressure_lift", "Broad pressure lift"],
+      ["weather_deck_cover", "Deck cover"],
       ["weather_storm_potential", "Storm potential"],
       ["weather_sky_fraction", "Sky fraction"],
       ["weather_canopy_optical_thickness", "Regional canopy optical thickness"],

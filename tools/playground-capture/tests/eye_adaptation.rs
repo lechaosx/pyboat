@@ -284,7 +284,7 @@ fn a_view_under_a_deck_adapts_to_its_light_and_stays_darker() {
     let arguments = view(
         "scene_neutral",
         ["160", "100"],
-        ["17000", "-3000", "480"],
+        ["16250", "-1700", "480"],
         "63037",
     );
     let shaded = capture("deck-shaded", &arguments);
@@ -677,7 +677,7 @@ fn adapting_field_whites(capture: &Capture) -> Vec<[f32; 3]> {
 /// 8-bit output quantization, under one level at mid grey.
 #[test]
 fn a_neutral_surface_shows_neutral_under_clear_noon_daylight() {
-    let arguments = view("scene_neutral", ["160", "100"], OPEN_SEA, "1309200");
+    let arguments = view("scene_neutral", ["160", "100"], OPEN_SEA, "1395600");
     let adapted = capture("noon-neutral", &arguments);
     let unadapted = capture(
         "noon-unadapted",

@@ -19,7 +19,7 @@ describe("diagnostic output organization", () => {
       "weather_lift",
       "weather_low_coverage",
       "weather_regional_condensation",
-      "weather_broad_pressure_lift",
+      "weather_deck_cover",
       "weather_storm_potential",
       "weather_sky_fraction",
       "weather_canopy_optical_thickness",

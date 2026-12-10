@@ -1133,10 +1133,11 @@ fn thin_full_canopy_passes_twilight_sky_light() {
 fn deck_underside_light_fades_and_reddens_as_the_suns_ray_grazes_lower() {
     let world = WorldGeometry::default();
     let width = 1200;
-    // A centimetre-wide view keeps every column in the same weather.
+    // A centimetre-wide view keeps every column in the same weather, here
+    // where no deck rains out the regional aerosol.
     let image = render_diagnostic_image_with_view_at(
         world,
-        Vector::ZERO,
+        Vector::new(0.0, -4_000.0),
         0.0,
         0.01 / width as f32,
         "lighting_canopy_underside_sweep",
@@ -1188,7 +1189,7 @@ fn deck_underside_light_fades_and_reddens_as_the_suns_ray_grazes_lower() {
             depression_degrees(column),
         );
     }
-    // The beam along its grazing path keeps about 3% of its peak there.
+    // The beam along its grazing path keeps about 4% of its peak there.
     assert!(
         light[setting] <= 0.05 * light[peak],
         "{} of the peak light remains as the disc starts to set {} degrees down",
@@ -4510,17 +4511,21 @@ fn visual_cloud_fields_are_independent_of_view_center_weather() {
 }
 
 #[test]
-fn broad_pressure_lift_spans_settled_and_lifting_regions() {
+fn deck_cover_spans_clear_and_covered_regions() {
     let world = WorldGeometry::default();
-    let lift = render_diagnostic_image(world, "weather_broad_pressure_lift", 128, 128);
+    let deck = render_diagnostic_image(world, "weather_deck_cover", 128, 128);
 
-    assert!(channel_range(&lift, 0) > 0.65);
+    assert!(channel_range(&deck, 0) > 0.65);
 }
 
-/// One world's broad atmosphere holds clear, mixed and overcast regions at
-/// once. Storm-thick canopy is rarer: about half of single worlds hold a
-/// storm block at a given clock (17 of 32 seeded worlds and clocks), so storms
-/// are counted over eight clocks a week apart.
+/// One world's broad atmosphere holds mixed and overcast regions at once, and
+/// clear and storm-thick regions over eight clocks a week apart. About a
+/// quarter of single worlds hold four clear blocks at a given clock (22 of 96
+/// seeded worlds), and 95 of the 96 hold four over the eight clocks.
+/// Storm-thick canopy is of ISCCP's thick class, from
+/// `THICK_CLOUD_OPTICAL_DEPTH`'s 23 in composition.wgsl, which holds
+/// nimbostratus and deep convection (Rossow and Schiffer 1999); 250 of 256
+/// clocks of 32 seeded worlds hold such a block.
 #[test]
 fn broad_atmosphere_emerges_into_distinct_weather_regimes() {
     let world = WorldGeometry::default();
@@ -4557,27 +4562,32 @@ fn broad_atmosphere_emerges_into_distinct_weather_regimes() {
         width as u32,
         height as u32,
     ));
-    let clear = cover.iter().filter(|cover| **cover < 0.06).count();
     let mixed = cover
         .iter()
         .filter(|cover| **cover > 0.18 && **cover < 0.42)
         .count();
     let overcast = cover.iter().filter(|cover| **cover > 0.68).count();
-    let storm: usize = (0..8)
-        .map(|week| {
-            block_means(&render_diagnostic_image_at(
-                world,
-                Vector::ZERO,
-                f64::from(week) * 7.3 * 86_400.0,
-                "weather_canopy_optical_thickness",
-                width as u32,
-                height as u32,
-            ))
-            .iter()
-            .filter(|thickness| **thickness > 0.68)
-            .count()
-        })
-        .sum();
+    let weekly_blocks = |diagnostic: &str, is_counted: fn(f32) -> bool| -> usize {
+        (0..8)
+            .map(|week| {
+                block_means(&render_diagnostic_image_at(
+                    world,
+                    Vector::ZERO,
+                    f64::from(week) * 7.3 * 86_400.0,
+                    diagnostic,
+                    width as u32,
+                    height as u32,
+                ))
+                .into_iter()
+                .filter(|amount| is_counted(*amount))
+                .count()
+            })
+            .sum()
+    };
+    let clear = weekly_blocks("weather_sky_fraction", |cover| cover < 0.06);
+    let storm = weekly_blocks("weather_canopy_optical_thickness", |thickness| {
+        thickness > 0.23
+    });
 
     assert!(clear >= 4, "clear blocks {clear}");
     assert!(mixed >= 4, "mixed blocks {mixed}");

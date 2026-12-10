@@ -17,6 +17,9 @@ struct PressureFieldSample {
     // potential's share of it.
     departure_hpa: f32,
     climate_departure_hpa: f32,
+    // The climate band's and zonal belts' share of the gradient and Hessian.
+    climate_gradient_m_s: vec2<f32>,
+    climate_hessian_per_s: vec3<f32>,
 }
 
 struct SurfaceClimateSample {
@@ -245,6 +248,8 @@ fn procedural_pressure_sample_filtered_bands(
     sample.surface_gust_signal = 0.0;
     sample.departure_hpa = 0.0;
     sample.climate_departure_hpa = 0.0;
+    sample.climate_gradient_m_s = vec2<f32>(0.0);
+    sample.climate_hessian_per_s = vec3<f32>(0.0);
     for (var band = first_band; band < band_count; band++) {
         let zonal_wavelength_m = zonal_wavelengths_m[band];
         let meridional_wavelength_m = select(
@@ -329,16 +334,21 @@ fn procedural_pressure_sample_filtered_bands(
         let potential_m2_s = potential_scale_m2_s * noise.value;
         sample.potential_m2_s += potential_m2_s;
         sample.gradient_m_s += gradient_m_s;
-        sample.hessian_per_s += potential_scale_m2_s * noise.hessian
+        let hessian_per_s = potential_scale_m2_s * noise.hessian
             + vec3<f32>(
                 0.0,
                 potential_scale_gradient_m_s * noise.gradient.x,
                 2.0 * potential_scale_gradient_m_s * noise.gradient.y
                     + potential_scale_curvature_per_s * noise.value,
             );
+        sample.hessian_per_s += hessian_per_s;
         sample.synoptic_gradient_m_s += synoptic_coupling[band] * gradient_m_s;
         if band <= 1u { sample.broad_synoptic_gradient_m_s += gradient_m_s; }
-        if band == 0u { sample.climate_potential_m2_s = potential_m2_s; }
+        if band == 0u {
+            sample.climate_potential_m2_s = potential_m2_s;
+            sample.climate_gradient_m_s = gradient_m_s;
+            sample.climate_hessian_per_s = hessian_per_s;
+        }
         if band == 1u { sample.synoptic_potential_m2_s = potential_m2_s; }
         if band == 2u { sample.local_potential_m2_s = potential_m2_s; }
     }
@@ -348,7 +358,10 @@ fn procedural_pressure_sample_filtered_bands(
     sample.potential_m2_s -= zonal_potential_scale_m2_s * cos(zonal_phase);
     sample.climate_potential_m2_s -= zonal_potential_scale_m2_s * cos(zonal_phase);
     sample.gradient_m_s += zonal_gradient_m_s;
-    sample.hessian_per_s.z += 6.0 * 3.1 * cos(zonal_phase) * latitude_gradient_rad_per_m;
+    sample.climate_gradient_m_s += zonal_gradient_m_s;
+    let zonal_hessian_yy_per_s = 6.0 * 3.1 * cos(zonal_phase) * latitude_gradient_rad_per_m;
+    sample.hessian_per_s.z += zonal_hessian_yy_per_s;
+    sample.climate_hessian_per_s.z += zonal_hessian_yy_per_s;
     sample.synoptic_gradient_m_s += zonal_gradient_m_s;
     sample.broad_synoptic_gradient_m_s += zonal_gradient_m_s;
     let hpa_per_potential = pressure_hpa_per_potential_m2_s(degrees(latitude_rad));
@@ -898,6 +911,8 @@ fn atmosphere_noise_sample_at(position_m: vec2<f32>) -> AtmosphereNoiseSample {
             0.0,
             0.0,
             0.0,
+            vec2<f32>(0.0),
+            vec3<f32>(0.0),
         ),
         TerrainNoiseSample(0.0, vec2<f32>(0.0)),
         0.0,
@@ -941,6 +956,8 @@ fn surface_atmosphere_sample_from_noise(
         0.0,
         0.0,
         0.0,
+        vec2<f32>(0.0),
+        vec3<f32>(0.0),
     );
     if environment_feature_visibility().x > 0.0 {
         pressure = noise.pressure;
@@ -997,16 +1014,15 @@ fn upper_air_temperature_500_hpa_c_from_atmosphere(
     surface_anomaly_c: f32,
     climate: SurfaceClimateSample,
 ) -> f32 {
-    return upper_air_temperature_500_hpa_field_from_atmosphere(
-        position_m,
-        surface_anomaly_c,
+    return upper_air_temperature_500_hpa_c_from_noise(
         surface_anomaly_c,
         climate,
-    ).value;
+        upper_air_temperature_500_hpa_noise_at(position_m),
+    );
 }
 
-fn upper_air_temperature_500_hpa_noise_at(position_m: vec2<f32>) -> vec2<f32> {
-    return spatiotemporal_fractal_value_with_broad(
+fn upper_air_temperature_500_hpa_noise_at(position_m: vec2<f32>) -> f32 {
+    return spatiotemporal_fractal_value(
         AIR_TEMPERATURE_500_HPA_NOISE_FIELD,
         position_m,
         65536.0,
@@ -1016,40 +1032,19 @@ fn upper_air_temperature_500_hpa_noise_at(position_m: vec2<f32>) -> vec2<f32> {
     );
 }
 
-fn upper_air_temperature_500_hpa_field_from_atmosphere(
-    position_m: vec2<f32>,
+fn upper_air_temperature_500_hpa_c_from_noise(
     surface_anomaly_c: f32,
-    broad_surface_anomaly_c: f32,
     climate: SurfaceClimateSample,
-) -> AtmosphereScalarField {
-    return upper_air_temperature_500_hpa_field_from_noise(
-        surface_anomaly_c,
-        broad_surface_anomaly_c,
-        climate,
-        upper_air_temperature_500_hpa_noise_at(position_m),
-    );
-}
-
-fn upper_air_temperature_500_hpa_field_from_noise(
-    surface_anomaly_c: f32,
-    broad_surface_anomaly_c: f32,
-    climate: SurfaceClimateSample,
-    noise: vec2<f32>,
-) -> AtmosphereScalarField {
+    noise: f32,
+) -> f32 {
     let climate_temperature_c = climate.annual_mean_air_temperature_c
         - 35.5
         + 0.25 * climate.seasonal_temperature_range_c
             * climate.seasonal_latitude_factor
             * scene.seasonal_phase_factors.x;
-    let independent_noise = 0.75 * noise;
-    return AtmosphereScalarField(
-        climate_temperature_c
-            + 0.45 * surface_anomaly_c
-            + 19.0 * independent_noise.x,
-        climate_temperature_c
-            + 0.45 * broad_surface_anomaly_c
-            + 19.0 * independent_noise.y,
-    );
+    return climate_temperature_c
+        + 0.45 * surface_anomaly_c
+        + 19.0 * (0.75 * noise);
 }
 
 // The saturation curve, its inversion and the hydrostatic pressure follow
@@ -1147,12 +1142,17 @@ fn saturated_adiabatic_lapse_rate_c_per_m(temperature_c: f32, pressure_hpa: f32)
             * magnus_growth_per_c(WATER_MAGNUS_COEFFICIENTS, temperature_c));
 }
 
-// Low cloud cover and the rain index under it.
+// Physical: dry air's gas constant, R_d, and liquid water's density.
+const DRY_AIR_GAS_CONSTANT_J_KG_K: f32 = 287.05;
+const WATER_DENSITY_KG_M3: f32 = 1000.0;
+
+// Low cloud cover, the rain index under it, and the optical depth of its
+// cloudy part.
 fn low_cloud(
     total_water_g_kg: f32,
     surface_air_temperature_c: f32,
     lifted_m: f32,
-) -> vec2<f32> {
+) -> vec3<f32> {
     let parcel_temperature_c = surface_air_temperature_c
         - DRY_ADIABATIC_LAPSE_RATE_C_PER_M * lifted_m;
     let mixed_phase_ramp = clamp(1.0 + parcel_temperature_c / MIXED_PHASE_RANGE_C, 0.0, 1.0);
@@ -1179,13 +1179,11 @@ fn low_cloud(
             * magnus_growth_per_c(ICE_MAGNUS_COEFFICIENTS, parcel_temperature_c)
         + liquid_share_growth_per_c * (water_saturation_hpa - ice_saturation_hpa)
     ) / saturation_hpa;
-    let saturation_g_kg = specific_humidity_g_kg(
-        saturation_hpa,
-        pressure_at_height_hpa(
-            lifted_m,
-            0.5 * (surface_air_temperature_c + parcel_temperature_c),
-        ),
+    let parcel_pressure_hpa = pressure_at_height_hpa(
+        lifted_m,
+        0.5 * (surface_air_temperature_c + parcel_temperature_c),
     );
+    let saturation_g_kg = specific_humidity_g_kg(saturation_hpa, parcel_pressure_hpa);
     let critical_relative_humidity = SURFACE_CRITICAL_RELATIVE_HUMIDITY
         + (CLOUD_LEVEL_CRITICAL_RELATIVE_HUMIDITY - SURFACE_CRITICAL_RELATIVE_HUMIDITY)
             * min(lifted_m / CLOUD_LEVEL_HEIGHT_M, 1.0);
@@ -1219,7 +1217,34 @@ fn low_cloud(
     if cloud_water_g_kg > 0.0 {
         rain_index = max(cover * (1.0 - cover * threshold_g_kg / cloud_water_g_kg), 0.0);
     }
-    return vec2<f32>(cover, rain_index);
+    // The cloudy part is an adiabatic cloud: rising from its base, it
+    // condenses Γq = f q_s (γ Γd − g / (R_d T)) of water per metre, with f the
+    // latent heating factor, q_s saturation, γ its relative growth per kelvin,
+    // and the second term saturation's rise as pressure falls. Its water grows
+    // linearly to the in-cloud water q_c, so it is q_c / Γq deep, its water
+    // path is ½ ρ q_c² / Γq, and its optical depth 3/2 of the path over
+    // water's density and the droplets' effective radius (Stephens 1978, J.
+    // Atmos. Sci. 35): ISCCP's 10 µm for liquid and 30 µm for ice (Rossow and
+    // Schiffer 1999, Bull. Am. Meteorol. Soc. 80), with the inverse radius,
+    // which sets extinction per mass of water, weighted by the liquid share.
+    // Compromise: the whole cloud takes its top's density and phase.
+    let parcel_temperature_k = parcel_temperature_c + 273.15;
+    let condensate_gradient_kg_kg_m = 1.0e-3 * latent_heating_factor * saturation_g_kg * (
+        mixed_saturation_growth_per_c * DRY_ADIABATIC_LAPSE_RATE_C_PER_M
+            - 1.0 / (DRY_AIR_SCALE_HEIGHT_M_PER_K * parcel_temperature_k)
+    );
+    let inverse_effective_radius_per_m = liquid_share / 10.0e-6
+        + (1.0 - liquid_share) / 30.0e-6;
+    let air_density_kg_m3 = 100.0 * parcel_pressure_hpa
+        / (DRY_AIR_GAS_CONSTANT_J_KG_K * parcel_temperature_k);
+    let in_cloud_water_kg_kg = 1.0e-3 * cloud_water_g_kg / max(cover, 1e-6);
+    return vec3<f32>(
+        cover,
+        rain_index,
+        0.75 * air_density_kg_m3 * in_cloud_water_kg_kg * in_cloud_water_kg_kg
+            * inverse_effective_radius_per_m
+            / (WATER_DENSITY_KG_M3 * condensate_gradient_kg_kg_m),
+    );
 }
 
 // The stratus of the capped boundary layer and its constants follow
@@ -1341,9 +1366,12 @@ const WATER_VAPOR_SATURATION_RATIO_DEVIATION: array<f32, 10> = array<f32, 10>(
 );
 const WATER_VAPOR_NOISE_DEVIATION: f32 = 0.191;
 
-// The broad value is the deck look's tuned humidity, from the climate's
-// saturation and the deck gain `DECK_WATER_VAPOR_NOISE_SCALE` in
-// crates/game/src/lib.rs.
+// The broad value is the regional humidity that cirrus and aerosol read, from
+// the climate's saturation and the broad noise with a gain of 0.86, fitted to
+// the clear/cloudy/storm occupancy of the cover and rain ramps that preceded
+// the statistical cloud scheme: 67.6% clear, 24.4% cloudy, and 8.0% raining
+// weather against a calibrated 65.9%, 25.0%, and 9.1%. Compromise: that tuned
+// gain stands in for the upper-air humidity that cirrus need.
 fn surface_water_vapor_field_from_noise(
     climate: SurfaceClimateSample,
     temperature_anomaly_c: f32,
@@ -1856,10 +1884,9 @@ fn initialize_surface_tide_value() {
 
 fn regional_cloud_drivers_from_fields(
     climate: SurfaceClimateSample,
-    broad_pressure_departure_hpa: f32,
     broad_surface_temperature_anomaly_c: f32,
     broad_water_vapor_g_kg: f32,
-    broad_upper_air_temperature_c: f32,
+    deck: vec2<f32>,
     stratus_cover: f32,
 ) -> RegionalCloudDrivers {
     let climate_air_temperature_c = climate.annual_mean_air_temperature_c
@@ -1884,33 +1911,25 @@ fn regional_cloud_drivers_from_fields(
         + broad_surface_temperature_anomaly_c;
     let relative_humidity = regional_water_vapor_g_kg
         / water_vapor_saturation_capacity_g_kg(regional_air_temperature_c, SEA_LEVEL_PRESSURE_HPA);
-    let broad_pressure_hpa = 1013.25 + broad_pressure_departure_hpa;
     return RegionalCloudDrivers(
         relative_humidity,
         smoothstep(0.45, 0.95, relative_humidity),
-        1.0 - smoothstep(1009.0, 1017.0, broad_pressure_hpa),
-        // Lapse rates of 5.1–8.7 K/km to 500 hPa, between moist and dry
-        // adiabatic, stand in for a parcel buoyancy index.
-        smoothstep(
-            28.0,
-            48.0,
-            regional_air_temperature_c - broad_upper_air_temperature_c,
-        ),
+        deck.x,
+        deck.y,
         stratus_cover,
     );
 }
 
 fn regional_cloud_drivers_from_atmosphere(
     atmosphere: SurfaceAtmosphereSample,
-    broad_upper_air_temperature_c: f32,
+    deck: vec2<f32>,
     stratus_cover: f32,
 ) -> RegionalCloudDrivers {
     return regional_cloud_drivers_from_fields(
         atmosphere.climate,
-        atmosphere.pressure.climate_departure_hpa,
         atmosphere.broad_temperature_anomaly_c,
         atmosphere.broad_water_vapor_g_kg,
-        broad_upper_air_temperature_c,
+        deck,
         stratus_cover,
     );
 }
@@ -1922,26 +1941,64 @@ fn cloud_weather_from_atmosphere(
     if environment_feature_visibility().w <= 0.0 {
         return cloud_weather_from_atmosphere_and_upper_air(
             atmosphere,
-            AtmosphereScalarField(0.0, 0.0),
+            0.0,
+            vec2<f32>(0.0),
             vec2<f32>(0.0),
             vec2<f32>(0.0),
         );
     }
-    let upper_air_temperature = upper_air_temperature_500_hpa_field_from_atmosphere(
+    let upper_air_temperature_c = upper_air_temperature_500_hpa_c_from_atmosphere(
         position_m,
         atmosphere.temperature_anomaly.value,
-        atmosphere.broad_temperature_anomaly_c,
         atmosphere.climate,
     );
+    let climate_temperature_gradient =
+        climate_air_temperature_gradient_at(position_m, atmosphere.climate);
     return cloud_weather_from_atmosphere_and_upper_air(
         atmosphere,
-        upper_air_temperature,
+        upper_air_temperature_c,
         resolved_surface_wind_gradient_at(position_m, atmosphere.pressure),
-        surface_glide_conditions(
+        surface_glide_conditions(atmosphere, climate_temperature_gradient),
+        climate_deck(
+            position_m,
             atmosphere,
-            climate_air_temperature_gradient_at(position_m, atmosphere.climate),
-        ),
+            upper_air_temperature_c,
+            climate_temperature_gradient,
+        ).xy,
     );
+}
+
+// The regional deck's cover, optical depth, and rain index: the cloud of the
+// surface air that the climate pressure band and the zonal belts lift, as
+// `derive_weather` in crates/game/src/lib.rs takes its cover, which records
+// the compromises.
+fn climate_deck(
+    position_m: vec2<f32>,
+    atmosphere: SurfaceAtmosphereSample,
+    upper_air_temperature_c: f32,
+    climate_temperature_gradient: vec2<f32>,
+) -> vec3<f32> {
+    var climate_atmosphere = atmosphere;
+    climate_atmosphere.pressure.gradient_m_s = atmosphere.pressure.climate_gradient_m_s;
+    climate_atmosphere.pressure.hessian_per_s = atmosphere.pressure.climate_hessian_per_s;
+    let air_temperature_c = weather_air_temperature_c_from_atmosphere(
+        atmosphere.temperature_anomaly.value,
+        atmosphere.climate,
+    );
+    let relative_humidity = atmosphere.water_vapor_g_kg
+        / water_vapor_saturation_capacity_g_kg(air_temperature_c, SEA_LEVEL_PRESSURE_HPA);
+    let condensation_level_m = CONDENSATION_LEVEL_M_PER_C
+        * max(air_temperature_c - dew_point_c(air_temperature_c, relative_humidity), 0.0);
+    let lifted_m = surface_air_lift(
+        air_temperature_c,
+        upper_air_temperature_c,
+        1013.25 + atmosphere.pressure.departure_hpa,
+        condensation_level_m,
+        resolved_surface_wind_gradient_at(position_m, climate_atmosphere.pressure),
+        surface_glide_conditions(climate_atmosphere, climate_temperature_gradient),
+    ).y;
+    let cloud = low_cloud(atmosphere.water_vapor_g_kg, air_temperature_c, max(lifted_m, 0.0));
+    return vec3<f32>(cloud.x, cloud.z, cloud.y);
 }
 
 // As `derive_weather` in crates/game/src/lib.rs lifts and glides surface air
@@ -2008,12 +2065,14 @@ fn surface_air_lift(
 const MIXED_LAYER_ENTRAINMENT_FLUX_RATIO: f32 = 0.2;
 
 // `wind_gradient` and `glide` are what `resolved_surface_wind_gradient_at` and
-// `surface_glide_conditions` return.
+// `surface_glide_conditions` return, and `deck` the cover and optical depth
+// that `climate_deck` returns.
 fn cloud_weather_from_atmosphere_and_upper_air(
     atmosphere: SurfaceAtmosphereSample,
-    upper_air_temperature: AtmosphereScalarField,
+    upper_air_temperature_c: f32,
     wind_gradient: vec2<f32>,
     glide: vec2<f32>,
+    deck: vec2<f32>,
 ) -> CloudWeatherSample {
     if environment_feature_visibility().w <= 0.0 {
         return CloudWeatherSample(
@@ -2054,10 +2113,11 @@ fn cloud_weather_from_atmosphere_and_upper_air(
     let instability = smoothstep(
         28.0,
         48.0,
-        air_temperature_c - upper_air_temperature.value,
+        air_temperature_c - upper_air_temperature_c,
     );
-    // Low pressure, pressure gradient, and fronts stand in for the deep ascent
-    // that the deck needs.
+    // Low pressure, pressure gradient, and fronts stand in for stratiform
+    // ascent in the stratiform index, which weakens cumulus organisation and
+    // softens deck edges.
     let pressure_lift = 1.0 - smoothstep(990.0, 1012.0, pressure.x);
     let gradient_lift = smoothstep(0.0002, 0.0015, length(pressure.yz));
     let frontal_lift = smoothstep(
@@ -2075,7 +2135,7 @@ fn cloud_weather_from_atmosphere_and_upper_air(
         * max(air_temperature_c - dew_point_c(air_temperature_c, relative_humidity), 0.0);
     let surface_lift = surface_air_lift(
         air_temperature_c,
-        upper_air_temperature.value,
+        upper_air_temperature_c,
         pressure.x,
         condensation_level_m,
         wind_gradient,
@@ -2104,10 +2164,10 @@ fn cloud_weather_from_atmosphere_and_upper_air(
         - 0.5 * weather_diurnal_temperature_range_c(atmosphere.climate)
             * atmosphere.climate.diurnal_temperature_factor;
     let height_500_hpa_m = DRY_AIR_SCALE_HEIGHT_M_PER_K
-        * (0.5 * (daily_mean_air_temperature_c + upper_air_temperature.value) + 273.15)
+        * (0.5 * (daily_mean_air_temperature_c + upper_air_temperature_c) + 273.15)
         * log(pressure.x / 500.0);
     let free_stability_c_per_m = DRY_ADIABATIC_LAPSE_RATE_C_PER_M
-        - (daily_mean_air_temperature_c - upper_air_temperature.value) / height_500_hpa_m;
+        - (daily_mean_air_temperature_c - upper_air_temperature_c) / height_500_hpa_m;
     var mixed_layer_top_m = height_500_hpa_m;
     if free_stability_c_per_m > 0.0 {
         mixed_layer_top_m = min(
@@ -2160,7 +2220,7 @@ fn cloud_weather_from_atmosphere_and_upper_air(
     ) * smoothstep(
         0.12,
         0.68,
-        smoothstep(28.0, 48.0, land_air_temperature_c - upper_air_temperature.value),
+        smoothstep(28.0, 48.0, land_air_temperature_c - upper_air_temperature_c),
     );
     let water_temperature_c = water_temperature_c_from_climate(atmosphere.climate);
     weather.sea_convection = smoothstep(-2.0, 0.0, water_temperature_c) * smoothstep(
@@ -2173,7 +2233,7 @@ fn cloud_weather_from_atmosphere_and_upper_air(
     // occupancy step.
     weather.regional = regional_cloud_drivers_from_atmosphere(
         atmosphere,
-        upper_air_temperature.broad_value,
+        deck,
         boundary_layer_stratus_cover(
             air_temperature_c,
             pressure.x,

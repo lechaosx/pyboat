@@ -598,11 +598,10 @@ fn humid_aerosol_optical_depth(relative_humidity: f32) -> f32 {
     return 0.046 / sqrt(deficit + 0.05 * exp(-deficit / 0.05));
 }
 
-// The washout weights stand in for rain scavenging aerosol.
+// The washout weights stand in for rain scavenging aerosol under the deck's
+// rain-capable share.
 fn regional_aerosol_optical_depth_at(regional: RegionalCloudDrivers) -> f32 {
-    let storm = regional.condensation
-        * regional.pressure_lift
-        * regional.instability;
+    let storm = rain_capable_share(regional.deck_cover, regional.deck_optical_thickness);
     return humid_aerosol_optical_depth(regional.relative_humidity)
         * (1.0 - 0.72 * smoothstep(0.25, 0.70, storm));
 }
