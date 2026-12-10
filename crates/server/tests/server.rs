@@ -13,6 +13,11 @@ use wtransport::error::ConnectionError;
 use wtransport::tls::Sha256Digest;
 use wtransport::{ClientConfig, Connection, Identity};
 
+// Tests name boats by join order and rely on where each spawns. Under this
+// seed, players 2 to 5 spawn about 8, 16, 24 and 32 m from player-1
+// whatever the join timing.
+const MATCH_SEED: u64 = 42;
+
 struct TestServer {
     address: std::net::SocketAddr,
     certificate_hash: Sha256Digest,
@@ -41,7 +46,11 @@ fn start_server() -> TestServer {
 fn start_server_with_world_geometry(world_geometry: WorldGeometry) -> TestServer {
     let (endpoint, certificate_hash) = server_endpoint();
     let address = endpoint.local_addr().unwrap();
-    let task = tokio::spawn(server::serve_with_world_geometry(endpoint, world_geometry));
+    let task = tokio::spawn(server::serve_with_world_geometry(
+        endpoint,
+        world_geometry,
+        MATCH_SEED,
+    ));
     TestServer {
         address,
         certificate_hash,
