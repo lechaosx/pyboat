@@ -435,6 +435,64 @@ fn resolved_pressure_is_dominated_by_broad_structure() {
     );
 }
 
+/// Coriolis grows with latitude, so the same wind needs a steeper pressure
+/// gradient poleward: sea-level pressure spreads several times wider in the
+/// storm tracks than in the tropics, enough for lows below 980 hPa.
+#[test]
+fn sea_level_pressure_spreads_more_in_the_storm_tracks_than_in_the_tropics() {
+    let world = WorldGeometry::default();
+    let deviation_and_deepest = |latitudes_degrees: [f32; 4]| {
+        let mut pressures_hpa = Vec::new();
+        for seed in 0..32 {
+            for tick in [0, 7_654_321, 15_308_642, 22_962_963] {
+                for latitude_degrees in latitudes_degrees {
+                    let y = latitude_degrees / 180.0 * (world.height_m() as f32);
+                    for x_index in 0..16 {
+                        let x = (x_index as f32 / 16.0 - 0.5) * (world.width_m() as f32);
+                        pressures_hpa.push(
+                            procedural_atmosphere_primary_in_world(
+                                world,
+                                seed,
+                                tick,
+                                Vector::new(x, y),
+                            )
+                            .pressure_hpa,
+                        );
+                    }
+                }
+            }
+        }
+        let count = pressures_hpa.len() as f32;
+        let mean = pressures_hpa.iter().sum::<f32>() / count;
+        let variance = pressures_hpa
+            .iter()
+            .map(|pressure| (pressure - mean).powi(2))
+            .sum::<f32>()
+            / count;
+        (
+            variance.sqrt(),
+            pressures_hpa.into_iter().fold(f32::INFINITY, f32::min),
+        )
+    };
+    let (tropical_deviation_hpa, _) = deviation_and_deepest([-7.5, -2.5, 2.5, 7.5]);
+    let (storm_track_deviation_hpa, storm_track_deepest_hpa) =
+        deviation_and_deepest([-55.0, -45.0, 45.0, 55.0]);
+
+    assert!(
+        (1.5..4.0).contains(&tropical_deviation_hpa),
+        "tropical pressure standard deviation {tropical_deviation_hpa} hPa",
+    );
+    assert!(
+        storm_track_deviation_hpa > 2.5 * tropical_deviation_hpa,
+        "storm-track pressure standard deviation {storm_track_deviation_hpa} hPa against \
+         {tropical_deviation_hpa} hPa in the tropics",
+    );
+    assert!(
+        storm_track_deepest_hpa < 980.0,
+        "deepest storm-track pressure {storm_track_deepest_hpa} hPa",
+    );
+}
+
 #[test]
 fn procedural_wind_has_a_local_prevailing_direction_without_a_worldwide_one() {
     let position_m = Vector::new(12.0, -7.0);

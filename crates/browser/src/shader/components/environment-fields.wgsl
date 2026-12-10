@@ -7,9 +7,9 @@
 // Three later layers hold the cumulus and deck drivers and the ground-sky
 // bounce conditions on the cloud weather lattice, which
 // `scene.cloud_weather_grid_m` places the same way. Layers are rgba32float
-// because pressure potentials exceed half-float range and temperature-noise
-// gradients fall into half-float subnormals. WebGPU does not guarantee filtering of 32-bit float
-// textures, so reconstruction blends four loaded texels.
+// because temperature-noise gradients fall into half-float subnormals. WebGPU
+// does not guarantee filtering of 32-bit float textures, so reconstruction
+// blends four loaded texels.
 @group(0) @binding(1)
 var environment_fields: texture_2d_array<f32>;
 
@@ -54,9 +54,9 @@ fn environment_field_layers(
     let temperature = sample.atmosphere.temperature;
     return array<vec4<f32>, ENVIRONMENT_FIELD_LAYERS>(
         vec4<f32>(
-            pressure.potential_m2_s,
+            pressure.departure_hpa,
             pressure.gradient_m_s,
-            pressure.climate_potential_m2_s,
+            pressure.climate_departure_hpa,
         ),
         vec4<f32>(pressure.synoptic_gradient_m_s, sample.upper_air_temperature),
         vec4<f32>(
@@ -80,19 +80,21 @@ fn environment_field_sample_from_layers(
     return EnvironmentFieldSample(
         AtmosphereNoiseSample(
             // The stored pressure omits the surface-gust band, the Hessian,
-            // and the broad-synoptic gradient and per-band potentials, which
-            // only the stored wind gradient and diagnostics read, through
-            // direct evaluation.
+            // and the broad-synoptic gradient and potentials, which only the
+            // stored wind gradient and diagnostics read, through direct
+            // evaluation.
             PressureFieldSample(
-                layers[0].x,
+                0.0,
                 layers[0].yz,
                 vec3<f32>(0.0),
                 layers[1].xy,
                 vec2<f32>(0.0),
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                layers[0].x,
                 layers[0].w,
-                0.0,
-                0.0,
-                0.0,
             ),
             TerrainNoiseSample(layers[2].x, layers[2].yz),
             layers[2].w,

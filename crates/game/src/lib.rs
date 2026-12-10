@@ -301,6 +301,9 @@ fn periodic_simplex_effective_wavelengths(
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AtmospherePrimary {
     pub pressure_hpa: f32,
+    /// The resolved wind's pressure gradient, the pressure potential's on a
+    /// fixed scale, as is the synoptic gradient below. `pressure_hpa`'s own
+    /// gradient differs, growing with latitude.
     pub pressure_gradient_hpa_per_m: Vector,
     pub synoptic_pressure_gradient_hpa_per_m: Vector,
     pub surface_gust_signal: f32,
@@ -480,6 +483,7 @@ struct OceanQuery {
     position_m: Vector,
     celestial: CelestialConditions,
     weather: ProceduralWeather,
+    pressure_potential_m2_s: f64,
     tidal_sample: TidalSample,
     water_height_m: f32,
     wave_forcing: OceanWaveForcing,
@@ -2288,7 +2292,7 @@ fn world_environment_and_hull_fit(
     let scalar_time = scalar_field_time_coordinates_interpolated(tick, tick_fraction);
     let vector_time =
         vector_field_time_coordinates_interpolated(world_geometry, tick, tick_fraction);
-    let primary = procedural_atmosphere_primary_with_conditions(
+    let (primary, pressure_potential_m2_s) = procedural_atmosphere_primary_with_conditions(
         world_geometry,
         match_seed,
         position_m,
@@ -2358,6 +2362,7 @@ fn world_environment_and_hull_fit(
         position_m,
         celestial,
         weather,
+        pressure_potential_m2_s,
         tidal_sample,
         water_height_m,
         wave_forcing,
@@ -2451,8 +2456,7 @@ fn procedural_current_velocity_m_s(query: OceanQuery) -> Vector {
                 0.0,
                 basin_squared * gyre.value as f32 * hemisphere_gradient_y_per_m,
             ));
-    let pressure_potential_m2_s = f64::from(query.weather.primary.pressure_hpa - 1013.25)
-        * f64::from(PRESSURE_WIND_SCALE_M_S_PER_HPA_PER_M);
+    let pressure_potential_m2_s = query.pressure_potential_m2_s;
     let pressure_gradient_m_s =
         query.weather.primary.pressure_gradient_hpa_per_m * PRESSURE_WIND_SCALE_M_S_PER_HPA_PER_M;
     let pressure_envelope = basin_squared * hemisphere;
@@ -2606,7 +2610,8 @@ pub fn procedural_weather(
             celestial,
             scalar_time,
             vector_time,
-        ),
+        )
+        .0,
         climate,
         celestial,
     )
@@ -2631,6 +2636,7 @@ pub fn procedural_atmosphere_primary(
         scalar_time,
         vector_time,
     )
+    .0
 }
 
 // Calibrated from 2011–2020 NASA POWER/MERRA-2 hourly RH2M and T2M at eight
@@ -2660,6 +2666,8 @@ const WATER_VAPOR_SATURATION_RATIO_DEVIATION: [f32; 10] = [
 ];
 const WATER_VAPOR_NOISE_DEVIATION: f32 = 0.191;
 
+/// The primary atmosphere, and the pressure potential that also drives the
+/// ocean currents.
 fn procedural_atmosphere_primary_with_conditions(
     world_geometry: WorldGeometry,
     match_seed: u64,
@@ -2668,7 +2676,7 @@ fn procedural_atmosphere_primary_with_conditions(
     celestial: CelestialConditions,
     scalar_time: ScalarFieldTimeCoordinates,
     vector_time: VectorFieldTimeCoordinates,
-) -> AtmospherePrimary {
+) -> (AtmospherePrimary, f64) {
     let pressure = procedural_pressure_sample_at_time(
         world_geometry,
         match_seed,
@@ -2727,9 +2735,9 @@ fn procedural_atmosphere_primary_with_conditions(
             * (0.72 + 0.65 * (DECK_WATER_VAPOR_NOISE_SCALE * broad_water_vapor_noise) as f32))
             .max(0.0);
 
-    AtmospherePrimary {
-        pressure_hpa: 1013.25
-            + pressure.potential_m2_s as f32 / PRESSURE_WIND_SCALE_M_S_PER_HPA_PER_M,
+    let pressure_hpa_per_potential = pressure_hpa_per_potential_m2_s(latitude_degrees);
+    let primary = AtmospherePrimary {
+        pressure_hpa: 1013.25 + pressure.potential_m2_s as f32 * pressure_hpa_per_potential,
         pressure_gradient_hpa_per_m: pressure.gradient_m_s / PRESSURE_WIND_SCALE_M_S_PER_HPA_PER_M,
         synoptic_pressure_gradient_hpa_per_m: pressure.synoptic_gradient_m_s
             / PRESSURE_WIND_SCALE_M_S_PER_HPA_PER_M,
@@ -2747,15 +2755,15 @@ fn procedural_atmosphere_primary_with_conditions(
             position_m,
         ),
         regional: RegionalAtmosphere {
-            pressure_hpa: 1013.25
-                + pressure.climate_potential_m2_s / PRESSURE_WIND_SCALE_M_S_PER_HPA_PER_M,
+            pressure_hpa: 1013.25 + pressure.climate_potential_m2_s * pressure_hpa_per_potential,
             air_temperature_anomaly_c: surface_temperature.broad_value,
             water_vapor_g_kg: regional_water_vapor_g_kg,
             air_temperature_500_hpa_c: climate_500_hpa_temperature_c
                 + SURFACE_AIR_MASS_COUPLING_500_HPA * surface_temperature.broad_value
                 + INDEPENDENT_AIR_TEMPERATURE_500_HPA_RANGE_C * broad_upper_air_noise as f32,
         },
-    }
+    };
+    (primary, pressure.potential_m2_s)
 }
 
 /// The meridional gradient of `marine_air_climate_c` at `position_m`, whose
@@ -3161,6 +3169,27 @@ fn cross_isobar_turning(latitude_rad: f32) -> (f32, f32, f32) {
         friction_per_s * 2.0 * EARTH_ROTATION_RATE_RAD_S * latitude_rad.cos()
             / (turning_rate_per_s * turning_rate_per_s),
     )
+}
+
+// Physical: the standard atmosphere's sea-level air density.
+const SEA_LEVEL_AIR_DENSITY_KG_M3: f32 = 1.225;
+const WEATHER_SYSTEM_REDUCTION: f32 = 625.0;
+
+/// The sea-level pressure departure in hPa per m²/s of pressure potential at
+/// `latitude_degrees`.
+pub fn pressure_hpa_per_potential_m2_s(latitude_degrees: f32) -> f32 {
+    // The slab boundary layer of `cross_isobar_turning` balances the pressure
+    // gradient against Coriolis and friction, so on Earth it needs a gradient
+    // of ρ·√(f² + r²)·|u| to drive the wind |u| that the potential's gradient
+    // sets, across the Earth system each pressure band stands for under the
+    // world's 1:625 reduction.
+    let coriolis_per_s =
+        2.0 * EARTH_ROTATION_RATE_RAD_S * libm::sinf(latitude_degrees.to_radians());
+    let friction_per_s = BOUNDARY_LAYER_FRICTION_VELOCITY_M_S / BOUNDARY_LAYER_DEPTH_M;
+    SEA_LEVEL_AIR_DENSITY_KG_M3
+        * libm::hypotf(coriolis_per_s, friction_per_s)
+        * WEATHER_SYSTEM_REDUCTION
+        / 100.0
 }
 
 pub fn procedural_terrain_elevation_m(

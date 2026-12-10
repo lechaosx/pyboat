@@ -13,6 +13,10 @@ struct PressureFieldSample {
     synoptic_potential_m2_s: f32,
     local_potential_m2_s: f32,
     surface_gust_signal: f32,
+    // Sea-level pressure's departure from its mean, and the climate
+    // potential's share of it.
+    departure_hpa: f32,
+    climate_departure_hpa: f32,
 }
 
 struct SurfaceClimateSample {
@@ -239,6 +243,8 @@ fn procedural_pressure_sample_filtered_bands(
     sample.synoptic_potential_m2_s = 0.0;
     sample.local_potential_m2_s = 0.0;
     sample.surface_gust_signal = 0.0;
+    sample.departure_hpa = 0.0;
+    sample.climate_departure_hpa = 0.0;
     for (var band = first_band; band < band_count; band++) {
         let zonal_wavelength_m = zonal_wavelengths_m[band];
         let meridional_wavelength_m = select(
@@ -345,6 +351,9 @@ fn procedural_pressure_sample_filtered_bands(
     sample.hessian_per_s.z += 6.0 * 3.1 * cos(zonal_phase) * latitude_gradient_rad_per_m;
     sample.synoptic_gradient_m_s += zonal_gradient_m_s;
     sample.broad_synoptic_gradient_m_s += zonal_gradient_m_s;
+    let hpa_per_potential = pressure_hpa_per_potential_m2_s(degrees(latitude_rad));
+    sample.departure_hpa = hpa_per_potential * sample.potential_m2_s;
+    sample.climate_departure_hpa = hpa_per_potential * sample.climate_potential_m2_s;
     return sample;
 }
 
@@ -381,15 +390,27 @@ fn procedural_pressure_sample_with_surface_gust(position_m: vec2<f32>) -> Pressu
 fn pressure_at(position_m: vec2<f32>) -> vec3<f32> {
     let pressure = procedural_pressure_sample_without_surface_gust(position_m);
     return vec3<f32>(
-        1013.25 + pressure.potential_m2_s / 6000.0,
+        1013.25 + pressure.departure_hpa,
         pressure.gradient_m_s / 6000.0,
     );
 }
 
-// Mirror the slab turning of `cross_isobar_turning` in
-// crates/game/src/lib.rs, which records its sources.
+// Mirror the slab turning of `cross_isobar_turning` and the pressure scale of
+// `pressure_hpa_per_potential_m2_s` in crates/game/src/lib.rs, which record
+// their sources.
 const EARTH_ROTATION_RATE_RAD_S: f32 = 7.292e-5;
 const BOUNDARY_LAYER_FRICTION_VELOCITY_M_S: f32 = 0.018;
+const SEA_LEVEL_AIR_DENSITY_KG_M3: f32 = 1.225;
+const WEATHER_SYSTEM_REDUCTION: f32 = 625.0;
+
+fn pressure_hpa_per_potential_m2_s(latitude_degrees: f32) -> f32 {
+    let coriolis_per_s = 2.0 * EARTH_ROTATION_RATE_RAD_S * sin(radians(latitude_degrees));
+    let friction_per_s = BOUNDARY_LAYER_FRICTION_VELOCITY_M_S / BOUNDARY_LAYER_DEPTH_M;
+    return SEA_LEVEL_AIR_DENSITY_KG_M3
+        * length(vec2<f32>(coriolis_per_s, friction_per_s))
+        * WEATHER_SYSTEM_REDUCTION
+        / 100.0;
+}
 
 fn wind_from_pressure_gradient(
     pressure_gradient_hpa_per_m: vec2<f32>,
@@ -875,6 +896,8 @@ fn atmosphere_noise_sample_at(position_m: vec2<f32>) -> AtmosphereNoiseSample {
             0.0,
             0.0,
             0.0,
+            0.0,
+            0.0,
         ),
         TerrainNoiseSample(0.0, vec2<f32>(0.0)),
         0.0,
@@ -912,6 +935,8 @@ fn surface_atmosphere_sample_from_noise(
         vec3<f32>(0.0),
         vec2<f32>(0.0),
         vec2<f32>(0.0),
+        0.0,
+        0.0,
         0.0,
         0.0,
         0.0,
@@ -1831,7 +1856,7 @@ fn initialize_surface_tide_value() {
 
 fn regional_cloud_drivers_from_fields(
     climate: SurfaceClimateSample,
-    broad_pressure_potential_m2_s: f32,
+    broad_pressure_departure_hpa: f32,
     broad_surface_temperature_anomaly_c: f32,
     broad_water_vapor_g_kg: f32,
     broad_upper_air_temperature_c: f32,
@@ -1859,7 +1884,7 @@ fn regional_cloud_drivers_from_fields(
         + broad_surface_temperature_anomaly_c;
     let relative_humidity = regional_water_vapor_g_kg
         / water_vapor_saturation_capacity_g_kg(regional_air_temperature_c, SEA_LEVEL_PRESSURE_HPA);
-    let broad_pressure_hpa = 1013.25 + broad_pressure_potential_m2_s / 6000.0;
+    let broad_pressure_hpa = 1013.25 + broad_pressure_departure_hpa;
     return RegionalCloudDrivers(
         relative_humidity,
         smoothstep(0.45, 0.95, relative_humidity),
@@ -1882,7 +1907,7 @@ fn regional_cloud_drivers_from_atmosphere(
 ) -> RegionalCloudDrivers {
     return regional_cloud_drivers_from_fields(
         atmosphere.climate,
-        atmosphere.pressure.climate_potential_m2_s,
+        atmosphere.pressure.climate_departure_hpa,
         atmosphere.broad_temperature_anomaly_c,
         atmosphere.broad_water_vapor_g_kg,
         broad_upper_air_temperature_c,
@@ -1951,7 +1976,7 @@ fn cloud_weather_from_atmosphere_and_upper_air(
     }
     let pressure_sample = atmosphere.pressure;
     let pressure = vec3<f32>(
-        1013.25 + pressure_sample.potential_m2_s / 6000.0,
+        1013.25 + pressure_sample.departure_hpa,
         pressure_sample.gradient_m_s / 6000.0,
     );
     let surface_anomaly = atmosphere.temperature_anomaly;

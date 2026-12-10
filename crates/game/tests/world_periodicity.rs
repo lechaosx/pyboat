@@ -1,6 +1,6 @@
 use game::{
     AtmospherePrimary, PeriodicNoiseBasis, ProceduralWeather, periodic_noise_octave_diagnostic,
-    procedural_atmosphere_primary, procedural_match_environment,
+    pressure_hpa_per_potential_m2_s, procedural_atmosphere_primary, procedural_match_environment,
     procedural_solid_surface_elevation_m, procedural_terrain_elevation_m,
     procedural_tidal_conditions, procedural_unsheltered_wind_velocity_m_s,
     procedural_water_depth_m, procedural_water_height_m, procedural_weather,
@@ -105,8 +105,17 @@ fn assert_primary_close(left: AtmospherePrimary, right: AtmospherePrimary) {
     assert_close(left.water_vapor_g_kg, right.water_vapor_g_kg, 1.0e-5);
 }
 
-fn assert_primary_seam_close(left: AtmospherePrimary, right: AtmospherePrimary) {
-    assert_close(left.pressure_hpa, right.pressure_hpa, 0.002);
+fn assert_primary_seam_close(
+    left: AtmospherePrimary,
+    right: AtmospherePrimary,
+    latitude_degrees: f32,
+) {
+    // 12 m²/s of pressure potential.
+    assert_close(
+        left.pressure_hpa,
+        right.pressure_hpa,
+        12.0 * pressure_hpa_per_potential_m2_s(latitude_degrees),
+    );
     assert_vector_close(
         left.pressure_gradient_hpa_per_m,
         right.pressure_gradient_hpa_per_m,
@@ -135,8 +144,12 @@ fn assert_primary_seam_close(left: AtmospherePrimary, right: AtmospherePrimary) 
     assert_close(left.water_vapor_g_kg, right.water_vapor_g_kg, 0.01);
 }
 
-fn assert_weather_seam_close(left: ProceduralWeather, right: ProceduralWeather) {
-    assert_primary_seam_close(left.primary, right.primary);
+fn assert_weather_seam_close(
+    left: ProceduralWeather,
+    right: ProceduralWeather,
+    latitude_degrees: f32,
+) {
+    assert_primary_seam_close(left.primary, right.primary, latitude_degrees);
     assert_close(
         left.surface_air_temperature_c,
         right.surface_air_temperature_c,
@@ -317,13 +330,16 @@ fn authoritative_fields_approach_each_seam_from_both_sides() {
 }
 
 fn assert_field_sides_close(world: WorldGeometry, seed: u64, tick: u64, low: Vector, high: Vector) {
+    let latitude_degrees = world.latitude_degrees(f64::from(low.y)) as f32;
     assert_primary_seam_close(
         procedural_atmosphere_primary(world, seed, tick, low),
         procedural_atmosphere_primary(world, seed, tick, high),
+        latitude_degrees,
     );
     assert_weather_seam_close(
         procedural_weather(world, seed, tick, low),
         procedural_weather(world, seed, tick, high),
+        latitude_degrees,
     );
     let time_seconds = tick as f64 / 60.0;
     assert_close(

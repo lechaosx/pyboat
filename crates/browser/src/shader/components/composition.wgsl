@@ -299,13 +299,13 @@ fn ground_wet_share(
 // linearly in its logarithm, to all of it at ISCCP's thick class, 23, which
 // holds nimbostratus and deep convection (Rossow and Schiffer 1999, Bull. Am.
 // Meteorol. Soc. 80). Calibrated so that the rain-capable share of the
-// weather equals the share where the cloud scheme rains, 10.0%: over the whole
+// weather equals the share where the cloud scheme rains, 10.1%: over the whole
 // default world at 128 by 128 points, at eight clocks 3.37 days apart from
-// 37 s, `lighting_weather_wetness_calibration` gave 14.2. Compromise: the
+// 37 s, `lighting_weather_wetness_calibration` gave 19.0. Compromise: the
 // proxy reads the whole canopy, the boundary layer's waterless stratus
 // included, since reading the deck apart from it costs the scene shader
 // registers.
-const RAIN_CAPABLE_OPTICAL_DEPTH: f32 = 14.2;
+const RAIN_CAPABLE_OPTICAL_DEPTH: f32 = 19.0;
 const THICK_CLOUD_OPTICAL_DEPTH: f32 = 23.0;
 // How far clear nights cool the ground below the air: within the 2-6 K that
 // the grass minimum falls below the screen's air on clear nights (Vieira
