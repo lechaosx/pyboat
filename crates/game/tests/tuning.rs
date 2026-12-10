@@ -1,9 +1,10 @@
 use std::collections::{HashMap, VecDeque};
 
 use game::{
-    AtmospherePrimary, CelestialConditions, ClimateConditions, TidalConditions, celestial_lighting,
-    celestial_lighting_at_height, climate_surface, current_500_hpa_air_temperature_c,
-    current_air_temperature_c, derive_weather, dinghy_parameters, match_environment, moon_phase,
+    AtmospherePrimary, CelestialConditions, ClimateConditions, ClimatePressureBand,
+    TidalConditions, celestial_lighting, celestial_lighting_at_height, climate_surface,
+    current_500_hpa_air_temperature_c, current_air_temperature_c, derive_weather,
+    dinghy_parameters, match_environment, moon_phase,
     procedural_atmosphere_primary as procedural_atmosphere_primary_in_world,
     procedural_cloud_cover as procedural_cloud_cover_in_world, procedural_ground_elevation_m,
     procedural_match_environment as procedural_match_environment_in_world,
@@ -236,7 +237,7 @@ fn significant_gusts_require_mean_wind_or_moist_convection() {
         surface_wind_convergence_per_s: 0.0,
         surface_wind_strain_per_s: 0.0,
         climate_air_temperature_gradient_c_per_m: Vector::ZERO,
-        regional: Default::default(),
+        climate_band: Default::default(),
     };
 
     let weather = derive_weather_at_surface_temperature(primary, 20.0);
@@ -262,7 +263,7 @@ fn mechanical_gusts_follow_and_scale_with_mean_surface_wind() {
         surface_wind_convergence_per_s: 0.0,
         surface_wind_strain_per_s: 0.0,
         climate_air_temperature_gradient_c_per_m: Vector::ZERO,
-        regional: Default::default(),
+        climate_band: Default::default(),
     };
     let strong = AtmospherePrimary {
         pressure_gradient_hpa_per_m: 2.0 * weak.pressure_gradient_hpa_per_m,
@@ -301,7 +302,7 @@ fn moist_convection_mixes_faster_upper_wind_into_surface_gusts() {
         surface_wind_convergence_per_s: 0.0,
         surface_wind_strain_per_s: 0.0,
         climate_air_temperature_gradient_c_per_m: Vector::ZERO,
-        regional: Default::default(),
+        climate_band: Default::default(),
     };
     let convective = AtmospherePrimary {
         surface_wind_convergence_per_s: 0.01,
@@ -346,7 +347,7 @@ fn convective_gusts_change_continuously_through_freezing() {
         surface_wind_convergence_per_s: 0.001,
         surface_wind_strain_per_s: 0.003,
         climate_air_temperature_gradient_c_per_m: Vector::ZERO,
-        regional: Default::default(),
+        climate_band: Default::default(),
     };
     let gust = |surface_air_temperature_c| {
         derive_weather_at_surface_temperature(primary, surface_air_temperature_c)
@@ -884,7 +885,7 @@ fn pressure_gradient_drives_nearly_isobaric_surface_wind() {
         surface_wind_convergence_per_s: 0.0,
         surface_wind_strain_per_s: 0.0,
         climate_air_temperature_gradient_c_per_m: Vector::ZERO,
-        regional: Default::default(),
+        climate_band: Default::default(),
     };
 
     let wind = derive_weather_at_surface_temperature(primary, 20.0).wind_velocity_m_s;
@@ -914,7 +915,7 @@ fn coriolis_reverses_pressure_driven_circulation_between_hemispheres() {
         surface_wind_convergence_per_s: 0.0,
         surface_wind_strain_per_s: 0.0,
         climate_air_temperature_gradient_c_per_m: Vector::ZERO,
-        regional: Default::default(),
+        climate_band: Default::default(),
     };
     let climate = ClimateConditions {
         annual_mean_air_temperature_c: 20.0,
@@ -963,7 +964,7 @@ fn pressure_driven_turning_weakens_continuously_from_the_equator_to_the_poles() 
         surface_wind_convergence_per_s: 0.0,
         surface_wind_strain_per_s: 0.0,
         climate_air_temperature_gradient_c_per_m: Vector::ZERO,
-        regional: Default::default(),
+        climate_band: Default::default(),
     };
     let climate = ClimateConditions {
         annual_mean_air_temperature_c: 20.0,
@@ -1012,7 +1013,7 @@ fn horizontal_temperature_gradient_produces_vertical_wind_shear() {
         surface_wind_convergence_per_s: 0.0,
         surface_wind_strain_per_s: 0.0,
         climate_air_temperature_gradient_c_per_m: Vector::ZERO,
-        regional: Default::default(),
+        climate_band: Default::default(),
     };
     let sheared = AtmospherePrimary {
         local_temperature_gradient_c_per_m: Vector::new(0.0004, 0.0),
@@ -1050,7 +1051,7 @@ fn moisture_increases_humidity_clouds_and_rain_without_overriding_the_result() {
         surface_wind_convergence_per_s: 0.0,
         surface_wind_strain_per_s: 0.0,
         climate_air_temperature_gradient_c_per_m: Vector::ZERO,
-        regional: Default::default(),
+        climate_band: Default::default(),
     };
     let moist = AtmospherePrimary {
         water_vapor_g_kg: 28.0,
@@ -1091,7 +1092,7 @@ fn low_cloud_weather_at(
             surface_wind_convergence_per_s: 1.0,
             surface_wind_strain_per_s: 0.0,
             climate_air_temperature_gradient_c_per_m: Vector::ZERO,
-            regional: Default::default(),
+            climate_band: Default::default(),
         }
     } else {
         AtmospherePrimary {
@@ -1106,7 +1107,7 @@ fn low_cloud_weather_at(
             surface_wind_convergence_per_s: -1.0,
             surface_wind_strain_per_s: 0.0,
             climate_air_temperature_gradient_c_per_m: Vector::ZERO,
-            regional: Default::default(),
+            climate_band: Default::default(),
         }
     };
     let weather = derive_weather_at_surface_temperature(primary, surface_air_temperature_c);
@@ -1277,6 +1278,49 @@ fn capped_boundary_layer_stratus_grows_with_the_inversion_and_vanishes_without_o
     );
 }
 
+/// The regional deck is the cloud of the surface air that the climate
+/// pressure band lifts: humid air it lifts past its condensation level is
+/// decked over even where the finer bands' air sinks, and cold, humid air it
+/// does not lift has no deck beside its stratus.
+#[test]
+fn the_deck_forms_where_the_climate_band_lifts_air_past_its_condensation_level() {
+    let deck_cover = |surface_air_temperature_c: f32, climate_convergence_per_s: f32| {
+        let saturation_g_kg =
+            10.0 / low_cloud_weather_at(false, 10.0, surface_air_temperature_c).relative_humidity;
+        let weather = derive_weather_at_surface_temperature(
+            AtmospherePrimary {
+                pressure_hpa: 1020.0,
+                pressure_gradient_hpa_per_m: Vector::ZERO,
+                synoptic_pressure_gradient_hpa_per_m: Vector::ZERO,
+                surface_gust_signal: 0.0,
+                surface_air_temperature_anomaly_c: 0.0,
+                air_temperature_500_hpa_c: surface_air_temperature_c - 30.0,
+                local_temperature_gradient_c_per_m: Vector::ZERO,
+                water_vapor_g_kg: 0.9 * saturation_g_kg,
+                surface_wind_convergence_per_s: -1.0,
+                surface_wind_strain_per_s: 0.0,
+                climate_air_temperature_gradient_c_per_m: Vector::ZERO,
+                climate_band: ClimatePressureBand {
+                    pressure_gradient_hpa_per_m: Vector::ZERO,
+                    surface_wind_convergence_per_s: climate_convergence_per_s,
+                    surface_wind_strain_per_s: 0.0,
+                },
+            },
+            surface_air_temperature_c,
+        );
+        // The sinking air's own low cover is the stratus alone, which the
+        // canopy joins to the deck at random overlap.
+        1.0 - (1.0 - weather.upper_cloudiness) / (1.0 - weather.cloudiness)
+    };
+    let lifted = deck_cover(10.0, 1.0);
+    let cold = deck_cover(-5.0, -1.0);
+
+    assert!(
+        lifted > 0.9 && cold < 0.01,
+        "deck {lifted} over air the climate band lifts, {cold} over cold air it does not",
+    );
+}
+
 /// Air advancing from warmer toward colder air glides up the sloping
 /// isentropes and air advancing toward warmer air glides down them, whether
 /// the gradient is the weather's or the climate's.
@@ -1297,7 +1341,7 @@ fn warm_advection_lifts_surface_air_and_cold_advection_lowers_it() {
                 surface_wind_convergence_per_s: 0.0,
                 surface_wind_strain_per_s: 0.0,
                 climate_air_temperature_gradient_c_per_m: climate_gradient_c_per_m,
-                regional: Default::default(),
+                climate_band: Default::default(),
             },
             20.0,
         )
@@ -1342,7 +1386,7 @@ fn saturated_air_advancing_toward_colder_air_rises_past_the_boundary_layer() {
         surface_wind_convergence_per_s: 0.0,
         surface_wind_strain_per_s: 0.0,
         climate_air_temperature_gradient_c_per_m: Vector::ZERO,
-        regional: Default::default(),
+        climate_band: Default::default(),
     };
     let rain = |air_temperature_500_hpa_c| {
         derive_weather_at_surface_temperature(
@@ -1406,7 +1450,7 @@ fn weak_convergence_lifts_surface_air_less_than_strong_convergence() {
                 surface_wind_convergence_per_s: convergence_per_s,
                 surface_wind_strain_per_s: 0.5 * convergence_per_s,
                 climate_air_temperature_gradient_c_per_m: Vector::ZERO,
-                regional: Default::default(),
+                climate_band: Default::default(),
             },
             20.0,
         )
@@ -1646,7 +1690,7 @@ fn surface_relative_humidity_takes_published_saturation_over_water_and_ice() {
             surface_wind_convergence_per_s: 0.0,
             surface_wind_strain_per_s: 0.0,
             climate_air_temperature_gradient_c_per_m: Vector::ZERO,
-            regional: Default::default(),
+            climate_band: Default::default(),
         };
         let weather = derive_weather_at_surface_temperature(primary, temperature_c);
         let model_g_kg = primary.water_vapor_g_kg / weather.relative_humidity;
@@ -3336,7 +3380,7 @@ fn day_night_temperature_changes_precipitation() {
         surface_wind_convergence_per_s: 0.01,
         surface_wind_strain_per_s: 0.0,
         climate_air_temperature_gradient_c_per_m: Vector::ZERO,
-        regional: Default::default(),
+        climate_band: Default::default(),
     };
     let night = derive_weather(primary, climate, conditions(0.125));
     let afternoon = derive_weather(primary, climate, conditions(0.625));

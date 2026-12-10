@@ -15,35 +15,8 @@ fn regional_canopy_conditions_from_drivers(
     if environment_feature_visibility().w <= 0.0 {
         return RegionalCanopyConditions(0.0, 0.0);
     }
-    let condensation = drivers.condensation;
-    let pressure_lift = drivers.pressure_lift;
-    let instability = drivers.instability;
-    let cloud_potential = 0.55 * condensation
-        + 0.25 * pressure_lift
-        + 0.20 * condensation * instability;
-    let sky_fraction = smoothstep(0.30, 0.88, cloud_potential);
-    let storm_depth = smoothstep(
-        0.15,
-        0.45,
-        condensation * pressure_lift * instability,
-    );
-    // An adiabatic cloud's optical depth grows as its depth to the 5/3 power
-    // (Brenguier et al. 2000, J. Atmos. Sci. 57). Weak forcing leaves veils
-    // below the ISCCP thin-cloud limit of 3.6 (Rossow and Schiffer 1999, Bull.
-    // Am. Meteorol. Soc. 80), and Kasten and Czeplak (1980, Solar Energy 24)
-    // measured a quarter of clear-sky light under eight oktas, the overcast
-    // these depths are set against.
-    // Compromise: no cloud-water or deck-depth model. The stratiform index
-    // stands in for deck depth, its weights for how much broad ascent,
-    // humidity, and moist instability each deepen a deck, so the 5/3 power
-    // assumes the index grows in proportion to it; 30, in ISCCP's thick class
-    // with nimbostratus and stratus, stands in for the depth of full
-    // stratiform forcing, and 70 for the water of deep convection.
-    let stratiform = 0.30 * condensation
-        + 0.42 * pressure_lift
-        + 0.28 * condensation * instability;
-    let deck_optical_thickness = 30.0 * pow(max(stratiform, 1e-6), 5.0 / 3.0)
-        + 70.0 * storm_depth;
+    let sky_fraction = drivers.deck_cover;
+    let deck_optical_thickness = drivers.deck_optical_thickness;
     // The boundary layer's stratus overlaps the deck at random, and where the
     // two overlap their depths add, so the canopy's mean depth over its cloudy
     // part weights each layer by its own cover.

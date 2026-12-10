@@ -27,23 +27,34 @@ struct EnvironmentFieldSample {
     // return them.
     wind_gradient: vec2<f32>,
     glide: vec2<f32>,
-    upper_air_temperature: vec2<f32>,
+    upper_air_temperature: f32,
     tide: SurfaceTideSample,
+    // The cover and optical depth that `climate_deck` returns.
+    deck: vec2<f32>,
 }
 
 fn procedural_environment_field_sample(position_m: vec2<f32>) -> EnvironmentFieldSample {
     let atmosphere = atmosphere_noise_sample_at(position_m);
     let upper_air_temperature = upper_air_temperature_500_hpa_noise_at(position_m);
     let surface = surface_atmosphere_sample_from_noise(position_m, atmosphere);
+    let climate_temperature_gradient =
+        climate_air_temperature_gradient_at(position_m, surface.climate);
     return EnvironmentFieldSample(
         atmosphere,
         resolved_surface_wind_gradient_at(position_m, atmosphere.pressure),
-        surface_glide_conditions(
-            surface,
-            climate_air_temperature_gradient_at(position_m, surface.climate),
-        ),
+        surface_glide_conditions(surface, climate_temperature_gradient),
         upper_air_temperature,
         surface_tide_sample_at(position_m),
+        climate_deck(
+            position_m,
+            surface,
+            upper_air_temperature_500_hpa_c_from_noise(
+                surface.temperature_anomaly.value,
+                surface.climate,
+                upper_air_temperature,
+            ),
+            climate_temperature_gradient,
+        ).xy,
     );
 }
 
@@ -53,12 +64,12 @@ fn environment_field_layers(
     let pressure = sample.atmosphere.pressure;
     let temperature = sample.atmosphere.temperature;
     return array<vec4<f32>, ENVIRONMENT_FIELD_LAYERS>(
+        vec4<f32>(pressure.departure_hpa, pressure.gradient_m_s, sample.deck.x),
         vec4<f32>(
-            pressure.departure_hpa,
-            pressure.gradient_m_s,
-            pressure.climate_departure_hpa,
+            pressure.synoptic_gradient_m_s,
+            sample.upper_air_temperature,
+            sample.deck.y,
         ),
-        vec4<f32>(pressure.synoptic_gradient_m_s, sample.upper_air_temperature),
         vec4<f32>(
             temperature.value,
             temperature.gradient,
@@ -80,9 +91,9 @@ fn environment_field_sample_from_layers(
     return EnvironmentFieldSample(
         AtmosphereNoiseSample(
             // The stored pressure omits the surface-gust band, the Hessian,
-            // and the broad-synoptic gradient and potentials, which only the
-            // stored wind gradient and diagnostics read, through direct
-            // evaluation.
+            // the broad-synoptic gradient, the potentials, and the climate
+            // band's departure and share, which only the stored wind gradient
+            // and deck and diagnostics read, through direct evaluation.
             PressureFieldSample(
                 0.0,
                 layers[0].yz,
@@ -94,7 +105,9 @@ fn environment_field_sample_from_layers(
                 0.0,
                 0.0,
                 layers[0].x,
-                layers[0].w,
+                0.0,
+                vec2<f32>(0.0),
+                vec3<f32>(0.0),
             ),
             TerrainNoiseSample(layers[2].x, layers[2].yz),
             layers[2].w,
@@ -102,11 +115,12 @@ fn environment_field_sample_from_layers(
         ),
         layers[5].xy,
         layers[5].zw,
-        layers[1].zw,
+        layers[1].z,
         SurfaceTideSample(
             TerrainNoiseSample(layers[3].z, layers[4].xy),
             TerrainNoiseSample(layers[3].w, layers[4].zw),
         ),
+        vec2<f32>(layers[0].w, layers[1].w),
     );
 }
 
@@ -219,14 +233,14 @@ fn cloud_weather_field_from_environment_fields(
         atmosphere,
         cloud_weather_from_atmosphere_and_upper_air(
             atmosphere,
-            upper_air_temperature_500_hpa_field_from_noise(
+            upper_air_temperature_500_hpa_c_from_noise(
                 atmosphere.temperature_anomaly.value,
-                atmosphere.broad_temperature_anomaly_c,
                 atmosphere.climate,
                 fields.upper_air_temperature,
             ),
             fields.wind_gradient,
             fields.glide,
+            fields.deck,
         ),
     );
 }

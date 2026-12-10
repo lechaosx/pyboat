@@ -506,10 +506,14 @@ and verification details.
   local convective triggers at each cloud's own position. Ambient
   aerosol/scattering remains regional; direct Sun/Moon colors retain local
   humidity, rain, and aerosol response.
-- **[Explicit]** The regional canopy joins the tuned deck look of humidity,
-  pressure, and instability ramps, pending the deep ascent and upper-air
-  humidity that decks need, with the boundary layer's stratus at random
-  overlap; the authoritative upper cloudiness is that cover.
+- **[Explicit]** The regional canopy's deck is the cloud of the surface air
+  that ascent lifts, joined by the boundary layer's stratus at random overlap;
+  the authoritative upper cloudiness is that cover.
+- **[Implicit]** The deck takes the ascent of the climate pressure band alone,
+  which is broader than the sky a receiver sees beneath the deck. Compromise:
+  rain that finer ascent lifts can fall beneath a clear canopy.
+- **[Implicit]** The deck's optical depth is its lifted cloud's adiabatic water
+  path, at ISCCP's effective radii for liquid and ice.
 - **[Explicit]** Clear-sky diffuse light fades continuously through twilight
   as the planet's shadow rises through the air above each receiver, for the
   Sun and the Moon alike. The air's scale height keeps Earth's ratio to the
@@ -982,7 +986,8 @@ and verification details.
 | Marine air temperature | Whether the weather's air over the sea should take the marine air's day-to-day spread: its seeded anomaly keeps the land's, several times the open ocean's hourly spread in MERRA-2. The sea would pin the surface air while the air mass above keeps its anomaly, so cold air masses over the sea would become unstable, as cold-air outbreaks are. That would barely move the boundary layer's stratus, whose cover has nearly saturated under the inversion that caps most midlatitude air through the anomaly's spread. Mid-basin points understate the spread near continents, so its calibration needs zonal data such as ERA5's daily fields |
 | Polar pressure | Whether polar pressure systems should carry less wind: with the midlatitudes' wind variance, highs poleward of 60° reach about 1100 hPa, beyond Earth's sea-level record of about 1084 hPa |
 | Grazing deck light | Whether decks need sunlight entering through their breaks and edges while the Sun is near the canopy's level, where a plane-parallel layer passes almost none |
-| Vertical cloud structure | How the model gains cloud depth, entrainment and upper-air humidity, which rain onset and optical depth need. Cold low clouds hold too little water for the autoconversion threshold, so the 40–60° oceans rain less often than the 0–30° oceans, while at 2011–2020 MERRA-2 open-ocean points they rain about as often (0.26 of hours at 0.1 mm/h or more, against 0.24) |
+| Vertical cloud structure | How the model gains cloud depth, entrainment and upper-air humidity, which rain onset and optical depth need. Cold low clouds hold too little water for the autoconversion threshold, so the 40–60° oceans rain less often than the 0–30° oceans, while at 2011–2020 MERRA-2 open-ocean points they rain about as often (0.26 of hours at 0.1 mm/h or more, against 0.24). The deck takes the lifted surface air's adiabatic cloud, since resolved lift stays far below the canopy's height |
+| Deck scale | Whether the deck should also follow the synoptic band's ascent: it would place decks over the world's lows and put most rain under cloud, but the sky's cover would change about twice as fast at a point and vary within a few hundred metres |
 | Adaptation to glare | Whether adaptation should respond to the luminance of glint and snow, as real adaptation does, at the cost of the halos that pooling illumination rather than luminance avoids |
 | Single-sea wave pattern | Whether, only if wave cost exceeds the budget, one FFT tile per frame of the sea state at the boat or view centre should set the waves' period, direction and phases, scaled per pixel by the local significant height: wide views would lose local period and direction, and drawn crests under other players' boats would stop matching the server's waves |
 | Short waves on phones | Whether the low tier can afford a second short-wave tile layer, so phones at boat zoom show the longer chop beside the finest layer they resolve, judged by a phone bench |

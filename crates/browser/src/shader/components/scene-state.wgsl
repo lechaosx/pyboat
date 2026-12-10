@@ -88,8 +88,9 @@ struct SceneTuning {
 struct RegionalCloudDrivers {
     relative_humidity: f32,
     condensation: f32,
-    pressure_lift: f32,
-    instability: f32,
+    // The deck's cover and optical depth.
+    deck_cover: f32,
+    deck_optical_thickness: f32,
     // Cover of the boundary layer's stratus, which joins the deck in the
     // regional canopy.
     stratus_cover: f32,

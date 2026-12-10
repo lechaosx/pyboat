@@ -439,13 +439,25 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
     if LIGHTING_MODEL_REGRESSION_OUTPUT == 45u {
         // The weather at each pixel that calibrates the rain-capable canopy:
         // the regional canopy's cover in red, its optical depth τ as
-        // (ln τ + 4) / 9 in green, and one in blue where it rains.
+        // (ln τ + 4) / 9 in green, and one in blue where the deck's own cloud
+        // rains.
         let initialized = initialize_playground_scene(input);
+        let atmosphere = initialized.atmosphere;
         let canopy = regional_canopy_conditions(surface_cloud_weather);
+        let deck = climate_deck(
+            surface_position_m,
+            atmosphere,
+            upper_air_temperature_500_hpa_c_from_atmosphere(
+                surface_position_m,
+                atmosphere.temperature_anomaly.value,
+                atmosphere.climate,
+            ),
+            climate_air_temperature_gradient_at(surface_position_m, atmosphere.climate),
+        );
         return vec4<f32>(
             canopy.sky_fraction,
             clamp((log(max(canopy.mean_optical_thickness, 1e-6)) + 4.0) / 9.0, 0.0, 1.0),
-            select(0.0, 1.0, surface_cloud_weather.rain > 0.0),
+            select(0.0, 1.0, deck.z > 0.0),
             1.0,
         );
     }

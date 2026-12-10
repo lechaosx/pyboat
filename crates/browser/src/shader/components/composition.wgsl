@@ -298,15 +298,29 @@ fn ground_wet_share(
 // The canopy's optical depth from which the share of it that can rain grows,
 // linearly in its logarithm, to all of it at ISCCP's thick class, 23, which
 // holds nimbostratus and deep convection (Rossow and Schiffer 1999, Bull. Am.
-// Meteorol. Soc. 80). Calibrated so that the rain-capable share of the
-// weather equals the share where the cloud scheme rains, 10.1%: over the whole
-// default world at 128 by 128 points, at eight clocks 3.37 days apart from
-// 37 s, `lighting_weather_wetness_calibration` gave 19.0. Compromise: the
-// proxy reads the whole canopy, the boundary layer's waterless stratus
-// included, since reading the deck apart from it costs the scene shader
-// registers.
-const RAIN_CAPABLE_OPTICAL_DEPTH: f32 = 19.0;
+// Meteorol. Soc. 80). Calibrated as the smallest whole depth at which at least
+// 0.99 of the rain-capable canopy lies where the deck's own cloud rains, in
+// each of 32 seeded worlds (0x5eed and 7919 k + 11 for k from 1 to 31), over
+// the whole world at 128 by 128 points and eight clocks 3.37 days apart from
+// 37 s, as `lighting_weather_wetness_calibration` and
+// `lighting_weather_wetness` show them; the canopy then covers 0.73 to 0.86
+// of that rain. Compromise: rain from the finer bands' lift, beyond the decks,
+// wets no ground. Compromise: the proxy reads the whole canopy, the boundary
+// layer's waterless stratus included, since reading the deck apart from it
+// costs the scene shader registers.
+const RAIN_CAPABLE_OPTICAL_DEPTH: f32 = 18.0;
 const THICK_CLOUD_OPTICAL_DEPTH: f32 = 23.0;
+
+// The share of a sky that cloud of `cover` and mean `optical_thickness` can
+// rain from.
+fn rain_capable_share(cover: f32, optical_thickness: f32) -> f32 {
+    return cover * clamp(
+        log(max(optical_thickness, 1e-6) / RAIN_CAPABLE_OPTICAL_DEPTH)
+            / log(THICK_CLOUD_OPTICAL_DEPTH / RAIN_CAPABLE_OPTICAL_DEPTH),
+        0.0,
+        1.0,
+    );
+}
 // How far clear nights cool the ground below the air: within the 2-6 K that
 // the grass minimum falls below the screen's air on clear nights (Vieira
 // Junior et al. 2018, Semina: Ciênc. Agrár. 39, and the values they gather).
@@ -344,12 +358,7 @@ fn weather_wet_share(
     albedo: f32,
 ) -> f32 {
     let condensing = low_cloud(total_water_g_kg, air_temperature_c, 0.0).x;
-    let rain_capable = canopy.sky_fraction * clamp(
-        log(max(canopy.mean_optical_thickness, 1e-6) / RAIN_CAPABLE_OPTICAL_DEPTH)
-            / log(THICK_CLOUD_OPTICAL_DEPTH / RAIN_CAPABLE_OPTICAL_DEPTH),
-        0.0,
-        1.0,
-    );
+    let rain_capable = rain_capable_share(canopy.sky_fraction, canopy.mean_optical_thickness);
     let dewy = low_cloud(
         total_water_g_kg,
         air_temperature_c - CLEAR_NIGHT_SURFACE_COOLING_C * (1.0 - canopy.sky_fraction),
