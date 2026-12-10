@@ -2937,24 +2937,90 @@ pub fn derive_weather(
         - (surface_air_temperature_c - primary.air_temperature_500_hpa_c) / height_500_hpa_m;
     let temperature_gradient_c_per_m = primary.local_temperature_gradient_c_per_m
         + primary.climate_air_temperature_gradient_c_per_m;
-    let warm_advection_c_per_s = -resolved_surface_wind_m_s.dot(temperature_gradient_c_per_m);
-    let removal_per_s = |stretching_per_s: f32| {
-        libm::sqrtf(
-            stretching_per_s * stretching_per_s
-                + primary.surface_wind_strain_per_s * primary.surface_wind_strain_per_s
-                + RESOLVED_PRESSURE_EVOLUTION_PER_S * RESOLVED_PRESSURE_EVOLUTION_PER_S,
-        )
+    let condensation_level_m = CONDENSATION_LEVEL_M_PER_C
+        * (surface_air_temperature_c - dew_point_c(surface_air_temperature_c, relative_humidity))
+            .max(0.0);
+    // Surface air's ascent through the boundary layer, its reach toward the
+    // condensation level, and its lift with the moist glide above, under a
+    // wind of that convergence and strain magnitude.
+    let lift_surface_air = |wind_m_s: Vector, convergence_per_s: f32, strain_per_s: f32| {
+        let warm_advection_c_per_s = -wind_m_s.dot(temperature_gradient_c_per_m);
+        let removal_per_s = |stretching_per_s: f32| {
+            libm::sqrtf(
+                stretching_per_s * stretching_per_s
+                    + strain_per_s * strain_per_s
+                    + RESOLVED_PRESSURE_EVOLUTION_PER_S * RESOLVED_PRESSURE_EVOLUTION_PER_S,
+            )
+        };
+        let ascent_m = if static_stability_c_per_m > 0.0 {
+            let stretching_per_s = convergence_per_s
+                + warm_advection_c_per_s / (static_stability_c_per_m * BOUNDARY_LAYER_DEPTH_M);
+            BOUNDARY_LAYER_DEPTH_M * stretching_per_s / removal_per_s(stretching_per_s)
+        } else if warm_advection_c_per_s != 0.0 {
+            BOUNDARY_LAYER_DEPTH_M * warm_advection_c_per_s.signum()
+        } else {
+            BOUNDARY_LAYER_DEPTH_M * convergence_per_s / removal_per_s(convergence_per_s)
+        };
+        // Moist convection needs surface air lifted to its condensation level.
+        // Compromise: partial lift gives partial activity, standing in for the
+        // share of thermals that reach the level.
+        let condensation_level_reach = if ascent_m <= 0.0 {
+            0.0
+        } else if ascent_m >= condensation_level_m {
+            1.0
+        } else {
+            ascent_m / condensation_level_m
+        };
+        // Air lifted to its condensation level glides on along the moist
+        // isentropes above it, which slope by the horizontal temperature gradient
+        // over the moist static stability σm = Γm − Γ; Γm is the saturated
+        // adiabat's lapse rate halfway between the condensation level and 500 hPa.
+        // Slantwise ascent adjusts saturated air to moist neutrality, so σm stays
+        // at or above zero. Compromise: the air rises at
+        // w = −u·∇T / √(σm² + |∇T|²), no faster than the wind crosses the
+        // isotherms, where −u·∇T / σm would grow without bound toward neutrality.
+        // It glides for one e-folding of the convergence, strain and pattern
+        // evolution that carry it out of the zone or dissolve it, saturating
+        // smoothly toward 500 hPa. Sinking air leaves saturation, so only rising
+        // air glides on. Compromise: conditionally unstable air, where σm is zero,
+        // glides rather than overturning upright. Compromise: partial lift toward
+        // the condensation level carries that share of the air on. Compromise: Γm
+        // takes saturation and latent heat over water at every temperature.
+        let lifted_m = if condensation_level_reach > 0.0 && warm_advection_c_per_s > 0.0 {
+            let condensation_temperature_c =
+                surface_air_temperature_c - DRY_ADIABATIC_LAPSE_RATE_C_PER_M * condensation_level_m;
+            let layer_temperature_c =
+                0.5 * (condensation_temperature_c + primary.air_temperature_500_hpa_c);
+            let layer_pressure_hpa = 0.5
+                * (pressure_at_height_hpa(
+                    condensation_level_m,
+                    0.5 * (surface_air_temperature_c + condensation_temperature_c),
+                ) + 500.0);
+            let moist_stability_c_per_m =
+                (saturated_adiabatic_lapse_rate_c_per_m(layer_temperature_c, layer_pressure_hpa)
+                    - DRY_ADIABATIC_LAPSE_RATE_C_PER_M
+                    + static_stability_c_per_m)
+                    .max(0.0);
+            let glide_m = warm_advection_c_per_s
+                / libm::hypotf(
+                    moist_stability_c_per_m,
+                    temperature_gradient_c_per_m.length(),
+                )
+                / removal_per_s(convergence_per_s);
+            let headroom_m = height_500_hpa_m - ascent_m;
+            ascent_m
+                + condensation_level_reach * headroom_m * glide_m
+                    / libm::hypotf(headroom_m, glide_m)
+        } else {
+            ascent_m
+        };
+        (ascent_m, condensation_level_reach, lifted_m)
     };
-    let ascent_m = if static_stability_c_per_m > 0.0 {
-        let stretching_per_s = primary.surface_wind_convergence_per_s
-            + warm_advection_c_per_s / (static_stability_c_per_m * BOUNDARY_LAYER_DEPTH_M);
-        BOUNDARY_LAYER_DEPTH_M * stretching_per_s / removal_per_s(stretching_per_s)
-    } else if warm_advection_c_per_s != 0.0 {
-        BOUNDARY_LAYER_DEPTH_M * warm_advection_c_per_s.signum()
-    } else {
-        BOUNDARY_LAYER_DEPTH_M * primary.surface_wind_convergence_per_s
-            / removal_per_s(primary.surface_wind_convergence_per_s)
-    };
+    let (ascent_m, condensation_level_reach, lifted_m) = lift_surface_air(
+        resolved_surface_wind_m_s,
+        primary.surface_wind_convergence_per_s,
+        primary.surface_wind_strain_per_s,
+    );
     // ECMWF diagnoses peak 10 m gust speed from a surface-stress/stability term
     // plus 0.6 of positive low-level speed shear when deep convection is active.
     // This model lacks friction velocity, boundary-layer stability, 850/950 hPa
@@ -2965,61 +3031,6 @@ pub fn derive_weather(
     let mechanical_gust_speed_m_s = SURFACE_GUST_DRAG_INCREMENT
         * mechanical_stability_factor
         * resolved_surface_wind_m_s.length();
-    // Moist convection needs surface air lifted to its condensation level.
-    // Compromise: partial lift gives partial activity, standing in for the
-    // share of thermals that reach the level.
-    let condensation_level_m = CONDENSATION_LEVEL_M_PER_C
-        * (surface_air_temperature_c - dew_point_c(surface_air_temperature_c, relative_humidity))
-            .max(0.0);
-    let condensation_level_reach = if ascent_m <= 0.0 {
-        0.0
-    } else if ascent_m >= condensation_level_m {
-        1.0
-    } else {
-        ascent_m / condensation_level_m
-    };
-    // Air lifted to its condensation level glides on along the moist
-    // isentropes above it, which slope by the horizontal temperature gradient
-    // over the moist static stability σm = Γm − Γ; Γm is the saturated
-    // adiabat's lapse rate halfway between the condensation level and 500 hPa.
-    // Slantwise ascent adjusts saturated air to moist neutrality, so σm stays
-    // at or above zero. Compromise: the air rises at
-    // w = −u·∇T / √(σm² + |∇T|²), no faster than the wind crosses the
-    // isotherms, where −u·∇T / σm would grow without bound toward neutrality.
-    // It glides for one e-folding of the convergence, strain and pattern
-    // evolution that carry it out of the zone or dissolve it, saturating
-    // smoothly toward 500 hPa. Sinking air leaves saturation, so only rising
-    // air glides on. Compromise: conditionally unstable air, where σm is zero,
-    // glides rather than overturning upright. Compromise: partial lift toward
-    // the condensation level carries that share of the air on. Compromise: Γm
-    // takes saturation and latent heat over water at every temperature.
-    let lifted_m = if condensation_level_reach > 0.0 && warm_advection_c_per_s > 0.0 {
-        let condensation_temperature_c =
-            surface_air_temperature_c - DRY_ADIABATIC_LAPSE_RATE_C_PER_M * condensation_level_m;
-        let layer_temperature_c =
-            0.5 * (condensation_temperature_c + primary.air_temperature_500_hpa_c);
-        let layer_pressure_hpa = 0.5
-            * (pressure_at_height_hpa(
-                condensation_level_m,
-                0.5 * (surface_air_temperature_c + condensation_temperature_c),
-            ) + 500.0);
-        let moist_stability_c_per_m =
-            (saturated_adiabatic_lapse_rate_c_per_m(layer_temperature_c, layer_pressure_hpa)
-                - DRY_ADIABATIC_LAPSE_RATE_C_PER_M
-                + static_stability_c_per_m)
-                .max(0.0);
-        let glide_m = warm_advection_c_per_s
-            / libm::hypotf(
-                moist_stability_c_per_m,
-                temperature_gradient_c_per_m.length(),
-            )
-            / removal_per_s(primary.surface_wind_convergence_per_s);
-        let headroom_m = height_500_hpa_m - ascent_m;
-        ascent_m
-            + condensation_level_reach * headroom_m * glide_m / libm::hypotf(headroom_m, glide_m)
-    } else {
-        ascent_m
-    };
     let convective_activity = instability * condensation_level_reach;
     let convective_gust_speed_m_s = CONVECTIVE_GUST_SHEAR_FRACTION
         * convective_activity

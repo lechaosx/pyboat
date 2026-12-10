@@ -1944,6 +1944,65 @@ fn cloud_weather_from_atmosphere(
     );
 }
 
+// As `derive_weather` in crates/game/src/lib.rs lifts and glides surface air
+// through the boundary layer and on along the moist isentropes: the ascent
+// through the layer, then the lift with the moist glide, of surface air at
+// `air_temperature_c` below 500 hPa air at `upper_air_temperature_c` and under
+// sea-level pressure `pressure_hpa`.
+// `wind_gradient` and `glide` are what `resolved_surface_wind_gradient_at` and
+// `surface_glide_conditions` return.
+fn surface_air_lift(
+    air_temperature_c: f32,
+    upper_air_temperature_c: f32,
+    pressure_hpa: f32,
+    condensation_level_m: f32,
+    wind_gradient: vec2<f32>,
+    glide: vec2<f32>,
+) -> vec2<f32> {
+    let column_height_500_hpa_m = DRY_AIR_SCALE_HEIGHT_M_PER_K
+        * (0.5 * (air_temperature_c + upper_air_temperature_c) + 273.15)
+        * log(pressure_hpa / 500.0);
+    let static_stability_c_per_m = DRY_ADIABATIC_LAPSE_RATE_C_PER_M
+        - (air_temperature_c - upper_air_temperature_c) / column_height_500_hpa_m;
+    var stretching_per_s = wind_gradient.x;
+    if static_stability_c_per_m > 0.0 {
+        stretching_per_s += glide.x / (static_stability_c_per_m * BOUNDARY_LAYER_DEPTH_M);
+    }
+    var ascent_m = BOUNDARY_LAYER_DEPTH_M * stretching_per_s
+        / length(vec3<f32>(stretching_per_s, wind_gradient.y, RESOLVED_PRESSURE_EVOLUTION_PER_S));
+    if static_stability_c_per_m <= 0.0 && glide.x != 0.0 {
+        ascent_m = BOUNDARY_LAYER_DEPTH_M * sign(glide.x);
+    }
+    var lifted_m = ascent_m;
+    if ascent_m > 0.0 && glide.x > 0.0 {
+        var condensation_level_reach = 1.0;
+        if ascent_m < condensation_level_m {
+            condensation_level_reach = ascent_m / condensation_level_m;
+        }
+        let condensation_temperature_c = air_temperature_c
+            - DRY_ADIABATIC_LAPSE_RATE_C_PER_M * condensation_level_m;
+        let layer_temperature_c = 0.5
+            * (condensation_temperature_c + upper_air_temperature_c);
+        let layer_pressure_hpa = 0.5 * (
+            pressure_at_height_hpa(
+                condensation_level_m,
+                0.5 * (air_temperature_c + condensation_temperature_c),
+            ) + 500.0
+        );
+        let moist_stability_c_per_m = max(
+            saturated_adiabatic_lapse_rate_c_per_m(layer_temperature_c, layer_pressure_hpa)
+                - DRY_ADIABATIC_LAPSE_RATE_C_PER_M + static_stability_c_per_m,
+            0.0,
+        );
+        let glide_m = glide.x / length(vec2<f32>(moist_stability_c_per_m, glide.y))
+            / length(vec3<f32>(wind_gradient, RESOLVED_PRESSURE_EVOLUTION_PER_S));
+        let headroom_m = column_height_500_hpa_m - ascent_m;
+        lifted_m += condensation_level_reach * headroom_m * glide_m
+            / length(vec2<f32>(headroom_m, glide_m));
+    }
+    return vec2<f32>(ascent_m, lifted_m);
+}
+
 // Physical, published: the ratio of entrainment heat flux at a convective
 // mixed layer's top to the surface heat flux (Tennekes 1973, J. Atmos. Sci. 30).
 const MIXED_LAYER_ENTRAINMENT_FLUX_RATIO: f32 = 0.2;
@@ -2011,52 +2070,19 @@ fn cloud_weather_from_atmosphere_and_upper_air(
         0.0,
         1.0,
     );
-    // As `derive_weather` in crates/game/src/lib.rs lifts and glides surface
-    // air through the boundary layer and on along the moist isentropes.
-    let column_height_500_hpa_m = DRY_AIR_SCALE_HEIGHT_M_PER_K
-        * (0.5 * (air_temperature_c + upper_air_temperature.value) + 273.15)
-        * log(pressure.x / 500.0);
-    let static_stability_c_per_m = DRY_ADIABATIC_LAPSE_RATE_C_PER_M
-        - (air_temperature_c - upper_air_temperature.value) / column_height_500_hpa_m;
-    var stretching_per_s = wind_gradient.x;
-    if static_stability_c_per_m > 0.0 {
-        stretching_per_s += glide.x / (static_stability_c_per_m * BOUNDARY_LAYER_DEPTH_M);
-    }
-    var ascent_m = BOUNDARY_LAYER_DEPTH_M * stretching_per_s
-        / length(vec3<f32>(stretching_per_s, wind_gradient.y, RESOLVED_PRESSURE_EVOLUTION_PER_S));
-    if static_stability_c_per_m <= 0.0 && glide.x != 0.0 {
-        ascent_m = BOUNDARY_LAYER_DEPTH_M * sign(glide.x);
-    }
     // Espy's lifting condensation level of the surface air.
     let condensation_level_m = CONDENSATION_LEVEL_M_PER_C
         * max(air_temperature_c - dew_point_c(air_temperature_c, relative_humidity), 0.0);
-    var lifted_m = ascent_m;
-    if ascent_m > 0.0 && glide.x > 0.0 {
-        var condensation_level_reach = 1.0;
-        if ascent_m < condensation_level_m {
-            condensation_level_reach = ascent_m / condensation_level_m;
-        }
-        let condensation_temperature_c = air_temperature_c
-            - DRY_ADIABATIC_LAPSE_RATE_C_PER_M * condensation_level_m;
-        let layer_temperature_c = 0.5
-            * (condensation_temperature_c + upper_air_temperature.value);
-        let layer_pressure_hpa = 0.5 * (
-            pressure_at_height_hpa(
-                condensation_level_m,
-                0.5 * (air_temperature_c + condensation_temperature_c),
-            ) + 500.0
-        );
-        let moist_stability_c_per_m = max(
-            saturated_adiabatic_lapse_rate_c_per_m(layer_temperature_c, layer_pressure_hpa)
-                - DRY_ADIABATIC_LAPSE_RATE_C_PER_M + static_stability_c_per_m,
-            0.0,
-        );
-        let glide_m = glide.x / length(vec2<f32>(moist_stability_c_per_m, glide.y))
-            / length(vec3<f32>(wind_gradient, RESOLVED_PRESSURE_EVOLUTION_PER_S));
-        let headroom_m = column_height_500_hpa_m - ascent_m;
-        lifted_m += condensation_level_reach * headroom_m * glide_m
-            / length(vec2<f32>(headroom_m, glide_m));
-    }
+    let surface_lift = surface_air_lift(
+        air_temperature_c,
+        upper_air_temperature.value,
+        pressure.x,
+        condensation_level_m,
+        wind_gradient,
+        glide,
+    );
+    let ascent_m = surface_lift.x;
+    let lifted_m = surface_lift.y;
     let low = low_cloud(atmosphere.water_vapor_g_kg, air_temperature_c, max(lifted_m, 0.0));
     // Over land, the day's warming grows a convective mixed layer into the
     // free troposphere, and thermals lift surface air to its top. By
