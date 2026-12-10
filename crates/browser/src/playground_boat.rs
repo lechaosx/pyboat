@@ -33,7 +33,7 @@ impl PlaygroundBoat {
         heading_offset_deg: f64,
     ) -> Option<Self> {
         let parameters = dinghy_parameters();
-        let position = (0..513).find_map(|sample| {
+        let (position, wind) = (0..513).find_map(|sample| {
             let radius = if sample == 0 {
                 0.0
             } else {
@@ -41,15 +41,13 @@ impl PlaygroundBoat {
             };
             let angle = f64::from(sample) * 2.399_963_229_728_653;
             let position = center + Vector::new(angle.cos(), angle.sin()) * radius;
-            (procedural_world_environment(geometry, seed, tick, position.as_vec2())
-                .environment
-                .water_depth_m
-                > parameters.draft_m + 0.5)
-                .then_some(position)
+            let world = procedural_world_environment(geometry, seed, tick, position.as_vec2());
+            // Approximate the troughs a new boat could meet while leaving the start.
+            let trough_depth_m =
+                world.environment.water_depth_m - f64::from(world.ocean.significant_wave_height_m);
+            (trough_depth_m > parameters.draft_m + 0.5)
+                .then_some((position, world.environment.true_wind_velocity_m_s))
         })?;
-        let wind = procedural_world_environment(geometry, seed, tick, position.as_vec2())
-            .environment
-            .true_wind_velocity_m_s;
         let angle_rad = wind.y.atan2(wind.x) + heading_offset_deg.to_radians();
         let motion = BoatMotion {
             position_m: position,
