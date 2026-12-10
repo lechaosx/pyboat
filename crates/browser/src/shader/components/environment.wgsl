@@ -212,6 +212,8 @@ const SURFACE_GUST_WAVELENGTH_M: f32 = 256.0;
 // here and in `procedural_pressure_sample_at_time` in crates/game/src/lib.rs,
 // or the pressure noise's value distribution change.
 const SURFACE_GUST_MEAN_SIGNAL: f32 = 0.135;
+// Keep synchronized with `STORM_SEASONAL_MODULATION` in crates/game/src/lib.rs.
+const STORM_SEASONAL_MODULATION: f32 = 0.37;
 
 // The pressure bands from `first_band` up to `band_count`.
 fn procedural_pressure_sample_filtered_bands(
@@ -228,7 +230,8 @@ fn procedural_pressure_sample_filtered_bands(
     let midlatitude_variance_transfers = array<f32, 4>(-0.15, 0.15, 0.0, 0.0);
     let midlatitude_zonal_aspects = array<f32, 4>(1.25, 1.4, 1.0, 1.0);
     let synoptic_coupling = array<f32, 4>(1.0, 1.0, 0.20, 0.0);
-    let latitude_rad = radians(surface_latitude_degrees_at(position_m));
+    let latitude_degrees = surface_latitude_degrees_at(position_m);
+    let latitude_rad = radians(latitude_degrees);
     let midlatitude_sine = sin(2.0 * latitude_rad);
     let midlatitude = midlatitude_sine * midlatitude_sine;
     let latitude_gradient_rad_per_m = surface_latitude_gradient_rad_per_m_at(position_m);
@@ -236,6 +239,20 @@ fn procedural_pressure_sample_filtered_bands(
         2.0 * sin(4.0 * latitude_rad) * latitude_gradient_rad_per_m;
     let midlatitude_curvature_per_m2 = 8.0 * cos(4.0 * latitude_rad)
         * latitude_gradient_rad_per_m * latitude_gradient_rad_per_m;
+    // As `procedural_pressure_sample_at_time` in crates/game/src/lib.rs.
+    let storm_phase = STORM_SEASONAL_MODULATION * scene.seasonal_phase_factors.x;
+    let seasonal_fraction = min(abs(latitude_degrees) / 45.0, 1.0);
+    let hemisphere = select(1.0, -1.0, latitude_degrees < 0.0);
+    let seasonal_slope_per_m = degrees(latitude_gradient_rad_per_m) / 45.0;
+    let storm_variance = 1.0 - storm_phase * surface_seasonal_latitude_factor_at(position_m);
+    let storm_variance_gradient_per_m = -storm_phase * 6.0 * seasonal_fraction
+        * (1.0 - seasonal_fraction) * seasonal_slope_per_m;
+    let storm_variance_curvature_per_m2 = select(
+        0.0,
+        -storm_phase * hemisphere * (6.0 - 12.0 * seasonal_fraction)
+            * seasonal_slope_per_m * seasonal_slope_per_m,
+        seasonal_fraction < 1.0,
+    );
     var sample: PressureFieldSample;
     sample.potential_m2_s = 0.0;
     sample.gradient_m_s = vec2<f32>(0.0);
@@ -257,12 +274,22 @@ fn procedural_pressure_sample_filtered_bands(
             meridional_world_fractions[band] * scene.world_size_m.y,
             meridional_world_fractions[band] > 0.0,
         );
-        let variance_fraction = variances[band]
+        let unseasonal_variance_fraction = variances[band]
             + midlatitude_variance_transfers[band] * midlatitude;
+        let transfer_gradient_per_m =
+            midlatitude_variance_transfers[band] * midlatitude_gradient_per_m;
+        let variance_fraction = storm_variance * unseasonal_variance_fraction;
+        let variance_fraction_gradient_per_m =
+            storm_variance_gradient_per_m * unseasonal_variance_fraction
+                + storm_variance * transfer_gradient_per_m;
+        let variance_fraction_curvature_per_m2 =
+            storm_variance_curvature_per_m2 * unseasonal_variance_fraction
+                + 2.0 * storm_variance_gradient_per_m * transfer_gradient_per_m
+                + storm_variance * midlatitude_variance_transfers[band]
+                    * midlatitude_curvature_per_m2;
         let variance_scale = sqrt(variance_fraction);
-        let variance_scale_gradient_per_m = 0.5
-            * midlatitude_variance_transfers[band]
-            * midlatitude_gradient_per_m / variance_scale;
+        let variance_scale_gradient_per_m =
+            0.5 * variance_fraction_gradient_per_m / variance_scale;
         let zonal_aspect = 1.0
             + (midlatitude_zonal_aspects[band] - 1.0) * midlatitude;
         let zonal_aspect_gradient_per_m =
@@ -308,10 +335,10 @@ fn procedural_pressure_sample_filtered_bands(
             * (variance_scale_gradient_per_m * anisotropy_normalization
                 + variance_scale * anisotropy_normalization_gradient_per_m);
         // As `procedural_pressure_sample_at_time` in crates/game/src/lib.rs.
-        let relative_variance_gradient_per_m = midlatitude_variance_transfers[band]
-            * midlatitude_gradient_per_m / variance_fraction;
-        let relative_variance_curvature_per_m2 = midlatitude_variance_transfers[band]
-            * midlatitude_curvature_per_m2 / variance_fraction;
+        let relative_variance_gradient_per_m =
+            variance_fraction_gradient_per_m / variance_fraction;
+        let relative_variance_curvature_per_m2 =
+            variance_fraction_curvature_per_m2 / variance_fraction;
         let relative_aspect_gradient_per_m = zonal_aspect_gradient_per_m / zonal_aspect;
         let relative_aspect_curvature_per_m2 = zonal_aspect_curvature_per_m2 / zonal_aspect;
         let aspect_weight = 1.0 / (zonal_aspect_squared + 1.0);

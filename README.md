@@ -6,8 +6,9 @@ world, whose islands a drone-like camera shows in perspective. Wooden hull
 sprites carry cloth sails that fill or luff with apparent wind. Day/night
 lighting models eye sensitivity and color as illumination changes; darkness
 can hide unlit boats and coasts. Supported browsers and displays show HDR
-highlights. The local wind raises a fully developed sea that lifts, tilts and
-carries boats; swell from distant storms isn't drawn, but it does the same
+highlights. The local wind, stormier in each hemisphere's winter, raises a
+fully developed sea that lifts, tilts and carries boats; swell from distant
+storms isn't drawn, but it does the same
 and can ground them in its troughs. Water mirrors the sky and
 glints in sunlight and moonlight off short wind chop that travels across
 it, duller where gusts or rain roughen it; its depth,

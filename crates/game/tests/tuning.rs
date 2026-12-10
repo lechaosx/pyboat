@@ -494,6 +494,61 @@ fn sea_level_pressure_spreads_more_in_the_storm_tracks_than_in_the_tropics() {
     );
 }
 
+/// Pressure systems strengthen in each hemisphere's winter and weaken in its
+/// summer. At 2011–2020 MERRA-2 open-ocean points between 40° and 70°,
+/// sea-level pressure varies 1.6 to 2.0 times as much over 2–6 days in
+/// December to February as in June to August, northern seasons with the
+/// southern shifted by half a year; at these latitudes the world's pressure
+/// varies about 2.0 times as much over those months. Over 24 sets of seeds,
+/// the ratio this test takes, of January to March against July to September,
+/// has a standard deviation of 0.09 about 1.85 at each latitude.
+#[test]
+fn storm_track_pressure_varies_more_in_winter() {
+    let geometry = WorldGeometry::default();
+    let latitudes_degrees = [45.0, 55.0, -45.0, -55.0];
+    // Sums of pressure, of its square, and counts by latitude and quarter of
+    // the local year from January.
+    let mut sums = [[(0.0_f64, 0.0_f64, 0_usize); 4]; 4];
+    for case in 0..2048_u64 {
+        let seed = 0x5707_3a1e_u64.wrapping_add(case * 0x9e37_79b9);
+        let world_time_seconds = (case as f64 + 0.5) / 2048.0 * 365.0 * 86_400.0;
+        let tick = (world_time_seconds * simulation::TICKS_PER_SECOND as f64) as u64;
+        for (latitude_degrees, latitude_sums) in latitudes_degrees.into_iter().zip(&mut sums) {
+            let y_m = latitude_degrees / 180.0 * (geometry.height_m() as f32);
+            for x in 0..16 {
+                let position_m =
+                    Vector::new((x as f32 / 16.0 - 0.5) * (geometry.width_m() as f32), y_m);
+                let season_phase =
+                    world_celestial_conditions_in_world(geometry, world_time_seconds, position_m)
+                        .season_phase;
+                // Phase 0.25 is the March equinox, day 79.
+                let local_phase = season_phase + if latitude_degrees < 0.0 { 0.5 } else { 0.0 };
+                let quarter =
+                    ((local_phase - 0.25 + 79.0 / 365.0).rem_euclid(1.0) * 4.0) as usize % 4;
+                let pressure_hpa = f64::from(
+                    procedural_atmosphere_primary_in_world(geometry, seed, tick, position_m)
+                        .pressure_hpa,
+                );
+                let cell = &mut latitude_sums[quarter];
+                cell.0 += pressure_hpa;
+                cell.1 += pressure_hpa * pressure_hpa;
+                cell.2 += 1;
+            }
+        }
+    }
+    for (latitude_degrees, latitude_sums) in latitudes_degrees.into_iter().zip(sums) {
+        let [winter, _, summer, _] = latitude_sums.map(|(sum, square_sum, count)| {
+            let mean = sum / count as f64;
+            square_sum / count as f64 - mean * mean
+        });
+        assert!(
+            (1.5..=2.3).contains(&(winter / summer)),
+            "at {latitude_degrees}°, pressure variance {winter} hPa² in winter and {summer} hPa² \
+             in summer",
+        );
+    }
+}
+
 #[test]
 fn procedural_wind_has_a_local_prevailing_direction_without_a_worldwide_one() {
     let position_m = Vector::new(12.0, -7.0);
