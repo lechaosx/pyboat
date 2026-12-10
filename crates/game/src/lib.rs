@@ -21,11 +21,13 @@ use simulation::{
 
 const TICK_SECONDS: f64 = 1.0 / TICKS_PER_SECOND as f64;
 const WIND_WEIBULL_SCALE_M_S: f64 = 9.0;
-// With these gains, unsheltered wind speed at a fixed place follows a Weibull
-// distribution whose shape k and scale lambda depend on the place, from about
-// 1.6 to 1.75 and 8.4 to 9.4 m/s; over places and seasons the resolved wind
-// fits WIND_CLIMATE_WEIBULL in ocean-waves.wgsl. The gains are gameplay
-// calibration, not pressure amplitudes transferred from Earth data.
+// With these gains, unsheltered wind speed at a fixed place and time follows a
+// Weibull distribution whose shape k and scale lambda depend on the place, from
+// about 1.7 to 1.8 and, at the equinoxes, 8.5 to 9.7 m/s; at 30–60° lambda
+// falls to about 7–8 m/s in summer and rises to about 10–11 m/s in winter. Over
+// places and seasons the resolved wind fits WIND_CLIMATE_WEIBULL in
+// ocean-waves.wgsl. The gains are gameplay calibration, not pressure
+// amplitudes transferred from Earth data.
 const PRESSURE_SIMPLEX_SCALE: f32 = 0.495;
 const PRESSURE_EVOLUTION_SPEED_M_S: f32 = 6.0;
 // 7.71 * sqrt(0.0012) approximates ECMWF's friction-velocity gust term over
@@ -2065,8 +2067,9 @@ struct WindBand {
 // Variance, its latitude transfer, anisotropy, coupling, and evolution rates are
 // gameplay tuning rather than a scaled atmospheric energy spectrum. Transfers
 // sum to zero, and anisotropy is gradient-normalized, preserving calibrated
-// total wind energy. The 256 m band supplies gust timing and does not contribute
-// to resolved pressure. Keep the mirrored WGSL values synchronized.
+// total wind energy, which `STORM_SEASONAL_MODULATION` redistributes through
+// the year. The 256 m band supplies gust timing and does not contribute to
+// resolved pressure. Keep the mirrored WGSL values synchronized.
 const WIND_BANDS: [WindBand; 4] = [
     WindBand {
         wavelength_m: 0.0,
@@ -2097,6 +2100,30 @@ const WIND_BANDS: [WindBand; 4] = [
         synoptic_coupling: 0.0,
     },
 ];
+
+// Pressure systems strengthen in each hemisphere's winter: the resolved bands'
+// variance takes the factor 1 − m·Λ·P, Λ the signed `seasonal_latitude_factor`
+// and P the land air's seasonal phase, so winter, where Λ·P < 0, is stormier
+// and every latitude keeps its annual mean variance and calibrated wind
+// climate. Through the seasons a hemisphere's eddy energy follows its mean
+// available potential energy (O'Gorman 2010, PNAS 107), which for a
+// baroclinic zone of fixed width and static stability scales as the mean
+// squared meridional temperature gradient, as the squared Eady growth rate
+// 0.31 g |∂T/∂y| / (N T) does (Lindzen and Farrell 1980, J. Atmos. Sci. 37).
+// With the 700 hPa climatology T = A + R·P/2 of `AIR_TEMPERATURE_700_HPA_*`,
+// that gradient's cos(latitude)-weighted mean square over a hemisphere is
+// ⟨A′²⟩ + P⟨A′R′⟩ + P²⟨R′²⟩/4, and m is its half swing between P = ±1 over
+// their mean, −⟨A′R′⟩ / (⟨A′²⟩ + ⟨R′²⟩/4), a winter/summer variance ratio
+// of 2.2. Compromises: Λ brings the hemisphere's season to every latitude as
+// it does the land climate's, where real storm tracks also shift with the
+// seasons; static stability stays fixed, where real winters stabilise the air
+// over continents and destabilise it over warm water; and system sizes stay
+// fixed, where real winter systems also broaden, which raises their pressure
+// variance more than their wind: at 40–70° the seasonal swing of wind energy
+// runs up to a third above MERRA-2's, while that of pressure variance stays
+// within it.
+// Keep synchronized with `crates/browser/src/shader/components/environment.wgsl`.
+const STORM_SEASONAL_MODULATION: f32 = 0.37;
 
 // Mirror rules 5.1.6/5.5 put the boom 0.66m above the mast heel, whose deck is
 // 0.10–0.13m below sheer. https://www.sailing.org/tools/documents/MIR2010CR170910-%5B9295%5D.pdf
@@ -2668,6 +2695,7 @@ fn procedural_atmosphere_primary_with_conditions(
         vector_time,
         position_m,
         WIND_BANDS.len(),
+        seasonal_temperature_phase_factor(celestial),
     );
     let wind_gradient = resolved_surface_wind_gradient(
         world_geometry,
@@ -4454,6 +4482,11 @@ fn procedural_pressure_sample(
         time,
         position_m,
         WIND_BANDS.len(),
+        seasonal_temperature_phase_factor(world_celestial_conditions(
+            world_geometry,
+            tick as f64 * TICK_SECONDS,
+            position_m,
+        )),
     )
 }
 
@@ -4463,18 +4496,40 @@ fn procedural_pressure_sample_at_time(
     time: VectorFieldTimeCoordinates,
     position_m: Vector,
     band_count: usize,
+    seasonal_phase_factor: f32,
 ) -> PressureSample {
-    let latitude_rad = field_latitude_degrees(world_geometry, position_m.y).to_radians();
+    let latitude_degrees = field_latitude_degrees(world_geometry, position_m.y);
+    let latitude_rad = latitude_degrees.to_radians();
     let midlatitude_sine = libm::sinf(2.0 * latitude_rad);
     let midlatitude = midlatitude_sine * midlatitude_sine;
-    let latitude_gradient_rad_per_m =
-        field_latitude_gradient_degrees_per_m(world_geometry, position_m.y).to_radians();
+    let latitude_gradient_degrees_per_m =
+        field_latitude_gradient_degrees_per_m(world_geometry, position_m.y);
+    let latitude_gradient_rad_per_m = latitude_gradient_degrees_per_m.to_radians();
     let midlatitude_gradient_per_m =
         2.0 * libm::sinf(4.0 * latitude_rad) * latitude_gradient_rad_per_m;
     let midlatitude_curvature_per_m2 = 8.0
         * libm::cosf(4.0 * latitude_rad)
         * latitude_gradient_rad_per_m
         * latitude_gradient_rad_per_m;
+    // The resolved bands' seasonal variance factor, 1 − m·Λ·P, and its
+    // meridional derivatives, from the slope and curvature of
+    // `seasonal_latitude_factor`.
+    let storm_phase = STORM_SEASONAL_MODULATION * seasonal_phase_factor;
+    let seasonal_fraction = (latitude_degrees.abs() / 45.0).min(1.0);
+    let hemisphere = if latitude_degrees < 0.0 { -1.0 } else { 1.0 };
+    let seasonal_slope_per_m = latitude_gradient_degrees_per_m / 45.0;
+    let storm_variance = 1.0 - storm_phase * seasonal_latitude_factor(latitude_degrees);
+    let storm_variance_gradient_per_m =
+        -storm_phase * 6.0 * seasonal_fraction * (1.0 - seasonal_fraction) * seasonal_slope_per_m;
+    let storm_variance_curvature_per_m2 = if seasonal_fraction < 1.0 {
+        -storm_phase
+            * hemisphere
+            * (6.0 - 12.0 * seasonal_fraction)
+            * seasonal_slope_per_m
+            * seasonal_slope_per_m
+    } else {
+        0.0
+    };
     let mut potential_m2_s = 0.0_f32;
     let mut gradient_m_s = Vector::ZERO;
     let mut hessian_per_s = [0.0; 3];
@@ -4491,11 +4546,20 @@ fn procedural_pressure_sample_at_time(
         } else {
             (band.wavelength_m, band.wavelength_m)
         };
-        let variance_fraction =
+        let unseasonal_variance_fraction =
             band.variance_fraction + band.midlatitude_variance_transfer * midlatitude;
+        let transfer_gradient_per_m =
+            band.midlatitude_variance_transfer * midlatitude_gradient_per_m;
+        let variance_fraction = storm_variance * unseasonal_variance_fraction;
+        let variance_fraction_gradient_per_m = storm_variance_gradient_per_m
+            * unseasonal_variance_fraction
+            + storm_variance * transfer_gradient_per_m;
+        let variance_fraction_curvature_per_m2 = storm_variance_curvature_per_m2
+            * unseasonal_variance_fraction
+            + 2.0 * storm_variance_gradient_per_m * transfer_gradient_per_m
+            + storm_variance * band.midlatitude_variance_transfer * midlatitude_curvature_per_m2;
         let variance_scale = libm::sqrtf(variance_fraction);
-        let variance_scale_gradient_per_m =
-            0.5 * band.midlatitude_variance_transfer * midlatitude_gradient_per_m / variance_scale;
+        let variance_scale_gradient_per_m = 0.5 * variance_fraction_gradient_per_m / variance_scale;
         let zonal_aspect = 1.0 + (band.midlatitude_zonal_aspect - 1.0) * midlatitude;
         let zonal_aspect_gradient_per_m =
             (band.midlatitude_zonal_aspect - 1.0) * midlatitude_gradient_per_m;
@@ -4535,10 +4599,9 @@ fn procedural_pressure_sample_at_time(
                 + variance_scale * anisotropy_normalization_gradient_per_m);
         // The scale's relative gradient, the sum of its factors' logarithmic
         // derivatives, and that sum's own derivative.
-        let relative_variance_gradient_per_m =
-            band.midlatitude_variance_transfer * midlatitude_gradient_per_m / variance_fraction;
+        let relative_variance_gradient_per_m = variance_fraction_gradient_per_m / variance_fraction;
         let relative_variance_curvature_per_m2 =
-            band.midlatitude_variance_transfer * midlatitude_curvature_per_m2 / variance_fraction;
+            variance_fraction_curvature_per_m2 / variance_fraction;
         let relative_aspect_gradient_per_m = zonal_aspect_gradient_per_m / zonal_aspect;
         let relative_aspect_curvature_per_m2 = zonal_aspect_curvature_per_m2 / zonal_aspect;
         let aspect_weight = 1.0 / (zonal_aspect_squared + 1.0);
@@ -4956,8 +5019,12 @@ mod tests {
         let mut gradient_square_sum = 0.0;
 
         for seed in 0..sample_count {
-            let gradient =
-                procedural_pressure_sample(world, seed, 1_234_567, position_m).gradient_m_s;
+            // Through the year, whose seasons redistribute the energy.
+            let tick = (seed as f64 / sample_count as f64
+                * WORLD_YEAR_DAYS
+                * WORLD_DAY_SECONDS
+                * TICKS_PER_SECOND as f64) as u64;
+            let gradient = procedural_pressure_sample(world, seed, tick, position_m).gradient_m_s;
             gradient_sum += gradient;
             gradient_square_sum += gradient.dot(gradient);
         }
@@ -4969,6 +5036,32 @@ mod tests {
         assert!(
             (70.0..=90.0).contains(&transient_gradient_energy),
             "transient gradient energy {transient_gradient_energy}",
+        );
+    }
+
+    /// `STORM_SEASONAL_MODULATION` is the relative half swing, between the
+    /// seasonal extremes, of the 700 hPa climatology's mean squared meridional
+    /// gradient over a hemisphere.
+    #[test]
+    fn storm_seasonal_modulation_follows_the_700_hpa_climatology() {
+        let count = 900;
+        let (mut mean_square, mut mean_range, mut range_square) = (0.0, 0.0, 0.0);
+        for index in 0..count {
+            let latitude_degrees = (index as f32 + 0.5) * 90.0 / count as f32;
+            let weight = f64::from(libm::cosf(latitude_degrees.to_radians()));
+            let [mean_slope, range_slope] = [
+                AIR_TEMPERATURE_700_HPA_ANNUAL_MEAN_C,
+                AIR_TEMPERATURE_700_HPA_SEASONAL_RANGE_C,
+            ]
+            .map(|knots| f64::from(climate_latitude_curve(knots, latitude_degrees).1));
+            mean_square += weight * mean_slope * mean_slope;
+            mean_range += weight * mean_slope * range_slope;
+            range_square += weight * range_slope * range_slope;
+        }
+        let modulation = -mean_range / (mean_square + range_square / 4.0);
+        assert!(
+            (modulation - f64::from(STORM_SEASONAL_MODULATION)).abs() < 0.005,
+            "m {modulation}",
         );
     }
 
@@ -5411,6 +5504,9 @@ mod tests {
         let step_m = 2.0;
         for tick in [1_234_567, (7.5e10 * TICKS_PER_SECOND as f64) as u64] {
             let time = vector_field_time_coordinates(world, tick);
+            let seasonal_phase_factor = seasonal_temperature_phase_factor(
+                world_celestial_conditions(world, tick as f64 * TICK_SECONDS, Vector::ZERO),
+            );
             let wind_m_s = |match_seed, position_m: Vector| {
                 wind_from_pressure_gradient(
                     procedural_pressure_sample_at_time(
@@ -5419,6 +5515,7 @@ mod tests {
                         time,
                         position_m,
                         WIND_BANDS.len(),
+                        seasonal_phase_factor,
                     )
                     .gradient_m_s
                         / PRESSURE_WIND_SCALE_M_S_PER_HPA_PER_M,

@@ -254,6 +254,13 @@ and verification details.
 - **[Explicit]** Latitude climatology and meridional climate-pressure scale follow
   world height; zonal climate scale and synoptic/local system sizes stay fixed.
   Midlatitude variance transfer and zonal coherence preserve total transient wind energy.
+- **[Explicit]** Pressure systems strengthen in each hemisphere's winter: their
+  variance follows the season of the climate's baroclinicity and keeps its
+  annual mean at every latitude.
+- **[Implicit]** The seasonal swing is that of the hemisphere's mean squared
+  meridional gradient of the observed 700 hPa climatology, the squared Eady
+  growth rate at fixed static stability, which eddy energy follows through the
+  year; it reaches each latitude as the land climate's seasons do.
 - **[Explicit]** Authoritative wind shelter samples land near requested positions.
   Production surface rendering uses unsheltered wind; the lab may show approximate shelter.
 - **[Implicit]** Shelter and long terrain shadows share island-scale blockers;
@@ -984,9 +991,10 @@ and verification details.
 | Stratus height | Whether the boundary layer's stratus moves from the deck at the canopy's height to its own, about 0.5–1.5 km: its shadows would fall beneath it, but from a camera above its top it would lie below rather than above, where PRODUCT.md keeps only sparse fractus and scud |
 | Subtropical low cloud | Whether low cloud under the subtropical highs needs more than the capped boundary layer's stratus, which brings the 10–30° oceans to 0.33–0.37 against CALIPSO-GOCCP's 0.36–0.40 but leaves 10–20° short in summer (0.24 against 0.31) |
 | Marine air temperature | Whether the weather's air over the sea should take the marine air's day-to-day spread: its seeded anomaly keeps the land's, several times the open ocean's hourly spread in MERRA-2. The sea would pin the surface air while the air mass above keeps its anomaly, so cold air masses over the sea would become unstable, as cold-air outbreaks are. That would barely move the boundary layer's stratus, whose cover has nearly saturated under the inversion that caps most midlatitude air through the anomaly's spread. Mid-basin points understate the spread near continents, so its calibration needs zonal data such as ERA5's daily fields |
-| Polar pressure | Whether polar pressure systems should carry less wind: with the midlatitudes' wind variance, highs poleward of 60° reach about 1100 hPa, beyond Earth's sea-level record of about 1084 hPa |
+| Polar pressure | Whether polar pressure systems should carry less wind: with the midlatitudes' wind variance, highs poleward of 60° reach about 1100 hPa, more in winter, beyond Earth's sea-level record of about 1084 hPa |
 | Grazing deck light | Whether decks need sunlight entering through their breaks and edges while the Sun is near the canopy's level, where a plane-parallel layer passes almost none |
 | Vertical cloud structure | How the model gains cloud depth, entrainment and upper-air humidity, which rain onset and optical depth need. Cold low clouds hold too little water for the autoconversion threshold, so the 40–60° oceans rain less often than the 0–30° oceans, while at 2011–2020 MERRA-2 open-ocean points they rain about as often (0.26 of hours at 0.1 mm/h or more, against 0.24). The deck takes the lifted surface air's adiabatic cloud, since resolved lift stays far below the canopy's height |
+| Storm rain | Whether the boundary layer's ascent should grow with storm strength: lasting one e-folding of the convergence that drives it, it lets winter's stronger systems raise midlatitude ocean rain by only a few percent |
 | Deck scale | Whether the deck should also follow the synoptic band's ascent: it would place decks over the world's lows and put most rain under cloud, but the sky's cover would change about twice as fast at a point and vary within a few hundred metres |
 | Adaptation to glare | Whether adaptation should respond to the luminance of glint and snow, as real adaptation does, at the cost of the halos that pooling illumination rather than luminance avoids |
 | Single-sea wave pattern | Whether, only if wave cost exceeds the budget, one FFT tile per frame of the sea state at the boat or view centre should set the waves' period, direction and phases, scaled per pixel by the local significant height: wide views would lose local period and direction, and drawn crests under other players' boats would stop matching the server's waves |

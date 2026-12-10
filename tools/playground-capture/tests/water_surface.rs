@@ -725,7 +725,7 @@ fn lower_tiers_draw_the_short_waves_a_phones_boat_zoom_resolves() {
         };
         structure(1.0) / structure(10.0)
     };
-    for camera_m in [OPEN_OCEAN_M, [0.0, -20_000.0]] {
+    for camera_m in [OPEN_OCEAN_M, [16_000.0, -20_000.0]] {
         let high = share_within_a_metre(camera_m, "high");
         for quality in ["medium", "low"] {
             let lower = share_within_a_metre(camera_m, quality);
