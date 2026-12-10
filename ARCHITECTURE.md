@@ -248,6 +248,9 @@ and verification details.
 - **[Explicit]** Pressure-driven wind keeps the pressure gradient's speed and
   crosses the isobars toward low pressure at the angle Earth's friction-slowed
   boundary layer has at its latitude, continuously through the equator.
+- **[Explicit]** Sea-level pressure departs from its mean by the gradient that
+  the same friction-slowed boundary layer needs to drive that wind on Earth, at
+  the world's 1:625 reduction, so systems of equal wind deepen with latitude.
 - **[Explicit]** Latitude climatology and meridional climate-pressure scale follow
   world height; zonal climate scale and synoptic/local system sizes stay fixed.
   Midlatitude variance transfer and zonal coherence preserve total transient wind energy.
@@ -977,6 +980,7 @@ and verification details.
 | Stratus height | Whether the boundary layer's stratus moves from the deck at the canopy's height to its own, about 0.5–1.5 km: its shadows would fall beneath it, but from a camera above its top it would lie below rather than above, where PRODUCT.md keeps only sparse fractus and scud |
 | Subtropical low cloud | Whether low cloud under the subtropical highs needs more than the capped boundary layer's stratus, which brings the 10–30° oceans to 0.33–0.37 against CALIPSO-GOCCP's 0.36–0.40 but leaves 10–20° short in summer (0.24 against 0.31) |
 | Marine air temperature | Whether the weather's air over the sea should take the marine air's day-to-day spread: its seeded anomaly keeps the land's, several times the open ocean's hourly spread in MERRA-2. The sea would pin the surface air while the air mass above keeps its anomaly, so cold air masses over the sea would become unstable, as cold-air outbreaks are. That would barely move the boundary layer's stratus, whose cover has nearly saturated under the inversion that caps most midlatitude air through the anomaly's spread. Mid-basin points understate the spread near continents, so its calibration needs zonal data such as ERA5's daily fields |
+| Polar pressure | Whether polar pressure systems should carry less wind: with the midlatitudes' wind variance, highs poleward of 60° reach about 1100 hPa, beyond Earth's sea-level record of about 1084 hPa |
 | Grazing deck light | Whether decks need sunlight entering through their breaks and edges while the Sun is near the canopy's level, where a plane-parallel layer passes almost none |
 | Vertical cloud structure | How the model gains cloud depth, entrainment and upper-air humidity, which rain onset and optical depth need. Cold low clouds hold too little water for the autoconversion threshold, so the 40–60° oceans rain less often than the 0–30° oceans, while at 2011–2020 MERRA-2 open-ocean points they rain about as often (0.26 of hours at 0.1 mm/h or more, against 0.24) |
 | Adaptation to glare | Whether adaptation should respond to the luminance of glint and snow, as real adaptation does, at the cost of the halos that pooling illumination rather than luminance avoids |

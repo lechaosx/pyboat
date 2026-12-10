@@ -108,32 +108,34 @@ fn diagnostic_pressure_gradient(input: VertexOutput) -> vec4<f32> {
 fn diagnostic_pressure_broad_anomaly(input: VertexOutput) -> vec4<f32> {
     let pressure = procedural_pressure_sample_without_surface_gust(input.world_position_m);
     return vec4<f32>(pressure_anomaly_debug_color(
-        pressure.climate_potential_m2_s / 6000.0,
-        8.0,
+        pressure.climate_departure_hpa,
+        30.0,
     ), 1.0);
 }
 
 fn diagnostic_pressure_full_anomaly(input: VertexOutput) -> vec4<f32> {
     let pressure = diagnostic_filtered_pressure(input.world_position_m);
     return vec4<f32>(pressure_anomaly_debug_color(
-        pressure.potential_m2_s / 6000.0,
-        8.0,
+        pressure.departure_hpa,
+        30.0,
     ), 1.0);
 }
 
 fn diagnostic_pressure_synoptic_anomaly(input: VertexOutput) -> vec4<f32> {
     let pressure = procedural_pressure_sample_without_surface_gust(input.world_position_m);
     return vec4<f32>(pressure_anomaly_debug_color(
-        pressure.synoptic_potential_m2_s / 6000.0,
-        3.0,
+        pressure.synoptic_potential_m2_s
+            * pressure_hpa_per_potential_m2_s(surface_latitude_degrees_at(input.world_position_m)),
+        12.0,
     ), 1.0);
 }
 
 fn diagnostic_pressure_local_anomaly(input: VertexOutput) -> vec4<f32> {
     let pressure = procedural_pressure_sample_without_surface_gust(input.world_position_m);
     return vec4<f32>(pressure_anomaly_debug_color(
-        pressure.local_potential_m2_s / 6000.0,
-        0.5,
+        pressure.local_potential_m2_s
+            * pressure_hpa_per_potential_m2_s(surface_latitude_degrees_at(input.world_position_m)),
+        2.0,
     ), 1.0);
 }
 
