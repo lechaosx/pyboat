@@ -9,6 +9,7 @@ struct BoatShadowFrame {
 @group(0) @binding(10) var<uniform> boat_shadow_frame: BoatShadowFrame;
 @group(0) @binding(14) var boat_sun_coverage_map: texture_2d<f32>;
 @group(0) @binding(15) var boat_sun_coverage_sampler: sampler;
+@group(0) @binding(16) var boat_sun_coverage_smear_sampler: sampler;
 
 // Where the Sun's beam through `position_m` crosses the coverage map's plane,
 // in the map's texture coordinates.
@@ -23,6 +24,33 @@ fn boat_sun_coverage(uv: vec2<f32>, sigma_m: f32) -> f32 {
     let texels_per_m = boat_shadow_frame.coverage.z * f32(textureDimensions(boat_sun_coverage_map).x);
     let level = boat_sun_coverage_level(sigma_m * texels_per_m);
     return textureSampleLevel(boat_sun_coverage_map, boat_sun_coverage_sampler, uv, level).r;
+}
+
+// The share of the Sun's beam the boats leave at `uv` on the coverage map,
+// averaged over a spread of standard deviation `along_m` along the unit
+// `direction` on its plane and `across_m` across it, `along_m` the greater.
+fn boat_sun_coverage_smeared(uv: vec2<f32>, direction: vec2<f32>, along_m: f32, across_m: f32) -> f32 {
+    let texels = f32(textureDimensions(boat_sun_coverage_map).x);
+    let texels_per_m = boat_shadow_frame.coverage.z * texels;
+    // Anisotropic filtering reads the minor gradient's level at up to 16
+    // probes along the major gradient, coarsening the level beyond that.
+    // Calibrated on RADV, whose probes add the variance of a box of the
+    // major's length L, L² / 12, along it, and which reads one level, so
+    // the spread across is the nearest level's rather than the blend's.
+    // Vulkan's reference filter spaces its N probes L / (N + 1) apart,
+    // adding (N - 1) / (N + 1) of that. Where anisotropy is unsupported and
+    // clamped to 1, the read takes the major's level in every direction: a
+    // rounder, fainter shadow of the same darkness.
+    let minor = exp2(boat_sun_coverage_level(across_m * texels_per_m));
+    let excess = (along_m * along_m - across_m * across_m) * texels_per_m * texels_per_m;
+    let major = max(sqrt(12.0 * excess), minor);
+    return textureSampleGrad(
+        boat_sun_coverage_map,
+        boat_sun_coverage_smear_sampler,
+        uv,
+        direction * (major / texels),
+        vec2<f32>(-direction.y, direction.x) * (minor / texels),
+    ).r;
 }
 
 // The coverage map's level that spreads it by a normal `sigma` texels of

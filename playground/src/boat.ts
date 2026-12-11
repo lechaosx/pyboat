@@ -171,6 +171,7 @@ export class BoatPass {
   private shadowOccupied = false;
   private readonly coveragePipelines: GPURenderPipeline[];
   private readonly coverageSampler: GPUSampler;
+  private readonly coverageSmearSampler: GPUSampler;
   private readonly coverageLevelSampler: GPUSampler;
   private coverage: { texture: GPUTexture; inputs: GPUBindGroup[] };
   private vertices: Uint8Array = new Uint8Array();
@@ -234,6 +235,7 @@ export class BoatPass {
     }));
     this.coverageLevelSampler = device.createSampler({ magFilter: "linear", minFilter: "linear" });
     this.coverageSampler = device.createSampler({ magFilter: "linear", minFilter: "linear", mipmapFilter: "linear" });
+    this.coverageSmearSampler = device.createSampler({ magFilter: "linear", minFilter: "linear", mipmapFilter: "linear", maxAnisotropy: 16 });
     this.coverage = this.createCoverage(false);
     this.sceneEntries = [{ binding: 0, resource: { buffer: sceneBuffer } }, { binding: 7, resource: adaptation },
       { binding: 1, resource: environment }, { binding: 2, resource: occluders }, { binding: 3, resource: occluderSampler }];
@@ -283,7 +285,8 @@ export class BoatPass {
   }
   private shadowMapEntries(): GPUBindGroupEntry[] { return [{ binding: 9, resource: this.shadowView }, { binding: 10, resource: { buffer: this.shadowFrame } }]; }
   shadowEntries(): GPUBindGroupEntry[] {
-    return [...this.shadowMapEntries(), { binding: 14, resource: this.coverage.texture.createView() }, { binding: 15, resource: this.coverageSampler }];
+    return [...this.shadowMapEntries(), { binding: 14, resource: this.coverage.texture.createView() }, { binding: 15, resource: this.coverageSampler },
+      { binding: 16, resource: this.coverageSmearSampler }];
   }
   // The Sun's coverage map, and the bind group the pass writing each of its levels reads.
   private createCoverage(occupied: boolean): { texture: GPUTexture; inputs: GPUBindGroup[] } {

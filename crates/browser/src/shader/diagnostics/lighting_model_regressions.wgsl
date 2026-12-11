@@ -277,6 +277,7 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
             calculate_atmospheric_ambient_light(RegionalCanopyConditions(0.0, 0.0), receiver),
             vec3<f32>(0.0, 0.0, 1.0),
             vec3<f32>(1.0),
+            1.0,
             vec2<f32>(1.0),
         );
         return vec4<f32>(0.5 * response.clear_sky.x / water_fresnel_reflectance(1.0), 0.0, 0.0, 1.0);
@@ -318,6 +319,7 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
             vec2<f32>(sin(radians(LIGHTING_MODEL_SUN_DEGREES)), -1.0),
             vec2<f32>(1.0),
             vec3<f32>(1.0),
+            1.0,
         ).sun;
         return vec4<f32>(body / (body + 0.05), 1.0);
     }
@@ -362,6 +364,7 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
             light_z,
             vec2<f32>(1.0),
             vec3<f32>(1.0),
+            1.0,
         );
         var ratio = wet.clear_sky / body.diffuse;
         if row == 1u {
@@ -705,6 +708,7 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
                     vec2<f32>(1.0, -1.0),
                     vec2<f32>(1.0),
                     vec3<f32>(1.0),
+                    1.0,
                 ).sun;
                 luminance[bed_index] = dot(body, LUMINANCE_WEIGHTS);
             }

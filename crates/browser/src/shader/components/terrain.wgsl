@@ -1143,7 +1143,8 @@ struct WaterBodyResponse {
 
 // The body of water `depth_m` deep over a bed of linear `bed_albedo`, of
 // `inherent` optics, whose light on the bed per
-// unit of level ground's is `bed_light`, for diffuse light, then each beam.
+// unit of level ground's is `bed_light`, for diffuse light, then each beam,
+// and whose column takes `sun_column_light` of the Sun's beam.
 // Below the surface it reflects deep water's r∞ and the immersed bed's A/π
 // as Maritorena, Morel and Gentili (1994, Limnol. Oceanogr. 39) model shallow
 // water,
@@ -1173,6 +1174,7 @@ fn water_body_response(
     light_z: vec2<f32>,
     visibility: vec2<f32>,
     bed_light: vec3<f32>,
+    sun_column_light: f32,
 ) -> WaterBodyResponse {
     // Seawater takes its optics from constants.
     let turbid = !is_seawater(inherent);
@@ -1211,6 +1213,15 @@ fn water_body_response(
         light_transmittance.y * deep_rgb,
         light_transmittance.z * deep_rgb,
     );
+    // The column's share of the Sun's beam scales its reflectance, as
+    // `bed_light` scales the bed's.
+    if sun_column_light < 1.0 || EVALUATE_ALL_BRANCHES {
+        body.sun = select(
+            body.sun,
+            light_transmittance.y * water_body_rgb(WaterBands(sun_column_light * deep.low, sun_column_light * deep.high)),
+            sun_column_light < 1.0,
+        );
+    }
     let bed_shows = water_shows_bed(depth_m, inherent);
     if bed_shows || EVALUATE_ALL_BRANCHES {
         let bed = immersed_bed_bands(bed_albedo);
@@ -1223,7 +1234,7 @@ fn water_body_response(
         body.diffuse = select(
             body.diffuse,
             light_transmittance.x
-                * shallow_water_rgb(column, depth_m / WATER_DIFFUSE_COSINE, bed_light.x),
+                * shallow_water_rgb(column, depth_m / WATER_DIFFUSE_COSINE, bed_light.x, 1.0),
             bed_shows,
         );
         // A light below the horizon passes none of its beam into the water.
@@ -1234,6 +1245,7 @@ fn water_body_response(
                     column,
                     depth_m / water_refracted_cosine(light_z.x),
                     bed_light.y,
+                    sun_column_light,
                 ),
                 bed_shows && light_transmittance.y > 0.0,
             );
@@ -1245,6 +1257,7 @@ fn water_body_response(
                     column,
                     depth_m / water_refracted_cosine(light_z.y),
                     bed_light.z,
+                    1.0,
                 ),
                 bed_shows && light_transmittance.z > 0.0,
             );
@@ -1267,12 +1280,13 @@ struct ShallowWater {
 };
 
 // `water_body_rgb` of shallow water for light that takes `downward_m` down
-// to the bed and lights it by `bed_light` of level ground's.
-fn shallow_water_rgb(water: ShallowWater, downward_m: f32, bed_light: f32) -> vec3<f32> {
+// to the bed and lights it by `bed_light` of level ground's, and lights the
+// column above it by `column_light` of its own.
+fn shallow_water_rgb(water: ShallowWater, downward_m: f32, bed_light: f32, column_light: f32) -> vec3<f32> {
     let path_m = downward_m + water.upward_m;
     return water_body_rgb(WaterBands(
-        mix(water.deep.low, bed_light * water.bed.low, exp(-water.attenuation.low * path_m)),
-        mix(water.deep.high, bed_light * water.bed.high, exp(-water.attenuation.high * path_m)),
+        mix(column_light * water.deep.low, bed_light * water.bed.low, exp(-water.attenuation.low * path_m)),
+        mix(column_light * water.deep.high, bed_light * water.bed.high, exp(-water.attenuation.high * path_m)),
     ));
 }
 
@@ -1299,7 +1313,8 @@ fn immersed_ground_response(
 
 // How water returns each light toward `view`: its body, by
 // `water_body_response` with the resolved surface's Fresnel transmittance
-// toward the view and the bed's `bed_light`, and its surface, which mirrors the sky and glints with
+// toward the view, the bed's `bed_light` and the column's `sun_column_light`,
+// and its surface, which mirrors the sky and glints with
 // each beam where the boats leave `boat_shadow` of it. `visibility` scales
 // the body's deep reflectance, its bed, and the surface's reflection. The
 // reflected sky is the clear sky's radiance,
@@ -1328,6 +1343,7 @@ fn water_light_response(
     ambient_light: AtmosphericAmbientLight,
     visibility: vec3<f32>,
     bed_light: vec3<f32>,
+    sun_column_light: f32,
     boat_shadow: vec2<f32>,
 ) -> SurfaceLightResponse {
     let normal = normalize(vec3<f32>(-surface.detail_gradient, 1.0));
@@ -1341,6 +1357,7 @@ fn water_light_response(
         vec2<f32>(direct_light.sun_direction.z, direct_light.moon_direction.z),
         visibility.xy,
         bed_light,
+        sun_column_light,
     );
     let mirrored = reflect(-view, normal);
     let sky_direction = normalize(vec3<f32>(mirrored.xy, max(mirrored.z, 0.0)));

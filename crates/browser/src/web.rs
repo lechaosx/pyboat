@@ -1652,6 +1652,7 @@ fn scene_bind_group(
         boat_shadow_frame,
         boat_sun_coverage,
         boat_sun_coverage_sampler,
+        boat_sun_coverage_smear_sampler,
     ] = boat_shadows.scene_entries();
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Scene bind group"),
@@ -1697,6 +1698,7 @@ fn scene_bind_group(
             boat_shadow_frame,
             boat_sun_coverage,
             boat_sun_coverage_sampler,
+            boat_sun_coverage_smear_sampler,
             wave_tile_texture,
             wave_tile_sampler,
             wave_tile_uniforms,
@@ -1957,6 +1959,7 @@ impl Renderer {
                 crate::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[1],
                 crate::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[2],
                 crate::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[3],
+                crate::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[4],
                 WaveTiles::SCENE_LAYOUT_ENTRIES[0],
                 WaveTiles::SCENE_LAYOUT_ENTRIES[1],
                 WaveTiles::SCENE_LAYOUT_ENTRIES[2],

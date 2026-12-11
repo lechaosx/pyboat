@@ -273,6 +273,7 @@ impl CaptureFields {
                 browser::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[1],
                 browser::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[2],
                 browser::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[3],
+                browser::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[4],
                 WaveTiles::SCENE_LAYOUT_ENTRIES[0],
                 WaveTiles::SCENE_LAYOUT_ENTRIES[1],
                 WaveTiles::SCENE_LAYOUT_ENTRIES[2],
@@ -522,6 +523,7 @@ impl CaptureFields {
             boat_shadow_frame,
             boat_sun_coverage,
             boat_sun_coverage_sampler,
+            boat_sun_coverage_smear_sampler,
         ] = boat_shadows
             .unwrap_or(&self.empty_boat_shadows)
             .scene_entries();
@@ -566,6 +568,7 @@ impl CaptureFields {
                     boat_shadow_frame,
                     boat_sun_coverage,
                     boat_sun_coverage_sampler,
+                    boat_sun_coverage_smear_sampler,
                     wave_tiles.scene_entries()[0].clone(),
                     wave_tiles.scene_entries()[1].clone(),
                     wave_tiles.scene_entries()[2].clone(),
