@@ -752,15 +752,6 @@ fn surface_seasonal_temperature_range_c() -> f32 {
     return surface_seasonal_temperature_range_c_at(surface_position_m);
 }
 
-fn surface_diurnal_temperature_range_c_at(position_m: vec2<f32>) -> f32 {
-    return climate_latitude_curve(CLIMATE_DIURNAL_RANGE_C, surface_latitude_degrees_at(position_m)).x
-        * abs(surface_daylight_harmonic_at(position_m));
-}
-
-fn surface_diurnal_temperature_range_c() -> f32 {
-    return surface_diurnal_temperature_range_c_at(surface_position_m);
-}
-
 // Mirrors `daylight_harmonic` in crates/game/src/lib.rs.
 fn surface_daylight_harmonic_at(position_m: vec2<f32>) -> f32 {
     let latitude = radians(surface_latitude_phase_degrees_at(position_m));
