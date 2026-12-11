@@ -69,7 +69,8 @@ active cache level and bake one frame budget of the read level every frame, as
 a fast pan does. A cold-start column times shipped frames from empty caches
 until they settle, as after a teleport.
 Scenarios with a `renderScale` render the scene below the output size and report
-cost per output pixel; scenarios with a `quality` use that graphics tier:
+cost per output pixel; scenarios with a `quality` use that graphics tier;
+scenarios with `boats` draw those boats at rest, shadows included:
 
 ```sh
 cargo run --release -p playground-capture -- --bench --output-dir /tmp/bench-before
@@ -90,9 +91,10 @@ cache fills and bakes cause during motion, and the report keeps every frame's
 pass times for finding them.
 
 On phones and other browsers, open the playground with `?bench` (optionally
-`&width=`, `&height=`, `&warmup=`, `&frames=`). It renders the same scenarios
-with the production shaders and shows per-pass GPU times when the adapter
-supports timestamp queries, otherwise submit-to-completion time.
+`&width=`, `&height=`, `&warmup=`, `&frames=`). It renders the same scenarios,
+skipping those with boats, with the production shaders and shows per-pass GPU
+times when the adapter supports timestamp queries, otherwise
+submit-to-completion time.
 
 ## Source navigation
 

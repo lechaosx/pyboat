@@ -6,23 +6,27 @@ use std::{
     time::{Duration, Instant},
 };
 
+use rapier2d_f64::glamx::Vec2 as Vector;
 use serde::{Deserialize, Serialize};
+use simulation::WorldGeometry;
 use wgpu::util::DeviceExt;
 
 use browser::{
     AdaptingField, BAKED_SURFACE_LEVELS, BakedSurface, BakedSurfaceFrame, BakedSurfaceSizes,
-    FieldGrids, GraphicsQuality, MINIMUM_RENDER_SCALE, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT,
-    TerrainCache, TerrainCacheFrame, TerrainDepth, UpscaleTargets, Upscaler, VISION_COLOR_FORMAT,
-    VISION_LUMINANCE_FORMAT, VisionPass, VisionTargets, WaveTiles, baked_surface_sizes,
-    scene_render_size, surface_height_texture, visual_pixel_footprint_m,
+    BoatScene, BoatSprites, ClothPose, FieldGrids, GraphicsQuality, MINIMUM_RENDER_SCALE,
+    SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, TerrainCache, TerrainCacheFrame, TerrainDepth,
+    UpscaleTargets, Upscaler, VISION_COLOR_FORMAT, VISION_LUMINANCE_FORMAT, VisionPass,
+    VisionTargets, WaveTiles, baked_surface_sizes, scene_render_size, surface_height_texture,
+    visual_pixel_footprint_m,
 };
 
 use super::{
     CaptureFieldBindings, CaptureFields, Options, PlaygroundUniforms, Vertex, bind_group,
-    capture_baked_surface_frame, capture_field_grids, capture_terrain_cache_frame, capture_texture,
-    capture_wave_tile_uniforms, default_options, fullscreen_vertices, hardware_device, parse_seed,
-    read_texture, scene_uniforms, uniform_layout, validate_capture_dimensions,
-    validate_capture_spatial_inputs, validate_time_seconds, vision_output_view, write_png,
+    capture_baked_surface_frame, capture_boat_scene, capture_camera, capture_field_grids,
+    capture_terrain_cache_frame, capture_texture, capture_wave_tile_uniforms, default_options,
+    fullscreen_vertices, hardware_device, parse_seed, read_texture, scene_uniforms, uniform_layout,
+    validate_capture_dimensions, validate_capture_spatial_inputs, validate_time_seconds,
+    vision_output_view, write_png,
 };
 
 const SCENARIOS: &str = include_str!("../../../playground/src/bench-scenarios.json");
@@ -70,6 +74,9 @@ struct Scenario {
     render_scale: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     quality: Option<String>,
+    /// Boats at rest, each at x and y metres, heading in degrees from world x.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    boats: Vec<[f32; 3]>,
 }
 
 impl Scenario {
@@ -142,6 +149,7 @@ impl Sequence {
             world_time_seconds: self.world_time_seconds,
             render_scale: self.render_scale,
             quality: self.quality.clone(),
+            boats: Vec::new(),
         }
     }
 }
@@ -579,6 +587,19 @@ impl ModeRenderer {
             (&self.wave_tiles, &wave_tile_uniforms),
             timestamps,
         );
+        let output_size = (target.width(), target.height());
+        let mut boats = bindings.boats.map(RefCell::borrow_mut);
+        if let Some(boats) = boats.as_deref_mut() {
+            let resized = boats.prepare_shadows(
+                &self.device,
+                queue,
+                encoder,
+                bindings.options,
+                output_size,
+                bindings.pixel_footprint_m,
+            );
+            assert!(!resized, "boat shadow maps resized at a fixed view");
+        }
         bindings.terrain_depth.encode(
             encoder,
             &bindings.fields.terrain_depth_input,
@@ -593,7 +614,6 @@ impl ModeRenderer {
                 pass.set_vertex_buffer(0, bindings.vertices.slice(..));
                 pass.draw(0..6, 0..1);
             });
-        let output_size = (target.width(), target.height());
         let scene_size = bindings
             .upscale
             .map_or(output_size, |upscale| upscale.scene_size);
@@ -665,6 +685,27 @@ impl ModeRenderer {
             self.vision
                 .upscale_luminance(encoder, &vision_state, vision_targets);
         }
+        if let Some(boats) = boats.as_deref_mut() {
+            boats.sprites.encode(
+                &self.device,
+                queue,
+                encoder,
+                &vision_targets.color_view,
+                Some(&vision_targets.luminance_view),
+                output_size,
+                &bindings.fields.scene,
+                bindings.surface_height,
+                &boats.scenes,
+                &boats.cloth,
+                boats.geometry,
+                bindings.options.seed,
+                Vector::new(bindings.options.camera_x_m, bindings.options.camera_y_m),
+                bindings.options.view_height_m,
+                boats.camera_height_m,
+                bindings.pixel_footprint_m,
+                bindings.options.world_time_seconds,
+            );
+        }
         self.vision.encode(
             encoder,
             &vision_state,
@@ -677,6 +718,86 @@ impl ModeRenderer {
 }
 
 type SurfaceRows = ([f32; 4], [u32; 4], [u32; 4]);
+
+/// A scenario's boats, drawn and casting shadows as the game does.
+struct Boats {
+    sprites: BoatSprites,
+    geometry: WorldGeometry,
+    scenes: Vec<BoatScene>,
+    cloth: Vec<ClothPose>,
+    camera_height_m: f32,
+}
+
+impl Boats {
+    /// Boats whose shadow maps have their size for `options`' view, so a
+    /// scene bound to them stays valid.
+    fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene_layout: &wgpu::BindGroupLayout,
+        options: &Options,
+        boats: &[[f32; 3]],
+        output_size: (u32, u32),
+        pixel_footprint_m: f32,
+    ) -> Result<Self, String> {
+        let geometry = WorldGeometry::new(
+            f64::from(options.world_width_m),
+            f64::from(options.world_height_m),
+        )
+        .map_err(|error| error.to_string())?;
+        let (scenes, cloth) = boats
+            .iter()
+            .map(|&[x, y, heading]| capture_boat_scene(options, geometry, x, y, heading))
+            .unzip();
+        let mut boats = Self {
+            sprites: BoatSprites::new(device, queue, scene_layout, VISION_COLOR_FORMAT)?,
+            geometry,
+            scenes,
+            cloth,
+            camera_height_m: capture_camera(options)?.height_m,
+        };
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("bench boat shadow encoder"),
+        });
+        boats.prepare_shadows(
+            device,
+            queue,
+            &mut encoder,
+            options,
+            output_size,
+            pixel_footprint_m,
+        );
+        queue.submit([encoder.finish()]);
+        Ok(boats)
+    }
+
+    /// Returns whether the shadow maps were resized.
+    fn prepare_shadows(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        options: &Options,
+        output_size: (u32, u32),
+        pixel_footprint_m: f32,
+    ) -> bool {
+        self.sprites.prepare_shadows(
+            device,
+            queue,
+            encoder,
+            &self.scenes,
+            &self.cloth,
+            self.geometry,
+            options.seed,
+            Vector::new(options.camera_x_m, options.camera_y_m),
+            output_size,
+            options.view_height_m,
+            self.camera_height_m,
+            pixel_footprint_m,
+            options.world_time_seconds,
+        )
+    }
+}
 
 fn baked_surface_rows(frame: &BakedSurfaceFrame) -> SurfaceRows {
     (frame.grid_m, frame.texels, frame.level)
@@ -701,6 +822,7 @@ struct FrameBindings<'a> {
     upscaler: &'a Upscaler,
     upscale: Option<&'a UpscaleTargets>,
     surface_height: &'a wgpu::TextureView,
+    boats: Option<&'a RefCell<Boats>>,
 }
 
 struct ScenarioBindings {
@@ -719,6 +841,7 @@ struct ScenarioBindings {
     terrain_depth: TerrainDepth,
     upscale: Option<UpscaleTargets>,
     surface_height: wgpu::TextureView,
+    boats: Option<RefCell<Boats>>,
 }
 
 impl ScenarioBindings {
@@ -747,6 +870,7 @@ impl ScenarioBindings {
             upscaler,
             upscale: self.upscale.as_ref(),
             surface_height: &self.surface_height,
+            boats: self.boats.as_ref(),
         }
     }
 }
@@ -915,6 +1039,19 @@ pub async fn run(options: &BenchOptions) -> Result<(), String> {
                 usage: wgpu::BufferUsages::UNIFORM,
             });
             let terrain_depth = TerrainDepth::new(&device, scene_size);
+            let boats = (!scenario.boats.is_empty())
+                .then(|| {
+                    Boats::new(
+                        &device,
+                        &queue,
+                        &renderers[0].fields(baked_surface_sizes).scene_layout,
+                        &scenario_options,
+                        &scenario.boats,
+                        output_size,
+                        pixel_footprint_m,
+                    )
+                })
+                .transpose()?;
             Ok(ScenarioBindings {
                 id: scenario.id.clone(),
                 quality: scenario.graphics_quality()?,
@@ -933,7 +1070,7 @@ pub async fn run(options: &BenchOptions) -> Result<(), String> {
                         &buffer,
                         &renderer.adapting_field,
                         &terrain_depth,
-                        None,
+                        boats.as_ref().map(|boats| &boats.sprites.shadows),
                         &renderer.wave_tiles,
                     )
                 }),
@@ -946,6 +1083,7 @@ pub async fn run(options: &BenchOptions) -> Result<(), String> {
                 surface_height: surface_height_texture(&device, scene_size)
                     .create_view(&Default::default()),
                 uniforms: buffer,
+                boats: boats.map(RefCell::new),
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -1341,14 +1479,16 @@ fn time_cold_start(
             usage: wgpu::BufferUsages::UNIFORM,
         });
         let scene = bind_group(device, scene_layout, &buffer, "bench cold start scene");
+        let boats = bindings.boats.map(RefCell::borrow);
         let fields = renderer.fields(bindings.baked_surface_sizes).bindings(
             device,
             &buffer,
             &renderer.adapting_field,
             bindings.terrain_depth,
-            None,
+            boats.as_ref().map(|boats| &boats.sprites.shadows),
             &renderer.wave_tiles,
         );
+        drop(boats);
         let frame_bindings = FrameBindings {
             uniforms: &buffer,
             scene: &scene,
@@ -1463,6 +1603,7 @@ fn time_sequence(
             upscaler,
             upscale: upscale.as_ref(),
             surface_height: &surface_height,
+            boats: None,
         };
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("bench sequence encoder"),

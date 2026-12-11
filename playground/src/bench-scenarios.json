@@ -44,6 +44,15 @@
     "worldTimeSeconds": 14400
   },
   {
+    "id": "boat-shallows",
+    "exercises": "A boat at rest over a 3 m deep bed in the game's default 15 m view, the Sun 38 degrees high: its shadow on the bed and in the water column",
+    "seed": "0x5eed",
+    "cameraM": [-7872, 960],
+    "viewHeightM": 15,
+    "worldTimeSeconds": 446400,
+    "boats": [[-7872, 960, 30]]
+  },
+  {
     "id": "reef-coast",
     "exercises": "Coast at boat zoom: reef, shoal and outer-reef noise, rocky shallows, beach and rock materials beside water",
     "seed": "0x5eed",
