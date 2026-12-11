@@ -510,15 +510,29 @@ and verification details.
 - **[Explicit]** Wave run-up takes the wind sea and the swell together.
 - **[Implicit]** Wet ground returns light as the bed beneath water does under
   no depth, so level ground keeps its brightness as the tide covers it.
-- **[Implicit]** The bed beneath water takes its relief light and boat shadows
-  from the refracted beams, refracted through level water.
+- **[Implicit]** The bed beneath water takes its relief light from the beams
+  refracted through level water.
 - **[Implicit]** A boat's shadow removes each beam's glint where it falls on
   the water's surface; the water's body takes the beam the bed and the column
   receive.
-- **[Implicit]** The water column keeps each beam under a boat's shadow, a
-  compromise: a shadow slanting down through clear water dims the column
-  faintly, most below about 5 m, and that integral costs more than the
-  register budget allows.
+- **[Implicit]** Under water, a boat's shadow on the Sun's beam is the boats'
+  cover of the water's surface where the beam crossed it, read from a
+  mip-filtered map of that cover.
+- **[Explicit]** For the bed's boat shadow, the Sun's beam reaches the bed
+  through the drawn surface at the pixel, so the shadow moves and breaks up
+  with the drawn waves, and the slopes the pixel does not draw blur it.
+  Compromise: the pixel's own facet stands for the one where the beam
+  entered, which mottles the shadow where the waves fold the beam, as on deep
+  beds under chop, where real beds show a net of caustics.
+- **[Implicit]** Light that particles scatter within their forward peak keeps
+  a boat's shadow on the bed; light they scatter wider spreads it as
+  small-angle diffusion does.
+- **[Implicit]** The water column keeps the Sun's beam under a boat's shadow,
+  a compromise: a shadow slanting down through clear water dims the column
+  faintly, most below about 5 m.
+- **[Explicit]** Moonlight under water takes a boat's shadow where it falls on
+  the water's surface, a compromise: moonlit boat shadows are barely visible
+  to the night eye.
 - **[Implicit]** Ground the water uncovers stays wet, drying with the
   clear-sky sunlight it has received since the water left it.
 - **[Implicit]** Wave run-up raises the reach that wets the shore.
@@ -1031,4 +1045,4 @@ and verification details.
 | Whitecap coverage fit | Whether to adopt Holthuijsen et al.'s own whitecap and streak fits once their coefficients are available |
 | Rain damping | Whether rain damps short wind waves: laboratory measurements at high rain rates disagree on its dependence on rate, and field evidence is thin |
 | Land footprint | How the pixel footprint accounts for slope, and the baked-surface and terrain-cache levels for land height and slope: the levels follow the sea-level view, so land at height z seen from height H is sampled 1/(1 − z/H) more coarsely than its pixels. In lab views, land above about 260 m keeps about 0.6 of the finest texture that direct composition shows; the game's view is unaffected. Composing such pixels directly costs about 9 ns per pixel on the Radeon 780M, 10–20 ms for a view of raised land |
-| Underwater boat shadows | Whether the waves' smear of a boat's shadow on the bed, by facet refraction or a blurred light-space coverage map, and the column's faint shadow below about 5 m fit the register budget |
+| Underwater boat shadows | Whether a bed-light map of caustics, if one is built, should carry the bed's boat shadow, which would show caustic filaments at its edges in place of the facet's mottle |

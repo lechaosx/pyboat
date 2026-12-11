@@ -91,6 +91,18 @@ fn main() {
         "boat-sprite.wgsl",
     );
     write_shader(
+        &compose(&[
+            &read_component("src/shader/components/boat-shadows.wgsl"),
+            &read_component("src/shader/boat-shadow-coverage.wgsl"),
+        ]),
+        &[
+            "vertex_coverage",
+            "fragment_coverage",
+            "fragment_coverage_mip",
+        ],
+        "boat-shadow-coverage.wgsl",
+    );
+    write_shader(
         &read_component("src/shader/boat-composite.wgsl"),
         &["vertex", "fragment", "fragment_vision"],
         "boat-composite.wgsl",

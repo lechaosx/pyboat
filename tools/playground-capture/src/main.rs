@@ -271,6 +271,8 @@ impl CaptureFields {
                 TerrainDepth::SCENE_LAYOUT_ENTRY,
                 browser::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[0],
                 browser::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[1],
+                browser::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[2],
+                browser::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[3],
                 WaveTiles::SCENE_LAYOUT_ENTRIES[0],
                 WaveTiles::SCENE_LAYOUT_ENTRIES[1],
                 WaveTiles::SCENE_LAYOUT_ENTRIES[2],
@@ -515,6 +517,14 @@ impl CaptureFields {
             resource: wgpu::BindingResource::TextureView(&self.environment_view),
         };
         let baked = self.baked_surface.textures();
+        let [
+            boat_shadow_maps,
+            boat_shadow_frame,
+            boat_sun_coverage,
+            boat_sun_coverage_sampler,
+        ] = boat_shadows
+            .unwrap_or(&self.empty_boat_shadows)
+            .scene_entries();
         CaptureFieldBindings {
             scene: device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("scene uniforms and field grids"),
@@ -552,14 +562,10 @@ impl CaptureFields {
                         binding: 8,
                         resource: wgpu::BindingResource::TextureView(&terrain_depth.view),
                     },
-                    boat_shadows
-                        .unwrap_or(&self.empty_boat_shadows)
-                        .scene_entries()[0]
-                        .clone(),
-                    boat_shadows
-                        .unwrap_or(&self.empty_boat_shadows)
-                        .scene_entries()[1]
-                        .clone(),
+                    boat_shadow_maps,
+                    boat_shadow_frame,
+                    boat_sun_coverage,
+                    boat_sun_coverage_sampler,
                     wave_tiles.scene_entries()[0].clone(),
                     wave_tiles.scene_entries()[1].clone(),
                     wave_tiles.scene_entries()[2].clone(),

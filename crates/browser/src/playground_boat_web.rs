@@ -176,6 +176,11 @@ pub fn playground_boat_shadow_shader_source() -> String {
 }
 
 #[wasm_bindgen]
+pub fn playground_boat_shadow_coverage_shader_source() -> String {
+    include_str!(concat!(env!("OUT_DIR"), "/boat-shadow-coverage.wgsl")).to_owned()
+}
+
+#[wasm_bindgen]
 pub fn playground_boat_composite_shader_source() -> String {
     include_str!(concat!(env!("OUT_DIR"), "/boat-composite.wgsl")).to_owned()
 }

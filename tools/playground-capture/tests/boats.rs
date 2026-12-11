@@ -289,8 +289,8 @@ fn srgb_channel_to_linear(channel: u8) -> f32 {
 }
 
 /// Over shallow water that shows its bed, a hull broadside to the Sun shades
-/// the bed where the beams refracted through the level surface reach it: the
-/// shadow its freeboard throws on the surface, moved the water's depth ×
+/// the bed where refracted light places it: on average over the drawn waves,
+/// the shadow its freeboard throws on the surface, moved the water's depth ×
 /// tan θ_w further away from the Sun, with the water beside the hull left lit.
 #[test]
 fn a_boats_shadow_falls_on_the_bed_beside_it_by_the_waters_depth() {
