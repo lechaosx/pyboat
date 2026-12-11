@@ -120,6 +120,153 @@ fn the_seabed_mobility_table_follows_the_wave_climate() {
     assert!(worst <= 1.0);
 }
 
+/// The table of wave ripples on sand holds what the ripple fits give over
+/// the wind climate's rippling seas: their length, height and seas' peak
+/// wavelength within 0.5% at its depths, the diagnostic's and the
+/// integration's precision, and within 15% between them, the interpolation's
+/// error below 1 m, where the seas that leave ripples change fastest with
+/// depth. On failure it prints the table afresh.
+#[test]
+fn the_sand_ripple_table_follows_the_wave_climate() {
+    let rows = sixteen_bit_pixels("lighting_sand_ripples", MOBILITY_COLUMNS, 6);
+    let scales = [1e5, 1e5, 1e1];
+    let value = |row: usize, column: usize| rows[row][column] / scales[row / 2];
+    let mut failures = Vec::new();
+    for (quantity, table_row) in [("length", 0), ("height", 2), ("peak wavelength", 4)] {
+        for column in 0..MOBILITY_COLUMNS {
+            let (table, integrated) = (value(table_row, column), value(table_row + 1, column));
+            let bound = if column % 2 == 0 { 0.005 } else { 0.15 };
+            if (table - integrated).abs() > bound * integrated + 1.0 / scales[table_row / 2] {
+                let depth_m = 2.0_f64.powf(column as f64 / 16.0 - 2.0);
+                failures.push(format!(
+                    "{quantity} at {depth_m:.3} m: table {table:.5}, integrated {integrated:.5}"
+                ));
+            }
+        }
+    }
+    let table: Vec<String> = (0..MOBILITY_COLUMNS)
+        .step_by(2)
+        .map(|column| {
+            format!(
+                "vec3<f32>({:.5}, {:.5}, {:.1}),",
+                value(1, column),
+                value(3, column),
+                value(5, column),
+            )
+        })
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "{}\n\nregenerated SAND_RIPPLES:\n{}",
+        failures.join("\n"),
+        table
+            .chunks(3)
+            .map(|line| format!("    {}", line.join(" ")))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+}
+
+/// Sand 4 m beneath water carries ripples of the table's length λ and
+/// height η: over 4096 places, a lattice of 1 cm resolves slopes of
+/// root-mean-square πη / (√2 λ) times the sand cover, within the sampling's
+/// 3%, that average out to within 5% of it and lie along one storm direction
+/// on the level bed, all but 5% of their variance; a lattice of 1 m leaves
+/// that slope unresolved instead.
+/// Rock 4 m down and beach sand beyond the tide's reach carry none.
+#[test]
+fn sand_beneath_water_carries_the_ripples_of_the_table() {
+    let rows = sixteen_bit_pixels("lighting_sand_ripple_relief", 4096, 6);
+    let table = sixteen_bit_pixels("lighting_sand_ripples", MOBILITY_COLUMNS, 6);
+    // Column 64 falls on the table's depth of 4 m.
+    let (length_m, height_m) = (table[0][64] / 1e5, table[2][64] / 1e5);
+    let cover = rows[5][0] / 65535.0;
+    let expected = cover * std::f64::consts::PI * height_m / (std::f64::consts::SQRT_2 * length_m);
+    let gradients: Vec<[f64; 2]> = (0..4096)
+        .map(|column| [0, 1].map(|row| rows[row][column] / 32768.0 - 1.0))
+        .collect();
+    let count = gradients.len() as f64;
+    let mean = [0, 1].map(|axis| gradients.iter().map(|g| g[axis]).sum::<f64>() / count);
+    let [xx, yy, xy] = [(0, 0), (1, 1), (0, 1)]
+        .map(|(a, b)| gradients.iter().map(|g| g[a] * g[b]).sum::<f64>() / count);
+    let root_mean_square = (xx + yy).sqrt();
+    assert!(
+        cover > 0.0 && (root_mean_square / expected - 1.0).abs() <= 0.03,
+        "resolved slope {root_mean_square}, expected {expected} for sand cover {cover}",
+    );
+    assert!(
+        mean[0].hypot(mean[1]) <= 0.05 * expected,
+        "mean ripple gradient {mean:?} against slope {expected}",
+    );
+    // The smaller eigenvalue of the slopes' covariance, across the storm
+    // direction: crests that wander or fork tilt little of it there.
+    let across = 0.5 * (xx + yy) - (0.25 * (xx - yy).powi(2) + xy * xy).sqrt();
+    assert!(
+        across <= 0.05 * (xx + yy),
+        "slope variance {across} across the storm direction of {}",
+        xx + yy,
+    );
+    let unresolved = rows[2][0] / 65535.0;
+    assert!(
+        (unresolved / expected - 1.0).abs() <= 0.005,
+        "unresolved slope {unresolved}, expected {expected}",
+    );
+    for (row, bed) in [(3, "rock 4 m down"), (4, "beach sand 2 m up")] {
+        assert!(
+            rows[row].iter().all(|&slope| slope == 0.0),
+            "{bed} carries ripple slope {:?}",
+            rows[row].iter().copied().fold(0.0, f64::max) / 65535.0,
+        );
+    }
+}
+
+/// Ripple crests turn continuously with the bed: as the broad bed's slope
+/// turns through a full turn in steps of half a degree, 3 m down on a slope of
+/// 0.02 and 8 m down on 0.005, the crests' axis turns by no more than three
+/// steps between neighbours, through the storm running along the contours. On
+/// a level bed, 8 m down on a slope of 0.0001, it keeps the storm direction
+/// within 5° whichever way the slope faces, the few degrees Snell's law turns
+/// waves running nearly along such contours.
+#[test]
+fn ripple_crests_turn_continuously_with_the_bed() {
+    let rows = sixteen_bit_pixels("lighting_sand_ripple_direction", 720, 3);
+    let step = std::f64::consts::TAU / 720.0;
+    let axes: Vec<Vec<f64>> = rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|&units| units / 65535.0 * std::f64::consts::PI)
+                .collect()
+        })
+        .collect();
+    // The turn from one axis to another, within a quarter turn either way.
+    let turn = |from: f64, to: f64| {
+        (to - from + std::f64::consts::FRAC_PI_2).rem_euclid(std::f64::consts::PI)
+            - std::f64::consts::FRAC_PI_2
+    };
+    for (row, bed) in axes[..2].iter().zip(["3 m down", "8 m down"]) {
+        for column in 0..row.len() {
+            let turned = turn(row[column], row[(column + 1) % row.len()]);
+            assert!(
+                turned.abs() <= 3.0 * step,
+                "{bed}: crest axis turns {:.1}° as the slope turns past {:.1}°",
+                turned.to_degrees(),
+                (column as f64 * step).to_degrees(),
+            );
+        }
+    }
+    let level = &axes[2];
+    for (column, &axis) in level.iter().enumerate() {
+        let turned = turn(level[0], axis);
+        assert!(
+            turned.abs() <= 5.0_f64.to_radians(),
+            "level bed: crest axis {:.1}° off the storm's as the slope faces {:.1}°",
+            turned.to_degrees(),
+            (column as f64 * step).to_degrees(),
+        );
+    }
+}
+
 /// The wavenumber times depth of waves whose deep-water wavenumber is `k0`
 /// over water `depth_m` deep, solving the dispersion relation of linear wave
 /// theory, kh tanh(kh) = k0 h, by Newton's method.

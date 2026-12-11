@@ -541,6 +541,81 @@ fn seabed_mobility(depth_m: f32) -> vec2<f32> {
     return mix(SEABED_MOBILITY[lower], SEABED_MOBILITY[lower + 1u], index - f32(lower));
 }
 
+// The grain diameter of the quartz sand Komar and Miller's threshold moves.
+// Keep synchronized with the 0.25 mm in `sand_threshold_orbital_speed_m_s`'s
+// 0.096977.
+const SAND_GRAIN_DIAMETER_M: f32 = 0.25e-3;
+
+// The length of wave ripples in sand under orbital motion of amplitude
+// `orbital_amplitude_m` at the bed: Soulsby and Whitehouse's (2005)
+// equilibrium fit, λ/A = 1 / (1 + 1.87e-3 Δ (1 - exp(-(2e-4 Δ)^1.5))) with
+// Δ = A/D, as Soulsby et al. (2012, Cont. Shelf Res. 38) give it.
+fn wave_ripple_length_m(orbital_amplitude_m: f32) -> f32 {
+    let relative = orbital_amplitude_m / SAND_GRAIN_DIAMETER_M;
+    return orbital_amplitude_m
+        / (1.0 + 1.87e-3 * relative * (1.0 - exp(-pow(2.0e-4 * relative, 1.5))));
+}
+
+// The height per length of wave ripples in sand under orbital speed
+// `orbital_speed_m_s` and amplitude `orbital_amplitude_m` at the bed:
+// Nielsen's (1981) field fit, 0.342 - 0.34 θ'^(1/4), of the skin Shields
+// number θ' = f_w u² / (2 (s - 1) g D) for quartz, s = 2.65, under Swart's
+// (1974) friction factor for a roughness of 2.5 D,
+// exp(5.213 (2.5 D / A)^0.194 - 5.977). At zero and below, near θ' = 1, the
+// waves wash the ripples out to a flat bed.
+fn wave_ripple_steepness(orbital_speed_m_s: f32, orbital_amplitude_m: f32) -> f32 {
+    let friction = exp(
+        5.213 * pow(2.5 * SAND_GRAIN_DIAMETER_M / orbital_amplitude_m, 0.194) - 5.977,
+    );
+    let shields = 0.5 * friction * orbital_speed_m_s * orbital_speed_m_s
+        / (1.65 * 9.81 * SAND_GRAIN_DIAMETER_M);
+    return 0.342 - 0.34 * pow(shields, 0.25);
+}
+
+// Wave ripples on sand at depths 2^(i/8 - 2) m, as `SEABED_MOBILITY` steps
+// them: their length and height, then the deep-water peak wavelength of the
+// seas that make them, each the mean over the wind climate's seas that move
+// sand without washing its ripples out. A sea that washes them out leaves the
+// bed to the next waning sea, and ripples last through calms, so the bed
+// keeps those its rippling seas leave. Compromises as the mobility table's.
+// Its test, `the_sand_ripple_table_follows_the_wave_climate`, prints it
+// afresh from the functions above.
+const SAND_RIPPLES = array<vec3<f32>, 81>(
+    vec3<f32>(0.23704, 0.01608, 90.9), vec3<f32>(0.23499, 0.01491, 91.0), vec3<f32>(0.23264, 0.01375, 91.1),
+    vec3<f32>(0.23005, 0.01261, 91.2), vec3<f32>(0.22726, 0.01149, 91.3), vec3<f32>(0.22430, 0.01041, 91.5),
+    vec3<f32>(0.22120, 0.00936, 91.6), vec3<f32>(0.21801, 0.00837, 91.8), vec3<f32>(0.21480, 0.00743, 91.9),
+    vec3<f32>(0.21158, 0.00654, 92.1), vec3<f32>(0.20842, 0.00571, 92.2), vec3<f32>(0.20245, 0.00584, 99.2),
+    vec3<f32>(0.20493, 0.00843, 105.0), vec3<f32>(0.22381, 0.01196, 67.7), vec3<f32>(0.23182, 0.01368, 29.3),
+    vec3<f32>(0.23065, 0.01410, 26.0), vec3<f32>(0.22931, 0.01437, 26.1), vec3<f32>(0.22811, 0.01461, 26.1),
+    vec3<f32>(0.22691, 0.01480, 26.3), vec3<f32>(0.22575, 0.01499, 26.4), vec3<f32>(0.22463, 0.01515, 26.6),
+    vec3<f32>(0.22350, 0.01531, 26.9), vec3<f32>(0.22234, 0.01546, 27.2), vec3<f32>(0.22112, 0.01560, 27.5),
+    vec3<f32>(0.21991, 0.01574, 28.0), vec3<f32>(0.21860, 0.01587, 28.4), vec3<f32>(0.21735, 0.01600, 29.0),
+    vec3<f32>(0.21595, 0.01612, 29.6), vec3<f32>(0.21455, 0.01625, 30.2), vec3<f32>(0.21322, 0.01636, 31.0),
+    vec3<f32>(0.21186, 0.01647, 31.9), vec3<f32>(0.21053, 0.01657, 32.9), vec3<f32>(0.20930, 0.01667, 33.9),
+    vec3<f32>(0.20833, 0.01675, 35.2), vec3<f32>(0.20763, 0.01683, 36.6), vec3<f32>(0.20741, 0.01691, 38.2),
+    vec3<f32>(0.20790, 0.01699, 40.1), vec3<f32>(0.20940, 0.01711, 42.4), vec3<f32>(0.21242, 0.01726, 45.1),
+    vec3<f32>(0.21778, 0.01751, 48.6), vec3<f32>(0.22039, 0.01785, 51.8), vec3<f32>(0.22115, 0.01821, 54.8),
+    vec3<f32>(0.22179, 0.01856, 58.0), vec3<f32>(0.22241, 0.01890, 61.4), vec3<f32>(0.22300, 0.01924, 65.1),
+    vec3<f32>(0.22352, 0.01959, 69.0), vec3<f32>(0.22394, 0.01993, 73.2), vec3<f32>(0.22436, 0.02027, 77.7),
+    vec3<f32>(0.22470, 0.02062, 82.5), vec3<f32>(0.22500, 0.02095, 87.6), vec3<f32>(0.22516, 0.02126, 93.1),
+    vec3<f32>(0.22536, 0.02158, 98.9), vec3<f32>(0.22538, 0.02189, 105.2), vec3<f32>(0.22538, 0.02218, 111.9),
+    vec3<f32>(0.22532, 0.02247, 119.1), vec3<f32>(0.22515, 0.02275, 126.7), vec3<f32>(0.22484, 0.02299, 135.0),
+    vec3<f32>(0.22443, 0.02322, 143.8), vec3<f32>(0.22404, 0.02347, 153.1), vec3<f32>(0.22344, 0.02368, 163.2),
+    vec3<f32>(0.22271, 0.02384, 174.0), vec3<f32>(0.22185, 0.02399, 185.6), vec3<f32>(0.22087, 0.02414, 198.0),
+    vec3<f32>(0.21970, 0.02422, 211.3), vec3<f32>(0.21838, 0.02428, 225.7), vec3<f32>(0.21700, 0.02435, 240.9),
+    vec3<f32>(0.21550, 0.02440, 257.1), vec3<f32>(0.21376, 0.02439, 274.7), vec3<f32>(0.21187, 0.02434, 293.5),
+    vec3<f32>(0.20965, 0.02423, 314.0), vec3<f32>(0.20756, 0.02417, 335.4), vec3<f32>(0.20502, 0.02398, 359.0),
+    vec3<f32>(0.20293, 0.02396, 383.4), vec3<f32>(0.20025, 0.02376, 410.3), vec3<f32>(0.19693, 0.02337, 440.1),
+    vec3<f32>(0.19386, 0.02308, 471.6), vec3<f32>(0.19198, 0.02315, 503.2), vec3<f32>(0.18773, 0.02248, 542.1),
+    vec3<f32>(0.18499, 0.02230, 580.1), vec3<f32>(0.18235, 0.02205, 622.9), vec3<f32>(0.18081, 0.02238, 660.1),
+);
+
+fn sand_ripples(depth_m: f32) -> vec3<f32> {
+    let index = clamp(8.0 * log2(max(depth_m, 0.25)) + 16.0, 0.0, 80.0);
+    let lower = min(u32(index), 79u);
+    return mix(SAND_RIPPLES[lower], SAND_RIPPLES[lower + 1u], index - f32(lower));
+}
+
 // The times in a row the wind climate must leave a bed still for fine
 // sediment to settle in its sand and consolidate there. Calibrated so a bed
 // all sand 5 m deep holds 1.5 g/m³ under the climate's median wind, the

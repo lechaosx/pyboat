@@ -477,3 +477,151 @@ fn terrain_surface(
     }
     return select_terrain_surface(land_surface, water_surface, is_water);
 }
+
+// Measured wave-ripple fields break their crests at about 0.037 defects per
+// ripple length of crest: the median over Jin et al.'s (2020, Geomorphology
+// 363, 107229) 42 laboratory fields of their defects per metre of crestline
+// times the field's ripple length, taken as 0.69 of its orbital diameter,
+// the median ratio of their equilibrium ripples; their quartiles span
+// 0.016-0.062. Compromise: fields grown for hours under steady laboratory
+// waves stand for beds under the sea's changing waves.
+const SAND_RIPPLE_DEFECTS_PER_LENGTH: f32 = 0.0366;
+
+// The width a of the ripple pattern's kernels, exp(-π r²/a²). Its crests fork
+// and end at the zeros of the kernels' sum, 1/(2a²) per unit area as for a
+// Gaussian field of its spectrum (Berry and Dennis 2000, Proc. R. Soc. A 456),
+// which three kernels per cell reach within 2% by Monte Carlo. Crests λ apart
+// carry δ/λ² defects per unit area, so a = λ/√(2δ). Compromise: one width
+// serves every depth, so the kernel cells stay fixed across the bed: that of
+// the table's ripple length 4 m down, which beds from 1 to 64 m deep keep
+// within 10%, so their defects run up to 20% denser than measured there, and
+// 28% in the shallowest metre.
+const SAND_RIPPLE_KERNEL_WIDTH_M: f32 = SAND_RIPPLES[32].x
+    / sqrt(2.0 * SAND_RIPPLE_DEFECTS_PER_LENGTH);
+// Cells as wide as the radius where kernels fall to 5% of their peak, Lagae
+// et al.'s (2009, ACM Trans. Graph. 28) cut, so the 3 × 3 cells around a
+// point hold every kernel within it and leave out only kernels weighing less.
+const SAND_RIPPLE_CELL_M: f32 = SAND_RIPPLE_KERNEL_WIDTH_M * sqrt(log(20.0) / PI);
+
+// The distance over which the broad bed's depth contours keep their
+// direction: λ/2π, over which the island noise's leading octave advances one
+// radian, turning its contours. Waves turn toward the contours only across
+// the depth the bed's slope gains over it, which fades their turning out on
+// level beds. Compromise: real waves turn along their whole path from deep
+// water.
+const SAND_RIPPLE_CONTOUR_RADIUS_M: f32 = TERRAIN_BROAD_NOISE_WAVELENGTHS_M[TERRAIN_ISLAND_NOISE]
+    / TAU;
+
+// The phase of the ripples at `position_m`, of crests across `direction`
+// `wavelength_m` apart: phasor noise (Tricard et al. 2019, ACM Trans. Graph.
+// 38), the argument of a sum of Gabor kernels of that frequency, so the
+// ripples keep their height while their crests fork and end where the
+// kernels disagree. Whole cells, no narrower than `SAND_RIPPLE_CELL_M`,
+// divide the world's longitude lap, so the pattern wraps with it.
+fn sand_ripple_phase(position_m: vec2<f32>, direction: vec2<f32>, wavelength_m: f32) -> f32 {
+    let lap_cells = max(1, i32(floor(scene.world_size_m.x / SAND_RIPPLE_CELL_M)));
+    let cell_m = vec2<f32>(scene.world_size_m.x / f32(lap_cells), SAND_RIPPLE_CELL_M);
+    let base = vec2<i32>(floor(position_m / cell_m));
+    let key = noise_key(SAND_RIPPLE_NOISE_FIELD, 1u);
+    var sum = vec2<f32>(0.0);
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let cell = base + vec2<i32>(dx, dy);
+            var hash = hash32(
+                key
+                    ^ (u32(positive_mod(cell.x, lap_cells)) * LATTICE_KEY_MULTIPLIERS[0])
+                    ^ (u32(cell.y) * LATTICE_KEY_MULTIPLIERS[1]),
+            );
+            for (var kernel = 0u; kernel < 3u; kernel++) {
+                hash = hash32(hash);
+                let center_m = (vec2<f32>(cell) + vec2<f32>(
+                    f32(hash & 0xffffu),
+                    f32(hash >> 16u),
+                ) / 65536.0) * cell_m;
+                hash = hash32(hash);
+                let offset_m = position_m - center_m;
+                let weight = exp(
+                    -PI * dot(offset_m, offset_m)
+                        / (SAND_RIPPLE_KERNEL_WIDTH_M * SAND_RIPPLE_KERNEL_WIDTH_M),
+                );
+                let phase = TAU * (dot(direction, offset_m) / wavelength_m + f32(hash) / 4294967296.0);
+                sum += weight * vec2<f32>(cos(phase), sin(phase));
+            }
+        }
+    }
+    return atan2(sum.y, sum.x);
+}
+
+// The direction waves cross a bed `depth_m` deep whose broad bed slopes by
+// `broad_gradient`, under seas of deep-water peak wavelength
+// `wave_length_m`: a seeded storm direction turned toward the depth
+// contours by Snell's law, the sine of its angle to their normal in
+// proportion to the waves' speed, tanh kh, from the depth the slope gains
+// over `SAND_RIPPLE_CONTOUR_RADIUS_M`, with kh by Eckart's approximation.
+// Where the storm runs down the slope, the waves turn onshore by the angle
+// Snell's law turns waves running along the contours, in proportion to the
+// share of their heading along them, so the crests turn continuously as the
+// contours turn through the storm direction, and level beds, which turn no
+// waves, keep the storm direction on either side. Compromises: one seeded
+// storm direction stands for every sea's at that depth; and the turn down
+// the slope interpolates, where real waves wrap around the land into its lee.
+fn sand_ripple_wave_direction(depth_m: f32, broad_gradient: vec2<f32>, wave_length_m: f32) -> vec2<f32> {
+    let angle = TAU * f32(noise_key(SAND_RIPPLE_NOISE_FIELD, 0u)) / 4294967296.0;
+    let storm = vec2<f32>(cos(angle), sin(angle));
+    let slope = length(broad_gradient);
+    let normal = select(vec2<f32>(1.0, 0.0), broad_gradient / slope, slope > 0.0);
+    let contour = vec2<f32>(-normal.y, normal.x);
+    let deep_wavenumber = TAU / wave_length_m;
+    let here = deep_wavenumber * depth_m;
+    let entry = deep_wavenumber * (depth_m + slope * SAND_RIPPLE_CONTOUR_RADIUS_M);
+    let speed_ratio = min(tanh(here / sqrt(tanh(here))) / tanh(entry / sqrt(tanh(entry))), 1.0);
+    let along = dot(storm, contour);
+    let across = dot(storm, normal);
+    // Angles from the contours' normal.
+    let refracted = select(
+        atan2(along, across) + (asin(speed_ratio) - 0.5 * PI) * along,
+        asin(clamp(speed_ratio * along, -1.0, 1.0)),
+        across >= 0.0,
+    );
+    return cos(refracted) * normal + sin(refracted) * contour;
+}
+
+// The slope wave ripples give a bed: the part a lattice of `spacing_m`
+// resolves, and the root-mean-square slope of the part too fine for it.
+struct SandRipples {
+    gradient: vec2<f32>,
+    unresolved_slope: f32,
+};
+
+// The wave ripples on `sand_cover` of a bed at `elevation_m` whose broad bed
+// slopes by `broad_gradient`, as `sand_ripples` sizes them, on a lattice of
+// `spacing_m`: crests across the waves of `sand_ripple_wave_direction`, with
+// ripples of length λ and height η sloping by up to πη/λ. A lattice
+// reconstructs a grating of f cycles per texel bilinearly at sinc²(f) and
+// aliases it to 1 - f at sinc²(1 - f), so the ripples fade in over the
+// octave above the Nyquist limit, from λ = 2Δ, where the alias matches the
+// grating, to 4Δ, where it falls to a ninth of it; the rest of their slope
+// stays unresolved. Compromises: the profile is sinusoidal, where real
+// ripples have sharper crests; the ripples scale with the share of time a
+// sinusoidal tide of the reference range covers the bed, where real flats
+// keep ripples through exposure and swash planes them near the waterline.
+fn sand_ripple_relief(
+    position_m: vec2<f32>,
+    elevation_m: f32,
+    broad_gradient: vec2<f32>,
+    sand_cover: f32,
+    spacing_m: f32,
+) -> SandRipples {
+    let covered = acos(clamp(elevation_m / (0.5 * tide_reference_range_m()), -1.0, 1.0)) / PI;
+    let depth_m = max(-elevation_m, 0.25);
+    let ripples = sand_ripples(depth_m);
+    let slope = sand_cover * covered * PI * ripples.y / ripples.x;
+    let resolved = smoothstep(2.0 * spacing_m, 4.0 * spacing_m, ripples.x);
+    var relief = SandRipples(vec2<f32>(0.0), slope * sqrt(0.5 * (1.0 - resolved * resolved)));
+    if (slope > 0.0 && resolved > 0.0) || EVALUATE_ALL_BRANCHES {
+        let direction = sand_ripple_wave_direction(depth_m, broad_gradient, ripples.z);
+        let phase = sand_ripple_phase(position_m, direction, ripples.x);
+        relief.gradient = resolved * slope * cos(phase) * direction;
+    }
+    return relief;
+}

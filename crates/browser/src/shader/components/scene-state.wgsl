@@ -212,6 +212,7 @@ const DECORATIVE_WATER_NOISE_FIELD: u32 = 31u;
 const CUMULUS_NOISE_FIELD: u32 = 32u;
 const DECK_NOISE_FIELD: u32 = 33u;
 const CIRRUS_NOISE_FIELD: u32 = 34u;
+const SAND_RIPPLE_NOISE_FIELD: u32 = 35u;
 // Keep this CC0 OpenSimplex2 gradient order synchronized with `game` so CPU and
 // WGSL hashes select the same direction for authoritative terrain.
 const SIMPLEX_GRADIENT_DIRECTIONS = array<vec2<f32>, 24>(

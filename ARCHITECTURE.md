@@ -505,6 +505,22 @@ and verification details.
   it; below the beach the bed is rock and sand, which covers it in proportion
   to the beach's sediment against the share of time the wave climate moves it,
   on slopes up to sand's angle of rest.
+- **[Explicit]** Sand carries wave ripples of the length and height that
+  measured ripples take from the near-bed orbital motion and the grain,
+  averaged over the wind climate's seas that ripple it: seas that wash ripples
+  out leave the bed to the next waning sea, and ripples last through calms.
+- **[Implicit]** Ripples scale with the share of time the tide covers the
+  sand, a compromise: real flats keep ripples through exposure, and swash
+  planes them near the waterline.
+- **[Explicit]** Ripple crests lie across the waves at the bed, which the bed's
+  depth contours refract toward them as it shoals; on level beds they follow a
+  seeded storm direction, a compromise.
+- **[Implicit]** Where the storm runs down the slope, ripple crests turn
+  onshore in proportion to its heading along the contours, so they turn
+  continuously as the contours turn, a compromise: real waves wrap around the
+  land into its lee.
+- **[Explicit]** Ripple crests fork and end as often, per ripple length of
+  crest, as in measured ripple fields.
 - **[Explicit]** Seabeds feel only the local wind sea, as if sheltered from
   swell.
 - **[Explicit]** Wave run-up takes the wind sea and the swell together.
@@ -861,7 +877,10 @@ and verification details.
 - **[Explicit]** The static surface persists between frames in a world-anchored
   clipmap: terrain with land ice, the dry, snowless, unseasoned land
   composition with the factors its wetness and seasons change, the seabed's
-  sand cover, and the sea-ice plate noises and relief.
+  sand cover and ripples, and the sea-ice plate noises and relief.
+- **[Explicit]** The bake holds the bed's ripples in the terrain slope that
+  lights it, which the scene reads wherever the bed shows.
+- **[Explicit]** Positions composed directly show no ripples, a compromise.
 - **[Explicit]** The scene applies per pixel only what changes with time,
   season, or weather: tide, sea ice, snow, autumn and dormancy colour, rain,
   waves, and all lighting, clouds, and shadows.
@@ -1047,3 +1066,5 @@ and verification details.
 | Rain damping | Whether rain damps short wind waves: laboratory measurements at high rain rates disagree on its dependence on rate, and field evidence is thin |
 | Land footprint | How the pixel footprint accounts for slope, and the baked-surface and terrain-cache levels for land height and slope: the levels follow the sea-level view, so land at height z seen from height H is sampled 1/(1 − z/H) more coarsely than its pixels. In lab views, land above about 260 m keeps about 0.6 of the finest texture that direct composition shows; the game's view is unaffected. Composing such pixels directly costs about 9 ns per pixel on the Radeon 780M, 10–20 ms for a view of raised land |
 | Underwater boat shadows | Whether a bed-light map of caustics, if one is built, should carry the bed's boat shadow, which would show caustic filaments at its edges in place of the facet's mottle |
+| Current ripples | Whether tidal and coastal currents ripple sand where they outrun the waves' motion at the bed, as in tidal channels |
+| Bed albedo | Whether sand beds need albedo texture, such as shell and heavy-mineral lag in ripple troughs or burrow mounds, which would keep its contrast inside a boat's shadow where relief shading fades |
