@@ -6,7 +6,7 @@ const SIZE: (u32, u32) = (512, 512);
 const VIEW_M: f32 = 9.0;
 // A day on which no deck overcasts the origin, so the light keeps the
 // sprites' colours bright.
-const WORLD_TIME_SECONDS: f64 = 5.0 * 86_400.0 + 0.3;
+const WORLD_TIME_SECONDS: f64 = 12.0 * 86_400.0 + 0.3;
 
 struct Fixture {
     device: wgpu::Device,
@@ -45,6 +45,17 @@ impl Fixture {
             world_time_seconds: WORLD_TIME_SECONDS,
             ..default_options()
         };
+        let weather = game::procedural_weather(
+            WorldGeometry::default(),
+            options.seed,
+            (WORLD_TIME_SECONDS * TICKS_PER_SECOND as f64) as u64,
+            Vector::ZERO,
+        );
+        assert!(
+            weather.upper_cloudiness < 0.1,
+            "a deck overcasts the boat fixtures' origin: upper cloudiness {}",
+            weather.upper_cloudiness
+        );
         let mut uniforms = scene_uniforms(
             &options,
             &capture_terrain_cache_frame(&options, &mut TerrainCache::default()).unwrap(),

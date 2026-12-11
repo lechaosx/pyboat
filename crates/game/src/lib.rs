@@ -79,31 +79,59 @@ const AIR_TEMPERATURE_500_HPA_NOISE_FIELD: u32 = 13;
 const WATER_VAPOR_NOISE_FIELD: u32 = 14;
 const OCEAN_CURRENT_NOISE_FIELD: u32 = 15;
 const PRESSURE_BAND_NOISE_FIELDS: [u32; 4] = [16, 17, 18, 19];
-// Four-dimensional slices use field-specific gains to preserve the independently
-// calibrated temperature tails. Total water takes the moisture noise without a
-// gain, normalised by the noise's own spread.
-const SURFACE_AIR_TEMPERATURE_NOISE_SCALE: f64 = 0.85;
+// The 500 hPa air's four-dimensional slice uses a field-specific gain to
+// preserve its independently calibrated temperature tails. The surface air
+// mass's anomaly and total water take their noise without a gain, normalised
+// by the noise's own p99 and spread.
 const AIR_TEMPERATURE_500_HPA_NOISE_SCALE: f64 = 0.75;
-// Calibrated from 1991–2020 NASA POWER/MERRA-2 daily T2M, T2M_MIN, and T2M_MAX:
+// Calibrated from 1991–2020 NASA POWER/MERRA-2 daily T2M:
 // eight longitude-balanced, low-elevation land sites per 10° absolute-latitude
 // band, with Southern Hemisphere seasons shifted and grid elevation removed by
-// the standard lapse rate. The climate knots summarize band means and medians;
-// the anomaly tables match pooled daily-maximum p99 tails through the seeded
-// noise distribution. Keep these tables synchronized with
+// the standard lapse rate. The climate knots summarize band means and medians.
+// Keep these tables synchronized with
 // `crates/browser/src/shader/components/environment.wgsl`.
-// Compromise: air over the sea takes these land-calibrated anomaly tails,
-// standing in for the sea's milder ones, so total water, which follows the air
-// mass's temperature, reaches far beyond Earth's observed surface maximum of
-// about 37 g/kg at dew points near 35 °C.
 const CLIMATE_ANNUAL_MEAN_C: [f32; 10] =
     [27.4, 27.9, 25.0, 21.9, 16.9, 8.0, -0.2, -7.9, -11.7, -15.0];
 const CLIMATE_SEASONAL_RANGE_C: [f32; 10] =
     [2.0, 3.1, 5.8, 15.3, 18.5, 21.3, 31.0, 31.6, 25.9, 20.0];
-const CLIMATE_DIURNAL_RANGE_C: [f32; 10] = [4.4, 5.6, 5.2, 9.5, 9.6, 6.1, 6.3, 4.5, 3.2, 2.5];
-const TEMPERATURE_ANOMALY_P99_C: [f32; 10] =
-    [9.5, 5.4, 5.5, 13.7, 14.0, 16.2, 12.4, 13.3, 6.6, 6.0];
-const TEMPERATURE_ANOMALY_SCALE_C: [f32; 10] =
-    [19.5, 11.1, 11.3, 28.1, 28.7, 33.2, 25.4, 27.3, 13.5, 12.3];
+// The land's daily temperature range per unit of `daylight_harmonic`, since a
+// first-order thermal reservoir responds in proportion to its forcing's
+// harmonic. Calibrated from 2011–2020 NASA POWER/MERRA-2 hourly T2M at eight
+// land sites per 10° absolute-latitude band, Southern Hemisphere months
+// shifted by six: twice the first harmonic's amplitude of each band's mean
+// temperature by month and local solar hour, fitted through the origin to the
+// month's daylight harmonic. The knots average the two bands that meet at a
+// knot. Each day's own maximum less minimum also counts passing air masses,
+// which the seeded anomaly supplies.
+// Compromise: cloud and wet soil cut the real range by 25–50% against clear
+// days (Dai et al. 1999, J. Climate 12), which the model leaves out, so the
+// tropics' largest ranges come with the most sunlight rather than in their dry
+// season.
+// Keep this table synchronized with
+// `crates/browser/src/shader/components/environment.wgsl`.
+const CLIMATE_DIURNAL_RANGE_C: [f32; 10] =
+    [10.7, 13.5, 20.5, 23.7, 22.1, 21.5, 19.9, 15.3, 11.5, 10.7];
+// The air-mass anomaly's p99, and by its symmetric noise its −p1, as an annual
+// mean and a winter-minus-summer range taken at the land air's seasonal
+// phase. Calibrated from 2011–2020 NASA POWER/MERRA-2 hourly T2M at the land
+// sites that calibrate `CLIMATE_DIURNAL_RANGE_C`, reduced to sea level by the
+// standard lapse rate: the 1–99% half-width of each month's 15 h local solar
+// temperatures about their mean, pooling the sites of the two bands that meet
+// at a knot, as the climate knots average them; 0° and 90° take their one
+// band. Pooling places keeps their differing climates, continental and
+// maritime, in the anomaly as well as their passing weather, since the world
+// has one climate per latitude. The seasons of the two hemispheres cancel at
+// the equator, so its range is zero.
+// Keep these tables synchronized with
+// `crates/browser/src/shader/components/environment.wgsl`.
+const TEMPERATURE_ANOMALY_P99_MEAN_C: [f32; 10] = [
+    5.08, 9.31, 12.13, 13.97, 17.2, 18.08, 19.27, 18.01, 15.0, 12.89,
+];
+const TEMPERATURE_ANOMALY_P99_RANGE_C: [f32; 10] =
+    [0.0, 0.18, 1.64, 0.55, 4.37, 9.19, 12.69, 8.67, 11.03, 11.67];
+// The p99 of the anomaly's seeded noise, `SURFACE_AIR_TEMPERATURE_NOISE`, at
+// every latitude over 200 000 samples.
+const TEMPERATURE_ANOMALY_NOISE_P99: f32 = 0.573;
 // Calibrated from 2011–2020 NASA POWER/MERRA-2 hourly T2M at the open-ocean
 // points that calibrate `WATER_VAPOR_SATURATION_RATIO_MEAN`: twice the
 // amplitude of the first harmonic of each point's mean temperature by local
@@ -141,15 +169,55 @@ const WATER_ANNUAL_MEAN_C: [f32; 10] = [
 const WATER_SEASONAL_RANGE_C: [f32; 10] = [0.0, 2.15, 3.7, 6.25, 7.75, 5.9, 5.4, 4.4, 2.55, 1.95];
 // Seawater's freezing point, at which the sea surface stays under sea ice.
 const SEAWATER_FREEZING_POINT_C: f32 = -1.8;
-// The sea surface's mean excess over the 2 m air above ice-free ocean, from
-// ERA5's 1991–2020 monthly means on a 2° grid (Copernicus CDS,
-// reanalysis-era5-single-levels-monthly-means): SST − T2M averaged with
-// cos(latitude) weights over every month's ocean cells (land–sea mask below
-// 0.5) with sea-ice concentration below 0.15. Its mean over latitude bands
-// ranges from 0.8 K at 40–60° to 1.44 K within 30° of the equator.
+// The sea surface's mean excess over the 2 m air above ice-free ocean, as an
+// annual mean and a cold-season-minus-warm-season range taken at the land
+// air's seasonal phase, since the sea is warmest against the air when the air
+// is coldest. Calibrated from ERA5's 1991–2020 monthly means on a 2° grid
+// (Copernicus CDS, reanalysis-era5-single-levels-monthly-means): for each knot
+// and month, SST − T2M averaged with cos(latitude) weights over ocean cells
+// (land–sea mask below 0.5) within 5° of the knot whose sea-ice concentration
+// is below 0.15, the southern calendar shifted by six months and the
+// hemispheres averaged. The seasons of the two hemispheres cancel at the
+// equator, so its range is zero; 90° takes 80°'s, having no open water.
+// Keep these tables synchronized with
+// `crates/browser/src/shader/components/environment.wgsl`.
+const AIR_SEA_DIFFERENCE_MEAN_C: [f32; 10] =
+    [1.49, 1.46, 1.38, 1.46, 1.24, 0.68, 1.19, 1.93, 3.93, 3.93];
+const AIR_SEA_DIFFERENCE_RANGE_C: [f32; 10] =
+    [0.0, -0.28, 0.43, 0.95, 1.4, 1.62, 2.51, 3.62, 5.23, 5.23];
+// The share of the air mass's anomaly that the 2 m air over open water takes,
+// as an annual mean and a winter-minus-summer range taken at the land air's
+// seasonal phase: the sea pins the surface air while the air mass above keeps
+// its anomaly. Calibrated from ERA5's hourly 2 m temperature, SST and sea-ice
+// concentration at 00 and 12 UTC on a 2° grid, 2018–2019 (Copernicus CDS,
+// reanalysis-era5-single-levels): for each knot and month, the 1–99%
+// half-width of T2M − SST about its mean over ocean cells (land–sea mask below
+// 0.5) within 10° of the knot at times when their sea-ice concentration is
+// below 0.15, cos(latitude)-weighted, the southern calendar shifted by six
+// months, fitted by least squares over the months as a share of the air-mass
+// anomaly's half-width at each month's seasonal phase, the annual mean of
+// `TEMPERATURE_ANOMALY_P99_MEAN_C` less half of `TEMPERATURE_ANOMALY_P99_RANGE_C`
+// times the phase.
+// Pooling the cells keeps their differing places, as the air-mass anomaly
+// does. The seasons of the two hemispheres cancel at the equator, so its range
+// is zero; 90° takes 80°'s, having little open water.
+// Keep these tables synchronized with
+// `crates/browser/src/shader/components/environment.wgsl`.
+const MARINE_ANOMALY_SHARE_MEAN: [f32; 10] =
+    [0.38, 0.21, 0.18, 0.24, 0.27, 0.26, 0.24, 0.29, 0.4, 0.4];
+const MARINE_ANOMALY_SHARE_RANGE: [f32; 10] =
+    [0.0, -0.04, 0.01, 0.15, 0.09, 0.02, 0.03, 0.11, 0.01, 0.01];
+// The surface layer's neutral logarithmic temperature profile places the 2 m
+// air between the sea and the air at the layer's top, so that air departs
+// from the sea by 1 + κ times the 2 m air's departure, with
+// κ = ln(z_top / z0T) / ln(2 m / z0T) − 1 for COARE's roughness length for
+// heat z0T = 10⁻⁴ m (Fairall et al. 2003, J. Climate 16) and a 100 m layer,
+// the usual tenth of the boundary layer (Stull 1988).
+// Compromise: stable warm advection steepens the real profile near the sea,
+// so air warmer than the sea saturates into fog less often than observed.
 // Keep it synchronized with
 // `crates/browser/src/shader/components/environment.wgsl`.
-const MARINE_AIR_SEA_DIFFERENCE_C: f32 = 1.27;
+const SURFACE_LAYER_EXCESS: f32 = 0.395;
 // These speeds set noise-axis crossing times; they are gameplay evolution rates,
 // not air-parcel advection velocities or values scaled from Earth.
 const SURFACE_AIR_TEMPERATURE_EVOLUTION_SPEED_M_S: f32 = 5.4;
@@ -501,7 +569,7 @@ struct WeatherNoiseParameters {
 
 const SURFACE_AIR_TEMPERATURE_NOISE: WeatherNoiseParameters = WeatherNoiseParameters {
     noise_field: SURFACE_AIR_TEMPERATURE_NOISE_FIELD,
-    scale: SURFACE_AIR_TEMPERATURE_NOISE_SCALE,
+    scale: 1.0,
     evolution_speed_m_s: SURFACE_AIR_TEMPERATURE_EVOLUTION_SPEED_M_S,
     wavelength_m: 65_536.0,
     octave_count: 4,
@@ -1010,7 +1078,18 @@ pub fn current_air_temperature_c(
     conditions: CelestialConditions,
 ) -> f32 {
     seasonal_air_temperature_c(climate, conditions)
-        + 0.5 * climate.diurnal_temperature_range_c * diurnal_temperature_factor(conditions)
+        + 0.5
+            * land_diurnal_temperature_range_c(climate, conditions)
+            * diurnal_temperature_factor(conditions)
+}
+
+/// The land climate's daily temperature range, which its first harmonic of
+/// sunlight drives.
+fn land_diurnal_temperature_range_c(
+    climate: ClimateConditions,
+    conditions: CelestialConditions,
+) -> f32 {
+    climate.diurnal_temperature_range_c * daylight_harmonic(conditions).abs() as f32
 }
 
 /// `current_air_temperature_c` without its daily cycle.
@@ -1041,7 +1120,69 @@ fn marine_air_climate_c(climate: ClimateConditions, conditions: CelestialConditi
     let water_c = seasonal_water_temperature_c(climate, conditions);
     land_c
         + (1.0 - water_freezing_potential(water_c))
-            * (water_c.max(SEAWATER_FREEZING_POINT_C) - MARINE_AIR_SEA_DIFFERENCE_C - land_c)
+            * (water_c.max(SEAWATER_FREEZING_POINT_C) - air_sea_difference_c(conditions).0 - land_c)
+}
+
+/// The sea surface's mean excess over the air above open water, and its slope
+/// per degree of the latitude's magnitude.
+fn air_sea_difference_c(conditions: CelestialConditions) -> (f32, f32) {
+    let latitude_degrees = conditions.geographic_latitude_degrees;
+    let hemisphere = if latitude_degrees < 0.0 { -1.0 } else { 1.0 };
+    let half_range_factor = -0.5 * hemisphere * seasonal_temperature_phase_factor(conditions);
+    let (mean_c, mean_slope_c) =
+        climate_latitude_curve(AIR_SEA_DIFFERENCE_MEAN_C, latitude_degrees);
+    let (range_c, range_slope_c) =
+        climate_latitude_curve(AIR_SEA_DIFFERENCE_RANGE_C, latitude_degrees);
+    (
+        mean_c + half_range_factor * range_c,
+        mean_slope_c + half_range_factor * range_slope_c,
+    )
+}
+
+/// A seasonal table's value at the latitude and season: its annual mean less
+/// half its winter-minus-summer range times the land air's seasonal phase.
+fn seasonal_latitude_curve_value(
+    mean: [f32; 10],
+    range: [f32; 10],
+    conditions: CelestialConditions,
+) -> f32 {
+    let latitude_degrees = conditions.geographic_latitude_degrees;
+    let hemisphere = if latitude_degrees < 0.0 { -1.0 } else { 1.0 };
+    latitude_curve_value(mean, latitude_degrees)
+        - 0.5
+            * hemisphere
+            * latitude_curve_value(range, latitude_degrees)
+            * seasonal_temperature_phase_factor(conditions)
+}
+
+/// The weather's surface air's departure from its climate without the daily
+/// cycle, and the departure of the air above the surface layer: over open
+/// water, the marine share of the air mass's anomaly, and the surface layer's
+/// excess of that air's departure from the sea; over sea ice, which insulates
+/// the air from the water, the whole anomaly. The water's open share blends
+/// the two. Compromise: air over islands takes the marine share too, since the
+/// weather has no land flag.
+fn surface_air_anomalies_c(
+    climate: ClimateConditions,
+    conditions: CelestialConditions,
+    air_mass_anomaly_c: f32,
+) -> (f32, f32) {
+    let open_share =
+        1.0 - water_freezing_potential(seasonal_water_temperature_c(climate, conditions));
+    let marine_anomaly_c = seasonal_latitude_curve_value(
+        MARINE_ANOMALY_SHARE_MEAN,
+        MARINE_ANOMALY_SHARE_RANGE,
+        conditions,
+    ) * air_mass_anomaly_c;
+    let surface_anomaly_c =
+        air_mass_anomaly_c + open_share * (marine_anomaly_c - air_mass_anomaly_c);
+    (
+        surface_anomaly_c,
+        surface_anomaly_c
+            + open_share
+                * SURFACE_LAYER_EXCESS
+                * (marine_anomaly_c - air_sea_difference_c(conditions).0),
+    )
 }
 
 /// The seasonal temperature cycle's sine of the season, which lags the
@@ -1402,7 +1543,9 @@ pub fn climate_surface(
             * climate.seasonal_temperature_range_c
             * latitude_factor
             * libm::sin(seasonal_phase) as f32
-        + 0.15 * climate.diurnal_temperature_range_c * diurnal_temperature_factor(conditions)
+        + 0.15
+            * land_diurnal_temperature_range_c(climate, conditions)
+            * diurnal_temperature_factor(conditions)
         + 0.25 * surface_air_temperature_anomaly_c;
     let water_temperature_c = seasonal_water_temperature_c(climate, conditions);
     let ground_temperature_at_elevation_c = ground_temperature_c - 0.0065 * elevation_m.max(0.0);
@@ -1416,9 +1559,10 @@ pub fn climate_surface(
             ),
         );
     let moisture_support = smoothstep_range(0.45, 0.95, f64::from(relative_humidity)) as f32;
-    let weather_standard_deviation_c = latitude_curve_value(
-        TEMPERATURE_ANOMALY_P99_C,
-        conditions.geographic_latitude_degrees,
+    let weather_standard_deviation_c = seasonal_latitude_curve_value(
+        TEMPERATURE_ANOMALY_P99_MEAN_C,
+        TEMPERATURE_ANOMALY_P99_RANGE_C,
+        conditions,
     ) / 2.326;
     // The 1.702 logistic approximates a standard normal CDF without truncating
     // the observed temperature tails at one standard deviation.
@@ -2657,14 +2801,21 @@ pub fn procedural_atmosphere_primary(
 }
 
 // Calibrated from 2011–2020 NASA POWER/MERRA-2 hourly RH2M and T2M at eight
-// open-ocean points per 10° absolute-latitude band: total water's ratio to
-// saturation takes the observed ratio of each day's mean water vapour to
-// saturation, by this model's saturation curve, at the day's mean temperature.
-// The knots at 0°, 10°, …, 90° take each band's mean and standard deviation,
-// averaging the two bands that meet at a knot. Hourly ratios would add the
-// day's temperature swing to the spread, which the model's own daily cycle
-// adds again. The seeded moisture noise has a standard deviation
-// of 0.191, within 0.006 in every 10° band, over the world population of
+// open-ocean points per 10° absolute-latitude band: the observed ratio of each
+// day's mean water vapour to saturation, by this model's saturation curve, at
+// the day's mean temperature, whose mean and standard deviation by knot
+// `open_water_surface_humidity_has_the_observed_mean_and_spread` in
+// `crates/game/tests/tuning.rs` lists; the knots at 0°, 10°, …, 90° average
+// the two bands that meet at a knot. The weather's surface air over open
+// water takes that distribution: these tables, the ratio of total water to
+// saturation at the air above the surface layer, bring its relative humidity
+// within 0.001 of the observed mean and spread at 0° to 70° over 128 worlds of
+// 8000 places and times each, sampled over open water within 2.5° of each
+// knot. The knots at 80° and 90° lie under sea ice and keep the observed
+// values. Hourly ratios would add the day's temperature swing to the spread,
+// which the model's own daily cycle adds again. The seeded moisture noise has
+// a standard deviation of 0.191, within 0.006 in every 10° band, over the
+// world population of
 // `procedural_weather_population_rains_and_clouds_as_often_as_observed_oceans`
 // in `crates/game/tests/tuning.rs`.
 //
@@ -2676,10 +2827,10 @@ pub fn procedural_atmosphere_primary(
 // Keep these synchronized with
 // `crates/browser/src/shader/components/environment.wgsl`.
 const WATER_VAPOR_SATURATION_RATIO_MEAN: [f32; 10] = [
-    0.803, 0.797, 0.783, 0.790, 0.826, 0.854, 0.873, 0.902, 0.936, 0.955,
+    0.832, 0.825, 0.809, 0.818, 0.853, 0.870, 0.906, 0.925, 0.936, 0.955,
 ];
 const WATER_VAPOR_SATURATION_RATIO_DEVIATION: [f32; 10] = [
-    0.037, 0.041, 0.052, 0.068, 0.077, 0.074, 0.074, 0.074, 0.057, 0.041,
+    0.034, 0.039, 0.049, 0.064, 0.066, 0.057, 0.047, 0.057, 0.057, 0.041,
 ];
 const WATER_VAPOR_NOISE_DEVIATION: f32 = 0.191;
 
@@ -2742,16 +2893,19 @@ fn procedural_atmosphere_primary_with_conditions(
         scalar_time.water_vapor,
     );
     // Air masses carry their total water with their temperature, so it scales
-    // with saturation at the air mass's temperature without its daily cycle.
+    // with saturation at the temperature of the air mass above the surface
+    // layer, without its daily cycle.
     let latitude_degrees = celestial.geographic_latitude_degrees;
     let water_vapor_saturation_ratio =
         latitude_curve_value(WATER_VAPOR_SATURATION_RATIO_MEAN, latitude_degrees)
             + latitude_curve_value(WATER_VAPOR_SATURATION_RATIO_DEVIATION, latitude_degrees)
                 / WATER_VAPOR_NOISE_DEVIATION
                 * water_vapor_noise as f32;
+    let (_, layer_top_anomaly_c) =
+        surface_air_anomalies_c(climate, celestial, surface_air_temperature_anomaly_c);
     let water_vapor_g_kg = water_vapor_saturation_ratio
         * water_vapor_saturation_capacity_g_kg(
-            climate_air_temperature_c + surface_air_temperature_anomaly_c,
+            climate_air_temperature_c + layer_top_anomaly_c,
             SEA_LEVEL_PRESSURE_HPA,
         );
 
@@ -2824,9 +2978,13 @@ fn climate_air_temperature_gradient_c_per_m(
     let open_share = 1.0 - water_freezing_potential(water_c);
     let open_share_gradient_per_degree =
         3.0 * open_fraction * (1.0 - open_fraction) * water_gradient_c_per_degree;
+    let (air_sea_difference_c, air_sea_difference_slope_c) = air_sea_difference_c(celestial);
     let gradient_c_per_degree = land_gradient_c_per_degree
-        + open_share_gradient_per_degree * (surface_water_c - MARINE_AIR_SEA_DIFFERENCE_C - land_c)
-        + open_share * (surface_water_gradient_c_per_degree - land_gradient_c_per_degree);
+        + open_share_gradient_per_degree * (surface_water_c - air_sea_difference_c - land_c)
+        + open_share
+            * (surface_water_gradient_c_per_degree
+                - hemisphere * air_sea_difference_slope_c
+                - land_gradient_c_per_degree);
     Vector::new(
         0.0,
         gradient_c_per_degree * field_latitude_gradient_degrees_per_m(world_geometry, position_m.y),
@@ -2887,7 +3045,12 @@ pub fn derive_weather(
 ) -> ProceduralWeather {
     let surface_air_temperature_c = marine_air_climate_c(climate, conditions)
         + 0.5 * climate.diurnal_temperature_range_c * diurnal_temperature_factor(conditions)
-        + primary.surface_air_temperature_anomaly_c;
+        + surface_air_anomalies_c(
+            climate,
+            conditions,
+            primary.surface_air_temperature_anomaly_c,
+        )
+        .0;
     let resolved_surface_wind_m_s = wind_from_pressure_gradient(
         primary.pressure_gradient_hpa_per_m,
         conditions.geographic_latitude_degrees,
@@ -3142,10 +3305,11 @@ fn sample_surface_air_temperature_anomaly_c(
         SURFACE_AIR_TEMPERATURE_NOISE,
         time_coordinate,
     );
-    let scale_c = latitude_curve_value(
-        TEMPERATURE_ANOMALY_SCALE_C,
-        celestial.geographic_latitude_degrees,
-    );
+    let scale_c = seasonal_latitude_curve_value(
+        TEMPERATURE_ANOMALY_P99_MEAN_C,
+        TEMPERATURE_ANOMALY_P99_RANGE_C,
+        celestial,
+    ) / TEMPERATURE_ANOMALY_NOISE_P99;
     // The latitude amplitude envelope is statistical calibration, not a physical
     // front; only the local anomaly gradient drives thermal wind and frontal lift.
     TemperatureSample {

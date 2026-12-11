@@ -303,7 +303,7 @@ fn ground_wet_share(
 // each of 32 seeded worlds (0x5eed and 7919 k + 11 for k from 1 to 31), over
 // the whole world at 128 by 128 points and eight clocks 3.37 days apart from
 // 37 s, as `lighting_weather_wetness_calibration` and
-// `lighting_weather_wetness` show them; the canopy then covers 0.73 to 0.86
+// `lighting_weather_wetness` show them; the canopy then covers 0.72 to 0.84
 // of that rain. Compromise: rain from the finer bands' lift, beyond the decks,
 // wets no ground. Compromise: the proxy reads the whole canopy, the boundary
 // layer's waterless stratus included, since reading the deck apart from it

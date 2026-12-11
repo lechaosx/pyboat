@@ -114,16 +114,16 @@ mod tests {
         let g = WorldGeometry::default();
         let mut a = StormField::default();
         let mut b = StormField::default();
-        let p = [48_126.919_571_367_784, 463.973_433_833_122_5];
-        let first = a.events(g, 0x5eed, p, 23_691.0, 23_694.0);
+        let p = [-9_999.5, -19_999.5];
+        let first = a.events(g, 0x5eed, p, 585_291.0, 585_294.0);
         b.events(g, 0x5eed, [0.0, 1_000_000.0], 12.0, 40.0);
-        let wrapped = b.events(g, 0x5eed, [p[0] - g.width_m(), p[1]], 23_691.0, 23_694.0);
+        let wrapped = b.events(g, 0x5eed, [p[0] - g.width_m(), p[1]], 585_291.0, 585_294.0);
         assert!(
             !first.is_empty(),
             "natural convective-weather fixture must produce a channel"
         );
         assert_eq!(first, wrapped);
-        assert_eq!(first, a.events(g, 0x5eed, p, 23_691.0, 23_694.0));
+        assert_eq!(first, a.events(g, 0x5eed, p, 585_291.0, 585_294.0));
     }
     #[test]
     fn low_frame_rate_does_not_skip_arriving_thunder() {
@@ -171,8 +171,8 @@ mod tests {
     }
     /// Lightning over a population of worlds, each watched for 10 minutes
     /// within 20 km of a random place at a random time of year. Over 4096 such
-    /// windows of other worlds, 0.279 of windows held a flash and flashes came
-    /// at 19.7 per km² per year, with a standard deviation of 43.1 between
+    /// windows of other worlds, 0.196 of windows held a flash and flashes came
+    /// at 11.8 per km² per year, with a standard deviation of 31.5 between
     /// windows; the bands allow three standard errors of these 128 windows.
     #[test]
     fn flashes_occur_only_in_wet_deep_convection_and_as_often_as_it_sets() {
@@ -212,9 +212,9 @@ mod tests {
         let flashes_per_km2_year = flashes as f64 / WINDOWS as f64 * 365.25 * 86_400.0
             / WINDOW_SECONDS
             / (std::f64::consts::PI * (RADIUS_M / 1_000.0).powi(2));
-        assert!((0.160..=0.398).contains(&share), "share {share}");
+        assert!((0.090..=0.301).contains(&share), "share {share}");
         assert!(
-            (8.3..=31.2).contains(&flashes_per_km2_year),
+            (3.4..=20.2).contains(&flashes_per_km2_year),
             "{flashes_per_km2_year} flashes per km² per year"
         );
     }

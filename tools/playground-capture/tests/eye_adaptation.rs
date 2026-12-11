@@ -677,7 +677,7 @@ fn adapting_field_whites(capture: &Capture) -> Vec<[f32; 3]> {
 /// 8-bit output quantization, under one level at mid grey.
 #[test]
 fn a_neutral_surface_shows_neutral_under_clear_noon_daylight() {
-    let arguments = view("scene_neutral", ["160", "100"], OPEN_SEA, "1395600");
+    let arguments = view("scene_neutral", ["160", "100"], OPEN_SEA, "1827600");
     let adapted = capture("noon-neutral", &arguments);
     let unadapted = capture(
         "noon-unadapted",

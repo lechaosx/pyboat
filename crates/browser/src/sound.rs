@@ -47,9 +47,9 @@ mod tests {
     #[test]
     fn a_listener_hears_a_flash_once_when_its_thunder_arrives() {
         let geometry = WorldGeometry::default();
-        let listener = [48_126.919_571_367_784, 463.973_433_833_122_5];
-        let event =
-            crate::StormField::default().events(geometry, 0x5eed, listener, 23_691.0, 23_694.0)[0];
+        let listener = [-9_999.5, -19_999.5];
+        let event = crate::StormField::default()
+            .events(geometry, 0x5eed, listener, 585_291.0, 585_294.0)[0];
         let distance_m = geometry.minimum_image_displacement_m([
             event.position_m[0] - listener[0],
             event.position_m[1] - listener[1],
@@ -111,9 +111,9 @@ mod tests {
     #[test]
     fn returning_to_realtime_starts_thunder_at_the_present() {
         let geometry = WorldGeometry::default();
-        let listener = [48_126.919_571_367_784, 463.973_433_833_122_5];
-        let event =
-            crate::StormField::default().events(geometry, 0x5eed, listener, 23_691.0, 23_694.0)[0];
+        let listener = [-9_999.5, -19_999.5];
+        let event = crate::StormField::default()
+            .events(geometry, 0x5eed, listener, 585_291.0, 585_294.0)[0];
         let arrival = event.arrival(geometry, listener);
         let mut sampler = SoundSampler::default();
         let mut sample = |time: f64, wall, realtime| {

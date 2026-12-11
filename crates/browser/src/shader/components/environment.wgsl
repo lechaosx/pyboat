@@ -612,14 +612,16 @@ const CLIMATE_SEASONAL_RANGE_C: array<f32, 10> = array<f32, 10>(
     2.0, 3.1, 5.8, 15.3, 18.5, 21.3, 31.0, 31.6, 25.9, 20.0,
 );
 const CLIMATE_DIURNAL_RANGE_C: array<f32, 10> = array<f32, 10>(
-    4.4, 5.6, 5.2, 9.5, 9.6, 6.1, 6.3, 4.5, 3.2, 2.5,
+    10.7, 13.5, 20.5, 23.7, 22.1, 21.5, 19.9, 15.3, 11.5, 10.7,
 );
 // Mirrors `MARINE_DIURNAL_RANGE_C` in crates/game/src/lib.rs.
 const MARINE_DIURNAL_RANGE_C: array<f32, 10> = array<f32, 10>(
     0.21, 0.23, 0.24, 0.19, 0.12, 0.11, 0.26, 0.43, 0.38, 0.29,
 );
 // Mirror `WATER_ANNUAL_MEAN_C`, `WATER_SEASONAL_RANGE_C`,
-// `SEAWATER_FREEZING_POINT_C` and `MARINE_AIR_SEA_DIFFERENCE_C` in
+// `SEAWATER_FREEZING_POINT_C`, `AIR_SEA_DIFFERENCE_MEAN_C`,
+// `AIR_SEA_DIFFERENCE_RANGE_C`, `MARINE_ANOMALY_SHARE_MEAN`,
+// `MARINE_ANOMALY_SHARE_RANGE` and `SURFACE_LAYER_EXCESS` in
 // crates/game/src/lib.rs, which record their calibration.
 const WATER_ANNUAL_MEAN_C: array<f32, 10> = array<f32, 10>(
     27.8, 27.65, 25.55, 21.65, 15.4, 7.75, 3.6, -1.5, -2.65, -2.95,
@@ -628,15 +630,28 @@ const WATER_SEASONAL_RANGE_C: array<f32, 10> = array<f32, 10>(
     0.0, 2.15, 3.7, 6.25, 7.75, 5.9, 5.4, 4.4, 2.55, 1.95,
 );
 const SEAWATER_FREEZING_POINT_C: f32 = -1.8;
-const MARINE_AIR_SEA_DIFFERENCE_C: f32 = 1.27;
+const AIR_SEA_DIFFERENCE_MEAN_C: array<f32, 10> = array<f32, 10>(
+    1.49, 1.46, 1.38, 1.46, 1.24, 0.68, 1.19, 1.93, 3.93, 3.93,
+);
+const AIR_SEA_DIFFERENCE_RANGE_C: array<f32, 10> = array<f32, 10>(
+    0.0, -0.28, 0.43, 0.95, 1.4, 1.62, 2.51, 3.62, 5.23, 5.23,
+);
+const MARINE_ANOMALY_SHARE_MEAN: array<f32, 10> = array<f32, 10>(
+    0.38, 0.21, 0.18, 0.24, 0.27, 0.26, 0.24, 0.29, 0.4, 0.4,
+);
+const MARINE_ANOMALY_SHARE_RANGE: array<f32, 10> = array<f32, 10>(
+    0.0, -0.04, 0.01, 0.15, 0.09, 0.02, 0.03, 0.11, 0.01, 0.01,
+);
+const SURFACE_LAYER_EXCESS: f32 = 0.395;
 const DIURNAL_THERMAL_TIME_CONSTANT_DAYS: f32 = 4.0 / 24.0;
 const DIURNAL_DAYLIGHT_HARMONIC_SATURATION: f32 = 0.05;
-const TEMPERATURE_ANOMALY_P99_C: array<f32, 10> = array<f32, 10>(
-    9.5, 5.4, 5.5, 13.7, 14.0, 16.2, 12.4, 13.3, 6.6, 6.0,
+const TEMPERATURE_ANOMALY_P99_MEAN_C: array<f32, 10> = array<f32, 10>(
+    5.08, 9.31, 12.13, 13.97, 17.2, 18.08, 19.27, 18.01, 15.0, 12.89,
 );
-const TEMPERATURE_ANOMALY_SCALE_C: array<f32, 10> = array<f32, 10>(
-    19.5, 11.1, 11.3, 28.1, 28.7, 33.2, 25.4, 27.3, 13.5, 12.3,
+const TEMPERATURE_ANOMALY_P99_RANGE_C: array<f32, 10> = array<f32, 10>(
+    0.0, 0.18, 1.64, 0.55, 4.37, 9.19, 12.69, 8.67, 11.03, 11.67,
 );
+const TEMPERATURE_ANOMALY_NOISE_P99: f32 = 0.573;
 
 fn latitude_curve_value(knots: array<f32, 10>, latitude_degrees: f32) -> f32 {
     let knot_position = clamp(abs(latitude_degrees) / 10.0, 0.0, 9.0);
@@ -674,6 +689,26 @@ fn climate_latitude_curve(knots: array<f32, 10>, latitude_degrees: f32) -> vec2<
 
 fn monotone_tangent(before: f32, after: f32) -> f32 {
     return select(0.0, 2.0 * before * after / (before + after), before * after > 0.0);
+}
+
+// Mirrors `seasonal_latitude_curve_value` in crates/game/src/lib.rs.
+fn seasonal_latitude_curve_value(
+    mean: array<f32, 10>,
+    range: array<f32, 10>,
+    latitude_degrees: f32,
+) -> f32 {
+    return latitude_curve_value(mean, latitude_degrees)
+        - 0.5 * select(1.0, -1.0, latitude_degrees < 0.0)
+            * latitude_curve_value(range, latitude_degrees)
+            * scene.seasonal_phase_factors.x;
+}
+
+// Mirrors `air_sea_difference_c` in crates/game/src/lib.rs: the value, then
+// the slope per degree of the latitude's magnitude.
+fn air_sea_difference_c(latitude_degrees: f32) -> vec2<f32> {
+    return climate_latitude_curve(AIR_SEA_DIFFERENCE_MEAN_C, latitude_degrees)
+        - 0.5 * select(1.0, -1.0, latitude_degrees < 0.0) * scene.seasonal_phase_factors.x
+            * climate_latitude_curve(AIR_SEA_DIFFERENCE_RANGE_C, latitude_degrees);
 }
 
 // The gradient along y of a climate table's curve at `position_m`.
@@ -718,7 +753,8 @@ fn surface_seasonal_temperature_range_c() -> f32 {
 }
 
 fn surface_diurnal_temperature_range_c_at(position_m: vec2<f32>) -> f32 {
-    return climate_latitude_curve(CLIMATE_DIURNAL_RANGE_C, surface_latitude_degrees_at(position_m)).x;
+    return climate_latitude_curve(CLIMATE_DIURNAL_RANGE_C, surface_latitude_degrees_at(position_m)).x
+        * abs(surface_daylight_harmonic_at(position_m));
 }
 
 fn surface_diurnal_temperature_range_c() -> f32 {
@@ -778,7 +814,8 @@ fn surface_climate_sample_at(position_m: vec2<f32>) -> SurfaceClimateSample {
         select(seasonal_magnitude, -seasonal_magnitude, latitude_degrees < 0.0),
         climate_latitude_curve(CLIMATE_ANNUAL_MEAN_C, latitude_degrees).x,
         climate_latitude_curve(CLIMATE_SEASONAL_RANGE_C, latitude_degrees).x,
-        climate_latitude_curve(CLIMATE_DIURNAL_RANGE_C, latitude_degrees).x,
+        climate_latitude_curve(CLIMATE_DIURNAL_RANGE_C, latitude_degrees).x
+            * abs(surface_daylight_harmonic_at(position_m)),
         surface_local_solar_phase_at(position_m),
         surface_diurnal_temperature_factor_at(position_m),
     );
@@ -813,14 +850,18 @@ fn climate_air_temperature_gradient_at(
             * climate.seasonal_latitude_factor
             * scene.seasonal_phase_factors.x;
     let water = water_temperature_c_from_climate(climate);
+    let air_sea_difference = air_sea_difference_c(latitude_degrees);
     let open_fraction = clamp((water + 2.0) / 2.0, 0.0, 1.0);
     let surface_water_gradient = select(0.0, water_gradient, water > SEAWATER_FREEZING_POINT_C);
     return vec2<f32>(
         0.0,
         land_gradient
             + 3.0 * open_fraction * (1.0 - open_fraction) * water_gradient
-                * (max(water, SEAWATER_FREEZING_POINT_C) - MARINE_AIR_SEA_DIFFERENCE_C - land)
-            + smoothstep(-2.0, 0.0, water) * (surface_water_gradient - land_gradient),
+                * (max(water, SEAWATER_FREEZING_POINT_C) - air_sea_difference.x - land)
+            + smoothstep(-2.0, 0.0, water) * (surface_water_gradient
+                - air_sea_difference.y * select(1.0, -1.0, latitude_degrees < 0.0)
+                    * latitude_gradient_degrees_per_m
+                - land_gradient),
     );
 }
 
@@ -851,11 +892,12 @@ fn surface_air_temperature_anomaly_c_from_climate(
     position_m: vec2<f32>,
     climate: SurfaceClimateSample,
 ) -> f32 {
-    let scale_c = latitude_curve_value(
-        TEMPERATURE_ANOMALY_SCALE_C,
+    let scale_c = seasonal_latitude_curve_value(
+        TEMPERATURE_ANOMALY_P99_MEAN_C,
+        TEMPERATURE_ANOMALY_P99_RANGE_C,
         climate.latitude_degrees,
-    );
-    return scale_c * 0.85 * spatiotemporal_fractal_value(
+    ) / TEMPERATURE_ANOMALY_NOISE_P99;
+    return scale_c * spatiotemporal_fractal_value(
         SURFACE_AIR_TEMPERATURE_NOISE_FIELD,
         position_m,
         65536.0,
@@ -895,16 +937,17 @@ fn surface_air_temperature_anomaly_field_from_noise(
     noise: TerrainNoiseSample,
     broad_noise: f32,
 ) -> AtmosphereTemperatureField {
-    let scale_c = latitude_curve_value(
-        TEMPERATURE_ANOMALY_SCALE_C,
+    let scale_c = seasonal_latitude_curve_value(
+        TEMPERATURE_ANOMALY_P99_MEAN_C,
+        TEMPERATURE_ANOMALY_P99_RANGE_C,
         climate.latitude_degrees,
-    );
+    ) / TEMPERATURE_ANOMALY_NOISE_P99;
     return AtmosphereTemperatureField(
         TerrainNoiseSample(
-            scale_c * 0.85 * noise.value,
-            scale_c * 0.85 * noise.gradient,
+            scale_c * noise.value,
+            scale_c * noise.gradient,
         ),
-        scale_c * 0.85 * broad_noise,
+        scale_c * broad_noise,
     );
 }
 
@@ -1387,14 +1430,15 @@ fn surface_water_vapor_noise_at(position_m: vec2<f32>) -> vec2<f32> {
     );
 }
 
-// The ratio of total water to saturation at the air mass's temperature
-// follows the calibrated distribution of `procedural_atmosphere_primary` in
-// crates/game/src/lib.rs; keep these synchronized with it.
+// The ratio of total water to saturation at the temperature of the air mass
+// above the surface layer follows the calibrated distribution of
+// `procedural_atmosphere_primary` in crates/game/src/lib.rs; keep these
+// synchronized with it.
 const WATER_VAPOR_SATURATION_RATIO_MEAN: array<f32, 10> = array<f32, 10>(
-    0.803, 0.797, 0.783, 0.790, 0.826, 0.854, 0.873, 0.902, 0.936, 0.955,
+    0.832, 0.825, 0.809, 0.818, 0.853, 0.870, 0.906, 0.925, 0.936, 0.955,
 );
 const WATER_VAPOR_SATURATION_RATIO_DEVIATION: array<f32, 10> = array<f32, 10>(
-    0.037, 0.041, 0.052, 0.068, 0.077, 0.074, 0.074, 0.074, 0.057, 0.041,
+    0.034, 0.039, 0.049, 0.064, 0.066, 0.057, 0.047, 0.057, 0.057, 0.041,
 );
 const WATER_VAPOR_NOISE_DEVIATION: f32 = 0.191;
 
@@ -1424,7 +1468,7 @@ fn surface_water_vapor_field_from_noise(
         ) / WATER_VAPOR_NOISE_DEVIATION * raw_noise.x;
     return AtmosphereScalarField(
         ratio * water_vapor_saturation_capacity_g_kg(
-            climate_temperature_c + temperature_anomaly_c,
+            climate_temperature_c + surface_air_anomalies_c(climate, temperature_anomaly_c).y,
             SEA_LEVEL_PRESSURE_HPA,
         ),
         max(
@@ -1454,8 +1498,9 @@ fn surface_current_air_temperature_c_from_atmosphere(
 
 // The weather's surface air temperature. It offsets the land climate's air,
 // which the scene shader also computes for the ground and snow, by the
-// weather's daily range and `marine_air_climate_offset_c`: built whole, it
-// raised the forced scene shader's register use enough to cost it occupancy.
+// weather's daily range, `marine_air_climate_offset_c` and the marine share of
+// the anomaly: built whole, it raised the forced scene shader's register use
+// enough to cost it occupancy.
 fn weather_air_temperature_c_from_atmosphere(
     surface_anomaly_c: f32,
     climate: SurfaceClimateSample,
@@ -1464,7 +1509,8 @@ fn weather_air_temperature_c_from_atmosphere(
         + 0.5 * (weather_diurnal_temperature_range_c(climate)
             - climate.diurnal_temperature_range_c)
             * climate.diurnal_temperature_factor
-        + marine_air_climate_offset_c(climate);
+        + marine_air_climate_offset_c(climate)
+        + surface_air_anomalies_c(climate, surface_anomaly_c).x - surface_anomaly_c;
 }
 
 // The weather's surface air climate's departure from the land climate's air,
@@ -1477,7 +1523,26 @@ fn marine_air_climate_offset_c(climate: SurfaceClimateSample) -> f32 {
             * scene.seasonal_phase_factors.x;
     let water = water_temperature_c_from_climate(climate);
     return smoothstep(-2.0, 0.0, water)
-        * (max(water, SEAWATER_FREEZING_POINT_C) - MARINE_AIR_SEA_DIFFERENCE_C - land);
+        * (max(water, SEAWATER_FREEZING_POINT_C) - air_sea_difference_c(climate.latitude_degrees).x
+            - land);
+}
+
+// Mirrors `surface_air_anomalies_c` in crates/game/src/lib.rs: the weather's
+// surface air's departure from its climate without the daily cycle, then that
+// of the air above the surface layer.
+fn surface_air_anomalies_c(climate: SurfaceClimateSample, air_mass_anomaly_c: f32) -> vec2<f32> {
+    let open_share = smoothstep(-2.0, 0.0, water_temperature_c_from_climate(climate));
+    let marine_anomaly_c = seasonal_latitude_curve_value(
+        MARINE_ANOMALY_SHARE_MEAN,
+        MARINE_ANOMALY_SHARE_RANGE,
+        climate.latitude_degrees,
+    ) * air_mass_anomaly_c;
+    let surface_anomaly_c = mix(air_mass_anomaly_c, marine_anomaly_c, open_share);
+    return vec2<f32>(
+        surface_anomaly_c,
+        surface_anomaly_c + open_share * SURFACE_LAYER_EXCESS
+            * (marine_anomaly_c - air_sea_difference_c(climate.latitude_degrees).x),
+    );
 }
 
 fn ground_temperature_c_from_anomaly(
@@ -1568,8 +1633,9 @@ fn seasonal_snow_cover_from_fields(
         climate,
     );
     let air_temperature = surface_air_temperature - 0.0065 * max(elevation_m, 0.0);
-    let weather_standard_deviation_c = latitude_curve_value(
-        TEMPERATURE_ANOMALY_P99_C,
+    let weather_standard_deviation_c = seasonal_latitude_curve_value(
+        TEMPERATURE_ANOMALY_P99_MEAN_C,
+        TEMPERATURE_ANOMALY_P99_RANGE_C,
         climate.latitude_degrees,
     ) / 2.326;
     let freezing_probability = 1.0 / (
@@ -2183,8 +2249,9 @@ fn cloud_weather_from_atmosphere_and_upper_air(
     // daily minimum over the potential-temperature lapse γθ = Γd − Γ above it,
     // with Γ the daily-mean lapse rate to 500 hPa, beyond which that γθ no
     // longer holds. Compromise: the warming is taken from the full half range
-    // below the daily mean, which overstates it where polar night's margins
-    // damp the daily cycle. Compromise: the thermals lift the weather's air,
+    // below the daily mean, which overstates it where the day's first harmonic
+    // of sunlight is below 0.05, at polar night's margins, where the range is
+    // at most about 1 K. Compromise: the thermals lift the weather's air,
     // which follows the open ocean's seasons and daily cycle, though the
     // instability that organises them into cumulus is the land's air's, as
     // `land_convection` takes it. Compromise: only rendered cumulus take this

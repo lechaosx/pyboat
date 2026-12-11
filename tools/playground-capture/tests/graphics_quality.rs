@@ -149,8 +149,8 @@ fn summer_ice_edge() -> View {
     }
 }
 
-/// Heavy daytime rain over deep water, scanning 500 m apart outward from the
-/// origin.
+/// Heavy daytime rain under a deck over deep water, scanning 500 m apart
+/// outward from the origin.
 fn storm() -> View {
     let world_time_seconds = 63_637.0;
     let tick = (world_time_seconds * TICKS_PER_SECOND as f64) as u64;
@@ -164,10 +164,11 @@ fn storm() -> View {
                 ))
                 .sun_direction[2]
                     > 0.3
-                && procedural_world_environment(world(), SEED, tick, position_m)
-                    .weather
-                    .rain_intensity
-                    > 0.6
+                && {
+                    let weather =
+                        procedural_world_environment(world(), SEED, tick, position_m).weather;
+                    weather.rain_intensity > 0.6 && weather.upper_cloudiness > 0.5
+                }
         })
         .expect("the world should have a daytime storm over water");
     View {
