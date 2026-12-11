@@ -333,14 +333,11 @@ fn mast_casts_a_shadow_beyond_the_caster_far_plane() {
     );
 }
 
-/// Read at a spread σ of 3 texels, a straight edge of the Sun's coverage map
-/// widens to about 2σ between 16% and 84% of its light. The tent mips and
-/// the blend between the levels that bracket σ² match its variance, but
-/// blending makes the profile peakier than a normal one: a model of the
-/// filter chain on a texel lattice puts the width at about 0.80 to 0.93 of
-/// 2σ over every edge phase. The test accepts 0.76 to 1.01 as margin.
-#[test]
-fn coverage_map_spreads_an_edge_by_the_requested_sigma() {
+// Linear light from the Sun's coverage map of one boat at rest, read by
+// `read` at each of `points`: offsets in texels from where the Sun's beam
+// passes the hull's sheer amidships, the hull lying along x. `read` returns
+// the share of light from `uv` and `m`, a texel's width in metres.
+fn probe_sun_coverage(read: &str, points: &[[f32; 4]]) -> Vec<f32> {
     let (_, device, queue) = pollster::block_on(hardware_device(wgpu::Features::empty())).unwrap();
     let blank = transparent_png();
     let mut sprites = BoatSprites::with_images(
@@ -376,16 +373,7 @@ fn coverage_map_spreads_an_edge_by_the_requested_sigma() {
         0.01,
         time_seconds,
     );
-    // Three lines across the hull, which lies along x, about where the Sun's
-    // beam passes its sheer amidships: offsets in texels, at σ = 3 texels.
-    let sigma = 3.0;
     let centre = scene.hull_m.iter().sum::<Vector>() / scene.hull_m.len() as f32 - camera;
-    let offsets: Vec<f32> = (-384..=384).map(|step| step as f32 * 0.125).collect();
-    let lines = [-8.0, 0.0, 8.0];
-    let points: Vec<[f32; 4]> = lines
-        .iter()
-        .flat_map(|&along| offsets.iter().map(move |&across| [along, across, 0.0, 0.0]))
-        .collect();
     let [_, frame, map, sampler] = sprites.shadows.scene_entries();
     let rgba = probe(
         &device,
@@ -396,13 +384,13 @@ fn coverage_map_spreads_an_edge_by_the_requested_sigma() {
             "let sun = vec3<f32>({:?}, {:?}, {:?});
     let texels = f32(textureDimensions(boat_sun_coverage_map).x);
     let uv = boat_sun_coverage_uv(vec3<f32>({:?}, {:?}, {:?}), sun) + probe.xy / texels;
-    return boat_sun_coverage(uv, {sigma:?} / (boat_shadow_frame.coverage.z * texels));",
+    let m = 1.0 / (boat_shadow_frame.coverage.z * texels);
+    {read}",
             sun[0], sun[1], sun[2], centre.x, centre.y, pose.sheer_m
         ),
-        &points,
+        points,
     );
-    let light: Vec<f32> = rgba
-        .chunks(4)
+    rgba.chunks(4)
         .map(|pixel| {
             let srgb = f32::from(pixel[0]) / 255.0;
             if srgb <= 0.040_45 {
@@ -411,7 +399,30 @@ fn coverage_map_spreads_an_edge_by_the_requested_sigma() {
                 ((srgb + 0.055) / 1.055).powf(2.4)
             }
         })
+        .collect()
+}
+
+/// Read at a spread σ of 3 texels, a straight edge of the Sun's coverage map
+/// widens to about 2σ between 16% and 84% of its light. The tent mips and
+/// the blend between the levels that bracket σ² match its variance, but
+/// blending makes the profile peakier than a normal one: a model of the
+/// filter chain on a texel lattice puts the width at about 0.80 to 0.93 of
+/// 2σ over every edge phase. The test accepts 0.76 to 1.01 as margin.
+#[test]
+fn coverage_map_spreads_an_edge_by_the_requested_sigma() {
+    // Three lines across the hull, about where the Sun's beam passes its
+    // sheer amidships, at σ = 3 texels.
+    let sigma = 3.0;
+    let offsets: Vec<f32> = (-384..=384).map(|step| step as f32 * 0.125).collect();
+    let lines = [-8.0, 0.0, 8.0];
+    let points: Vec<[f32; 4]> = lines
+        .iter()
+        .flat_map(|&along| offsets.iter().map(move |&across| [along, across, 0.0, 0.0]))
         .collect();
+    let light = probe_sun_coverage(
+        &format!("return boat_sun_coverage(uv, {sigma:?} * m);"),
+        &points,
+    );
     let profiles: Vec<&[f32]> = light.chunks(offsets.len()).collect();
     // Where `profile` first crosses `level` from its darkest point, outward
     // along `step`.

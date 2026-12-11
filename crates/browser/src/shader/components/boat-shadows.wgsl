@@ -20,17 +20,21 @@ fn boat_sun_coverage_uv(position_m: vec3<f32>, sun: vec3<f32>) -> vec2<f32> {
 // The share of the Sun's beam the boats leave at `uv` on the coverage map,
 // averaged over a normal spread of `sigma_m` across its plane.
 fn boat_sun_coverage(uv: vec2<f32>, sigma_m: f32) -> f32 {
-    let sigma = sigma_m * boat_shadow_frame.coverage.z * f32(textureDimensions(boat_sun_coverage_map).x);
-    // In texels of level 0, a level l spreads the map by its texels' boxes,
-    // 1/12, by each tent halving 3/4 of its finer texel squared, and by
-    // bilinear reading 4^l / 6: a variance of 5/12 4^l - 1/6. Blending two
-    // levels blends their variances, so the blend between the levels that
-    // bracket σ² matches it.
+    let texels_per_m = boat_shadow_frame.coverage.z * f32(textureDimensions(boat_sun_coverage_map).x);
+    let level = boat_sun_coverage_level(sigma_m * texels_per_m);
+    return textureSampleLevel(boat_sun_coverage_map, boat_sun_coverage_sampler, uv, level).r;
+}
+
+// The coverage map's level that spreads it by a normal `sigma` texels of
+// level 0 wide. A level l spreads the map by its texels' boxes, 1/12, by
+// each tent halving 3/4 of its finer texel squared, and by bilinear reading
+// 4^l / 6: a variance of 5/12 4^l - 1/6. Blending two levels blends their
+// variances, so the blend between the levels that bracket σ² matches it.
+fn boat_sun_coverage_level(sigma: f32) -> f32 {
     let variance = sigma * sigma;
     let base = floor(max(0.5 * log2(2.4 * variance + 0.4), 0.0));
     let scale = exp2(2.0 * base);
-    let level = base + max(variance - (5.0 / 12.0 * scale - 1.0 / 6.0), 0.0) / (1.25 * scale);
-    return textureSampleLevel(boat_sun_coverage_map, boat_sun_coverage_sampler, uv, level).r;
+    return base + max(variance - (5.0 / 12.0 * scale - 1.0 / 6.0), 0.0) / (1.25 * scale);
 }
 var<private> boat_shadow_receiver_normal: vec3<f32>;
 
