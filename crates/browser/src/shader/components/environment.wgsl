@@ -725,13 +725,13 @@ fn surface_diurnal_temperature_range_c() -> f32 {
     return surface_diurnal_temperature_range_c_at(surface_position_m);
 }
 
-fn surface_diurnal_temperature_factor_at(position_m: vec2<f32>) -> f32 {
+// Mirrors `daylight_harmonic` in crates/game/src/lib.rs.
+fn surface_daylight_harmonic_at(position_m: vec2<f32>) -> f32 {
     let latitude = radians(surface_latitude_phase_degrees_at(position_m));
     let declination = scene.celestial_orbit_angles.x;
     let mean_solar_elevation = sin(latitude) * sin(declination);
     let varying_solar_elevation = cos(latitude) * cos(declination);
     let varying_magnitude = abs(varying_solar_elevation);
-    // Closed-form first cosine coefficient of max(0, sun_direction.z).
     var daylight_harmonic = 0.0;
     if varying_magnitude >= 1e-9 {
         if mean_solar_elevation >= varying_magnitude {
@@ -751,6 +751,11 @@ fn surface_diurnal_temperature_factor_at(position_m: vec2<f32>) -> f32 {
                 / PI;
         }
     }
+    return daylight_harmonic;
+}
+
+fn surface_diurnal_temperature_factor_at(position_m: vec2<f32>) -> f32 {
+    let daylight_harmonic = surface_daylight_harmonic_at(position_m);
     let hour_angle = TAU * (surface_local_solar_phase_at(position_m) - 0.5);
     let thermal_frequency_time = TAU * DIURNAL_THERMAL_TIME_CONSTANT_DAYS;
     // Normalized steady response of a first-order thermal reservoir.

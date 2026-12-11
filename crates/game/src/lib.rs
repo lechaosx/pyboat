@@ -1050,15 +1050,16 @@ fn seasonal_temperature_phase_factor(conditions: CelestialConditions) -> f32 {
     libm::sin(std::f64::consts::TAU * (f64::from(conditions.season_phase) - 0.34)) as f32
 }
 
-fn diurnal_temperature_factor(conditions: CelestialConditions) -> f32 {
+/// The closed-form first cosine coefficient of max(0, sun_direction.z) over
+/// the day: the day's first harmonic of sunlight on level ground.
+fn daylight_harmonic(conditions: CelestialConditions) -> f64 {
     let latitude = f64::from(conditions.celestial_latitude_degrees).to_radians();
     let solar_longitude = std::f64::consts::TAU * (f64::from(conditions.season_phase) - 0.25);
     let declination = libm::asin(libm::sin(23.44_f64.to_radians()) * libm::sin(solar_longitude));
     let mean_solar_elevation = libm::sin(latitude) * libm::sin(declination);
     let varying_solar_elevation = libm::cos(latitude) * libm::cos(declination);
     let varying_magnitude = varying_solar_elevation.abs();
-    // Closed-form first cosine coefficient of max(0, sun_direction.z).
-    let daylight_harmonic = if varying_magnitude < 1.0e-9 {
+    if varying_magnitude < 1.0e-9 {
         0.0
     } else if mean_solar_elevation >= varying_magnitude {
         varying_solar_elevation
@@ -1073,7 +1074,11 @@ fn diurnal_temperature_factor(conditions: CelestialConditions) -> f32 {
                 + varying_magnitude
                     * (sunset_hour_angle + sunset_sine * libm::cos(sunset_hour_angle)))
             / std::f64::consts::PI
-    };
+    }
+}
+
+fn diurnal_temperature_factor(conditions: CelestialConditions) -> f32 {
+    let daylight_harmonic = daylight_harmonic(conditions);
     let hour_angle = std::f64::consts::TAU * (f64::from(conditions.day_phase) - 0.5);
     let thermal_frequency_time = std::f64::consts::TAU * DIURNAL_THERMAL_TIME_CONSTANT_DAYS;
     // Normalized steady response of a first-order thermal reservoir.
@@ -2714,6 +2719,7 @@ fn procedural_atmosphere_primary_with_conditions(
         match_seed,
         scalar_time.air_temperature,
         position_m,
+        celestial,
     );
     let surface_air_temperature_anomaly_c = surface_temperature.value;
     let climate_500_hpa_temperature_c = current_500_hpa_air_temperature_c(climate, celestial);
@@ -3127,6 +3133,7 @@ fn sample_surface_air_temperature_anomaly_c(
     match_seed: u64,
     time_coordinate: f64,
     position_m: Vector,
+    celestial: CelestialConditions,
 ) -> TemperatureSample {
     let noise = procedural_weather_noise_sample(
         world_geometry,
@@ -3135,8 +3142,10 @@ fn sample_surface_air_temperature_anomaly_c(
         SURFACE_AIR_TEMPERATURE_NOISE,
         time_coordinate,
     );
-    let latitude = field_latitude_degrees(world_geometry, position_m.y);
-    let scale_c = latitude_curve_value(TEMPERATURE_ANOMALY_SCALE_C, latitude);
+    let scale_c = latitude_curve_value(
+        TEMPERATURE_ANOMALY_SCALE_C,
+        celestial.geographic_latitude_degrees,
+    );
     // The latitude amplitude envelope is statistical calibration, not a physical
     // front; only the local anomaly gradient drives thermal wind and frontal lift.
     TemperatureSample {
