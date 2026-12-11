@@ -59,7 +59,8 @@ struct BakedSurfaceValues {
     height: vec4<f32>,
     color: vec3<f32>,
     unresolved_slope: f32,
-    // The terrain slope that lights the surface, less the elevation's.
+    // The terrain slope that lights the surface, the sand's ripples
+    // included, less the elevation's.
     lighting_gradient: vec2<f32>,
     detail_gradient: vec2<f32>,
     wettable_share: f32,
@@ -77,8 +78,8 @@ struct BakedSurfaceValues {
 
 // The static surface at one position: terrain with land ice, the dry,
 // snowless, unseasoned land composition with the factors the scene applies
-// for wetness, snow, and seasons, the seabed's sand cover, the land-ice
-// detail, and the sea-ice detail.
+// for wetness, snow, and seasons, the seabed's sand cover and ripples, the
+// land-ice detail, and the sea-ice detail.
 fn baked_surface_values_at(position_m: vec2<f32>, spacing_m: f32) -> BakedSurfaceValues {
     let circle_position = periodic_noise_circle_position_from_canonical(position_m);
     let bedrock = procedural_bedrock_sample_from_circle(position_m, circle_position);
@@ -182,6 +183,16 @@ fn baked_surface_values_at(position_m: vec2<f32>, spacing_m: f32) -> BakedSurfac
     }
     values.color = surface.color;
     values.unresolved_slope = lit_unresolved_slope(terrain, surface.unresolved_slope);
+    // Under water the material elevation and gradient are the broad bed's.
+    let ripples = sand_ripple_relief(
+        position_m,
+        terrain.material_elevation_m,
+        terrain.material_gradient,
+        (1.0 - ice_amount) * values.sand_cover,
+        spacing_m,
+    );
+    values.lighting_gradient += ripples.gradient;
+    values.unresolved_slope = length(vec2<f32>(values.unresolved_slope, ripples.unresolved_slope));
     values.detail_gradient = surface.detail_gradient;
     values.land_ice_amount = ice_amount;
     return values;

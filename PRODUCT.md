@@ -108,7 +108,8 @@ See [README.md](README.md) for what is playable now and
   boat by the water's depth, and moves with the waves; in turbid water it
   fades into the water near the hull.
 - **[Explicit]** Water changes continuously with depth and distinctly at the
-  moving shoreline. Tinted shallow water reveals bottom relief and reefs;
+  moving shoreline. Tinted shallow water reveals bottom relief, reefs, and
+  the ripples waves leave in sand;
   moving open-water structure responds to shared waves and wind. Fine detail
   stays stable at boat zoom and filters away at wider scales.
 - **[Explicit]** Beach, vegetation, rock, snow, and ice remain recognizable.

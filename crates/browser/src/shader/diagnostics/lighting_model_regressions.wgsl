@@ -614,6 +614,130 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
         surface_baking = false;
         return vec4<f32>(surface_bake_factors.sand_cover, 0.0, 0.0, 1.0);
     }
+    if LIGHTING_MODEL_REGRESSION_OUTPUT == 57u {
+        // Wave ripples on sand, each in 16 bits, its high byte in red and its
+        // low in green: by `sand_ripples`, then by averaging over the states
+        // of 4096 quantiles of the wind climate whose wind sea moves sand
+        // without washing its ripples out, their length and height in
+        // 0.01 mm and the seas' deep-water peak wavelength in dm, by row
+        // pairs. Columns step the depth by sixteenths of an octave from
+        // 0.25 m, so even columns fall on the table's depths and odd ones
+        // between them.
+        let column = floor(input.position.x);
+        let row = u32(input.position.y);
+        let depth_m = exp2(column / 16.0 - 2.0);
+        var ripples = sand_ripples(depth_m);
+        if row % 2u == 1u {
+            var sum = vec3<f32>(0.0);
+            var count = 0.0;
+            for (var index = 0u; index < 4096u; index++) {
+                let quantile = (f32(index) + 0.5) / 4096.0;
+                let wind_m_s = WIND_CLIMATE_WEIBULL.y
+                    * pow(-log(1.0 - quantile), 1.0 / WIND_CLIMATE_WEIBULL.x);
+                let wavelength_m = wave_peak_wavelength_m(wind_sea(wind_m_s));
+                let period_s = wave_period_s(wavelength_m);
+                let speed_m_s = wave_orbital_speed_at_bed_m_s(
+                    wind_sea_height_m(wind_sea(wind_m_s), depth_m),
+                    wavelength_m,
+                    depth_m,
+                );
+                let amplitude_m = speed_m_s * period_s / TAU;
+                let steepness = wave_ripple_steepness(speed_m_s, amplitude_m);
+                if speed_m_s > sand_threshold_orbital_speed_m_s(period_s) && steepness > 0.0 {
+                    let length_m = wave_ripple_length_m(amplitude_m);
+                    sum += vec3<f32>(length_m, steepness * length_m, wavelength_m);
+                    count += 1.0;
+                }
+            }
+            ripples = sum / max(count, 1.0);
+        }
+        let scales = vec3<f32>(1e5, 1e5, 1e1);
+        let units = u32(round(clamp(ripples[min(row / 2u, 2u)] * scales[min(row / 2u, 2u)], 0.0, 65535.0)));
+        return vec4<f32>(linear_material_color(vec3<f32>(
+            f32(units / 256u) / 255.0,
+            f32(units % 256u) / 255.0,
+            0.0,
+        )), 1.0);
+    }
+    if LIGHTING_MODEL_REGRESSION_OUTPUT == 58u {
+        // The slope wave ripples give level ground of coastal sediment 0.3,
+        // each in 16 bits, its high byte in red and its low in green, by
+        // columns at 4096 places spread over 64 m from the view centre by
+        // Roberts's (2018) R2 sequence. Its rows hold the ripples 4 m below
+        // mean sea level: their gradient along x, then y, as 32768 (1 + g) on
+        // a lattice of 1 cm, then 65535 times the slope they leave unresolved
+        // on a lattice of 1 m; then 65535 times the gradient's length plus the
+        // unresolved slope on a lattice of 1 cm for rock 4 m down and for
+        // beach sand 2 m above mean sea level, beyond every tide's reach, of
+        // coastal sediment 1; and 65535 times the sand cover 4 m down.
+        let initialized = initialize_playground_scene(input);
+        let column = floor(input.position.x);
+        let row = min(u32(input.position.y), 5u);
+        let place_m = scene.camera_and_view_m.xy
+            + 64.0 * fract(column * vec2<f32>(0.7548777, 0.5698403));
+        let elevation_m = select(-4.0, 2.0, row == 4u);
+        surface_baking = true;
+        _ = terrain_surface(
+            place_m,
+            elevation_m,
+            vec2<f32>(0.0),
+            elevation_m,
+            vec2<f32>(0.0),
+            select(0.0, 1.0, row == 3u),
+            0.0,
+            select(0.3, 1.0, row == 4u),
+            -1.0e6,
+            0.0,
+            initialized.atmosphere,
+        );
+        surface_baking = false;
+        let cover = surface_bake_factors.sand_cover;
+        let ripples = sand_ripple_relief(
+            place_m,
+            elevation_m,
+            vec2<f32>(0.0),
+            cover,
+            select(0.01, 1.0, row == 2u),
+        );
+        var value = 65535.0 * cover;
+        if row < 2u {
+            value = 32768.0 * (1.0 + ripples.gradient[row]);
+        } else if row == 2u {
+            value = 65535.0 * ripples.unresolved_slope;
+        } else if row < 5u {
+            value = 65535.0 * (length(ripples.gradient) + ripples.unresolved_slope);
+        }
+        let units = u32(round(clamp(value, 0.0, 65535.0)));
+        return vec4<f32>(linear_material_color(vec3<f32>(
+            f32(units / 256u) / 255.0,
+            f32(units % 256u) / 255.0,
+            0.0,
+        )), 1.0);
+    }
+    if LIGHTING_MODEL_REGRESSION_OUTPUT == 59u {
+        // The axis of the waves that lay ripple crests, as 65535 times its
+        // angle from x within half a turn over π, in 16 bits, its high byte in
+        // red and its low in green: by columns as the broad bed's slope turns
+        // through a full turn in steps of half a degree: slope 0.02 3 m down
+        // in the top row, 0.005 8 m down below it, and 0.0001 8 m down, a
+        // level bed, in the third.
+        let row = min(u32(input.position.y), 2u);
+        let turn = TAU * floor(input.position.x) / 720.0;
+        let depth_m = select(3.0, 8.0, row >= 1u);
+        var slopes = array<f32, 3>(0.02, 0.005, 0.0001);
+        let direction = sand_ripple_wave_direction(
+            depth_m,
+            slopes[row] * vec2<f32>(cos(turn), sin(turn)),
+            sand_ripples(depth_m).z,
+        );
+        let axis = atan2(direction.y, direction.x);
+        let units = u32(round(clamp(65535.0 * (axis - PI * floor(axis / PI)) / PI, 0.0, 65535.0)));
+        return vec4<f32>(linear_material_color(vec3<f32>(
+            f32(units / 256u) / 255.0,
+            f32(units % 256u) / 255.0,
+            0.0,
+        )), 1.0);
+    }
     if LIGHTING_MODEL_REGRESSION_OUTPUT == 50u {
         // Fine sediment the wind sea stirs, alone, without swell. In the top
         // row, in 0.01 g/m³, its high byte in red and its low in green: over

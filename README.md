@@ -11,13 +11,13 @@ fully developed sea that lifts, tilts and carries boats; swell from distant
 storms isn't drawn, but it does the same
 and can ground them in its troughs. Water mirrors the sky and
 glints in sunlight and moonlight off short wind chop that travels across
-it, duller where gusts or rain roughen it; its depth,
-its bed, and the sediment waves stir set its color; ground darkens where
-tide, waves, dew, or humid and rainy weather wet it. Boats cast and receive
-shadows, including on their wooden mast and rigging and under water: on the
-bed through clear water, moving with the waves, and near the hull where the
-water is turbid. Storm lightning lights the clouds, whose glow lights the
-scene and shows in the water.
+it, duller where gusts or rain roughen it; its depth, its bed, rippled by
+waves where it is sand, and the sediment waves stir set its color; ground
+darkens where tide, waves, dew, or humid and rainy weather wet it. Boats
+cast and receive shadows, including on their wooden mast and rigging and
+under water: on the bed through clear water, moving with the waves, and near
+the hull where the water is turbid. Storm lightning lights the clouds, whose
+glow lights the scene and shows in the water.
 
 The intended game adds varied ships, mostly automatic weapons, and progression.
 [Product decisions](PRODUCT.md) describe that scope.
