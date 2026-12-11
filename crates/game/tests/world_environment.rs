@@ -110,11 +110,33 @@ fn latitude_calibrates_equatorial_temperate_and_polar_climate() {
     assert!((temperate.seasonal_temperature_range_c - 21.3).abs() < 0.2);
     assert!((subpolar.seasonal_temperature_range_c - 31.6).abs() < 0.2);
     assert!((pole.seasonal_temperature_range_c - 20.0).abs() < 0.2);
-    assert!((equator.diurnal_temperature_range_c - 4.4).abs() < 0.2);
-    assert!((subtropical.diurnal_temperature_range_c - 9.5).abs() < 0.2);
-    assert!((temperate.diurnal_temperature_range_c - 6.1).abs() < 0.2);
-    assert!((subpolar.diurnal_temperature_range_c - 4.5).abs() < 0.2);
-    assert!((pole.diurnal_temperature_range_c - 2.5).abs() < 0.2);
+    // At 2011–2020 NASA POWER/MERRA-2 hourly land sites, twice the first
+    // harmonic's amplitude of the mean temperature by local solar hour is 6.1
+    // and 4.8 K in January and July at 0–10°, and averaged over the two bands
+    // that meet there, 3.3 and 9.0 K at 50° and 0.4 and 4.5 K at 70°, northern
+    // months with the southern shifted by six. Afternoon less predawn spans the
+    // daily cycle's peak and trough.
+    for (latitude, january_c, july_c) in [(0.0, 6.1, 4.8), (50.0, 3.3, 9.0), (70.0, 0.4, 4.5)] {
+        for (season_phase, observed_c) in [(0.069, january_c), (0.569, july_c)] {
+            let at = |day_phase| {
+                current_air_temperature_c(
+                    world_climate_conditions(latitude),
+                    CelestialConditions {
+                        geographic_latitude_degrees: latitude,
+                        celestial_latitude_degrees: latitude,
+                        season_phase,
+                        day_phase,
+                        lunar_longitude_phase: 0.0,
+                    },
+                )
+            };
+            let daily_range_c = at(0.625) - at(0.125);
+            assert!(
+                (daily_range_c - observed_c).abs() < 1.5,
+                "{latitude}° at season {season_phase}: daily range {daily_range_c} K"
+            );
+        }
+    }
 
     let water_temperature_c = |latitude: f32, season_phase: f32| {
         climate_surface(

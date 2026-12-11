@@ -193,10 +193,19 @@ and verification details.
 - **[Implicit]** Cloud is mixed-phase from freezing to well below it, with a
   liquid share by temperature that weights its saturation and latent heat, so
   cloud and rain vary continuously as air cools through freezing.
-- **[Implicit]** Total water scales with saturation at its air mass's
-  temperature, without the daily cycle.
+- **[Implicit]** Total water scales with saturation at the temperature of the
+  air mass above the surface layer, without the daily cycle.
 - **[Explicit]** The weather's surface air takes the temperature of the open
-  sea beneath or around it less the observed mean air–sea difference.
+  sea beneath or around it less the observed mean air–sea difference by
+  latitude and season.
+- **[Explicit]** Over open water the weather's surface air takes a marine share
+  of its air mass's anomaly: the sea pins it while the air mass above keeps its
+  own.
+- **[Explicit]** The surface air lies on the surface layer's neutral
+  logarithmic temperature profile between the sea and that air mass, so air
+  warmer than the sea is moister for its temperature and saturates into fog
+  over colder water. Compromise: stable warm advection steepens the real
+  profile, so fog over cooler water is rarer than observed.
 - **[Explicit]** Sea ice insulates the air from the water, so over it the
   weather's surface air takes the land climate's, blended with the air over
   open water by the climate's open-water share. Compromise: the land climate
@@ -205,8 +214,18 @@ and verification details.
   temperature range, over islands too, since the weather has no land flag.
 - **[Implicit]** The ground keeps the land climate: ground temperature, snow,
   ground wetness and the thermals' warming.
-- **[Explicit]** Total water's ratio to saturation has the mean and spread of
-  observed marine surface humidity by latitude.
+- **[Explicit]** The land climate's daily cycle is the observed first harmonic
+  of land air temperature by local solar hour, in proportion to the day's
+  first harmonic of sunlight, so it follows the seasons and vanishes in polar
+  night; the seeded anomaly supplies the passing air masses that widen each
+  day's own range.
+- **[Explicit]** The air mass's anomaly spreads by season: its tails narrow in
+  summer and widen in winter, as observed afternoon land temperatures do.
+- **[Implicit]** At each latitude the air mass's anomaly spreads as widely as
+  observed afternoon land temperatures do about their latitude's mean, so it
+  holds the differing climates of places there as well as passing weather.
+- **[Explicit]** The surface air's ratio of total water to saturation has the
+  mean and spread of observed marine surface humidity by latitude.
 - **[Implicit]** The lifted air's low cover and all cloud water come from a
   statistical cloud scheme of total water's unresolved spread about saturation.
 - **[Implicit]** The cloud scheme evaluates surface air that ascent lifts and
@@ -990,11 +1009,13 @@ and verification details.
 | Stratus calibration | Whether thick stratus matches measured transmittance, given how uncertain the conversion from measured cloud thickness to optical depth is, and whether the boundary layer's stratus, at the middle of ISCCP's stratocumulus optical depths, matches measured stratocumulus transmittance |
 | Stratus height | Whether the boundary layer's stratus moves from the deck at the canopy's height to its own, about 0.5–1.5 km: its shadows would fall beneath it, but from a camera above its top it would lie below rather than above, where PRODUCT.md keeps only sparse fractus and scud |
 | Subtropical low cloud | Whether low cloud under the subtropical highs needs more than the capped boundary layer's stratus, which brings the 10–30° oceans to 0.33–0.37 against CALIPSO-GOCCP's 0.36–0.40 but leaves 10–20° short in summer (0.24 against 0.31) |
-| Marine air temperature | Whether the weather's air over the sea should take the marine air's day-to-day spread: its seeded anomaly keeps the land's, several times the open ocean's hourly spread in MERRA-2. The sea would pin the surface air while the air mass above keeps its anomaly, so cold air masses over the sea would become unstable, as cold-air outbreaks are. That would barely move the boundary layer's stratus, whose cover has nearly saturated under the inversion that caps most midlatitude air through the anomaly's spread. Mid-basin points understate the spread near continents, so its calibration needs zonal data such as ERA5's daily fields |
+| Land daily range | Whether the land's daily range should shrink under cloud and over wet ground, by 25–50% against clear days (Dai et al. 1999), which the tropics' dry-season maximum needs together with seasonal cloud |
+| Air-mass time scale | Whether the seeded air-mass anomaly should change over days rather than hours: at a fixed point on land it sweeps 8 K within a day at the equator and 35 K at 50° in January, while day-to-day changes of the daily mean stay at 0.6–2.4 K |
+| Island humidity | Whether islands' land air should take its humidity from its own air mass: islands keep the land climate's air and the full air-mass anomaly but take the sea air's water, so at 40–60° their air is 7–8 K warmer than the sea air in summer and 3–10 K colder in winter, and tropical islands condense 3–18% of the time |
 | Polar pressure | Whether polar pressure systems should carry less wind: with the midlatitudes' wind variance, highs poleward of 60° reach about 1100 hPa, more in winter, beyond Earth's sea-level record of about 1084 hPa |
 | Grazing deck light | Whether decks need sunlight entering through their breaks and edges while the Sun is near the canopy's level, where a plane-parallel layer passes almost none |
 | Vertical cloud structure | How the model gains cloud depth, entrainment and upper-air humidity, which rain onset and optical depth need. Cold low clouds hold too little water for the autoconversion threshold, so the 40–60° oceans rain less often than the 0–30° oceans, while at 2011–2020 MERRA-2 open-ocean points they rain about as often (0.26 of hours at 0.1 mm/h or more, against 0.24). The deck takes the lifted surface air's adiabatic cloud, since resolved lift stays far below the canopy's height |
-| Storm rain | Whether the boundary layer's ascent should grow with storm strength: lasting one e-folding of the convergence that drives it, it lets winter's stronger systems raise midlatitude ocean rain by only a few percent |
+| Storm rain | Whether the boundary layer's ascent should grow with storm strength: lasting one e-folding of the convergence that drives it, it lets winter's stronger systems raise midlatitude ocean rain by only a few percent. With surface humidity following the sea and peaking in summer, winter rains 0.99 times as often as summer at 40–60°, near the bottom of the observed 0.95–1.27 |
 | Deck scale | Whether the deck should also follow the synoptic band's ascent: it would place decks over the world's lows and put most rain under cloud, but the sky's cover would change about twice as fast at a point and vary within a few hundred metres |
 | Adaptation to glare | Whether adaptation should respond to the luminance of glint and snow, as real adaptation does, at the cost of the halos that pooling illumination rather than luminance avoids |
 | Single-sea wave pattern | Whether, only if wave cost exceeds the budget, one FFT tile per frame of the sea state at the boat or view centre should set the waves' period, direction and phases, scaled per pixel by the local significant height: wide views would lose local period and direction, and drawn crests under other players' boats would stop matching the server's waves |

@@ -1757,6 +1757,79 @@ fn surface_relative_humidity_takes_published_saturation_over_water_and_ice() {
     }
 }
 
+/// At 2011–2020 NASA POWER/MERRA-2 open-ocean points, eight per 10° band, the
+/// ratio of each day's mean water vapour to saturation at the day's mean
+/// temperature, averaged over the two bands that meet at each latitude, has
+/// these means and standard deviations. Over open water, the weather's
+/// surface air keeps them in a population of worlds and times.
+#[test]
+fn open_water_surface_humidity_has_the_observed_mean_and_spread() {
+    let geometry = WorldGeometry::default();
+    for (latitude, observed_mean, observed_deviation) in [
+        (0.0_f32, 0.803, 0.037),
+        (10.0, 0.797, 0.041),
+        (20.0, 0.783, 0.052),
+        (30.0, 0.790, 0.068),
+        (40.0, 0.826, 0.077),
+        (50.0, 0.854, 0.074),
+        (60.0, 0.873, 0.074),
+        (70.0, 0.902, 0.074),
+    ] {
+        let mut humidities = Vec::new();
+        for case in 0..4_096_u64 {
+            let random = |key: u64| {
+                let mut x = (case ^ key.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+                    .wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                x ^= x >> 31;
+                (x >> 11) as f32 / (1_u64 << 53) as f32
+            };
+            let seed = 0x5eed_u64.wrapping_add(case % 64 * 0x9e37_79b9);
+            let sampled_latitude = (latitude + 5.0 * random(1) - 2.5).abs();
+            let hemisphere = if random(2) < 0.5 { -1.0 } else { 1.0 };
+            let position_m = Vector::new(
+                (random(3) - 0.5) * geometry.width_m() as f32,
+                hemisphere * sampled_latitude / 180.0 * geometry.height_m() as f32,
+            );
+            let elevation_m = procedural_terrain_elevation_m_in_world(geometry, seed, position_m);
+            let world_time_seconds = f64::from(random(4)) * 365.0 * 86_400.0;
+            let conditions =
+                world_celestial_conditions_in_world(geometry, world_time_seconds, position_m);
+            let ice = climate_surface(
+                world_climate_conditions(conditions.geographic_latitude_degrees),
+                conditions,
+                0.0,
+                0.0,
+                0.0,
+                elevation_m,
+            )
+            .polar_ice_closure;
+            if elevation_m >= 0.0 || ice >= 0.5 {
+                continue;
+            }
+            let tick = (world_time_seconds * simulation::TICKS_PER_SECOND as f64) as u64;
+            humidities.push(
+                procedural_weather_in_world(geometry, seed, tick, position_m).relative_humidity,
+            );
+        }
+        let count = humidities.len() as f32;
+        let mean = humidities.iter().sum::<f32>() / count;
+        let deviation = (humidities
+            .iter()
+            .map(|h| (h - mean) * (h - mean))
+            .sum::<f32>()
+            / count)
+            .sqrt();
+        assert!(
+            (mean - observed_mean).abs() < 0.01,
+            "{latitude}°: mean {mean} of {count} samples"
+        );
+        assert!(
+            (deviation - observed_deviation).abs() < 0.01,
+            "{latitude}°: standard deviation {deviation} of {count} samples"
+        );
+    }
+}
+
 #[test]
 fn procedural_primary_atmosphere_is_seeded_and_locally_continuous() {
     let seed = 0x5eed;
@@ -1783,14 +1856,28 @@ fn procedural_primary_atmosphere_is_seeded_and_locally_continuous() {
     assert!((nearby.water_vapor_g_kg - primary.water_vapor_g_kg).abs() < 0.1);
 }
 
+/// Days of the world's year at which the land air's seasonal phase peaks in
+/// northern winter and summer: season phases 0.09 and 0.59.
+const NORTHERN_WINTER_DAY: f64 = (0.09 - 0.0021) * 365.0;
+const NORTHERN_SUMMER_DAY: f64 = (0.59 - 0.0021) * 365.0;
+
+fn tick_at_day(day: f64) -> u64 {
+    (day * 86_400.0 * simulation::TICKS_PER_SECOND as f64) as u64
+}
+
+/// At 2011–2020 NASA POWER/MERRA-2 hourly land sites, the 1–99% half-width
+/// of 15 h local solar temperatures about each month's mean, pooling the
+/// sites of the two 10° bands that meet at a knot, is 8.9 and 8.8 K at 10° in
+/// January and July, 14.2 and 14.0 K at 30°, 22.5 and 13.9 K at 50°, and 25.5
+/// and 13.7 K at 60°, northern months with the southern shifted by six.
 #[test]
 fn temperature_anomaly_probabilities_follow_observed_latitude_bands() {
     let world = WorldGeometry::default();
-    let percentile = |latitude: f32, probability: f32| {
+    let percentile = |latitude: f32, tick: u64, probability: f32| {
         let position_m = Vector::new(0.0, latitude / 180.0 * (world.height_m() as f32));
         let mut samples = (0..2_048)
             .map(|seed| {
-                procedural_atmosphere_primary_in_world(world, seed, 0, position_m)
+                procedural_atmosphere_primary_in_world(world, seed, tick, position_m)
                     .surface_air_temperature_anomaly_c
             })
             .collect::<Vec<_>>();
@@ -1798,27 +1885,51 @@ fn temperature_anomaly_probabilities_follow_observed_latitude_bands() {
         samples[((samples.len() - 1) as f32 * probability).round() as usize]
     };
 
-    for (latitude, expected_tail_c) in [(10.0, 5.4), (40.0, 14.0), (50.0, 16.2), (70.0, 13.3)] {
-        let cold = percentile(latitude, 0.01);
-        let hot = percentile(latitude, 0.99);
-        assert!((cold + expected_tail_c).abs() < 1.5, "{latitude}: {cold}");
-        assert!((hot - expected_tail_c).abs() < 1.5, "{latitude}: {hot}");
+    for (latitude, winter_tail_c, summer_tail_c) in [
+        (10.0, 8.9, 8.8),
+        (30.0, 14.2, 14.0),
+        (50.0, 22.5, 13.9),
+        (60.0, 25.5, 13.7),
+    ] {
+        for (day, expected_tail_c) in [
+            (NORTHERN_WINTER_DAY, winter_tail_c),
+            (NORTHERN_SUMMER_DAY, summer_tail_c),
+        ] {
+            let cold = percentile(latitude, tick_at_day(day), 0.01);
+            let hot = percentile(latitude, tick_at_day(day), 0.99);
+            assert!(
+                (cold + expected_tail_c).abs() < 1.5,
+                "{latitude}, day {day}: {cold}"
+            );
+            assert!(
+                (hot - expected_tail_c).abs() < 1.5,
+                "{latitude}, day {day}: {hot}"
+            );
+        }
     }
 }
 
+/// At 2011–2020 NASA POWER/MERRA-2 hourly land sites at 40–60°, 15 h local
+/// solar temperatures are below freezing on 0.60 of January days.
 #[test]
 fn temperate_temperature_extremes_have_observed_probabilities() {
     let world = WorldGeometry::default();
     let latitude = 50.0;
     let position_m = Vector::new(0.0, latitude / 180.0 * (world.height_m() as f32));
     let climate = world_climate_conditions(latitude);
-    // The 40 °C tail holds about 0.4% of summer days, so it needs enough seeds
-    // to be measured well inside its band.
-    let temperature_samples = |season_phase, day_phase| {
+    // The 40 °C tail holds about 0.2% of summer days, so it needs enough seeds
+    // to be measured well inside its band. Each season takes the air mass's
+    // anomaly at a time in that season, whose spread follows the season.
+    let temperature_samples = |season_phase, day_phase, day| {
         (0..65_536)
             .map(|seed| {
-                let anomaly = procedural_atmosphere_primary_in_world(world, seed, 0, position_m)
-                    .surface_air_temperature_anomaly_c;
+                let anomaly = procedural_atmosphere_primary_in_world(
+                    world,
+                    seed,
+                    tick_at_day(day),
+                    position_m,
+                )
+                .surface_air_temperature_anomaly_c;
                 current_air_temperature_c(
                     climate,
                     CelestialConditions {
@@ -1832,8 +1943,8 @@ fn temperate_temperature_extremes_have_observed_probabilities() {
             })
             .collect::<Vec<_>>()
     };
-    let winter_highs = temperature_samples(0.09, 0.625);
-    let summer_highs = temperature_samples(0.59, 0.625);
+    let winter_highs = temperature_samples(0.09, 0.625, NORTHERN_WINTER_DAY);
+    let summer_highs = temperature_samples(0.59, 0.625, NORTHERN_SUMMER_DAY);
     let frozen_winter_days = winter_highs
         .iter()
         .filter(|temperature| **temperature < 0.0)
@@ -1847,7 +1958,7 @@ fn temperate_temperature_extremes_have_observed_probabilities() {
         .filter(|temperature| **temperature >= 40.0)
         .count();
 
-    assert!((0.30..=0.50).contains(&(frozen_winter_days as f32 / winter_highs.len() as f32)));
+    assert!((0.50..=0.70).contains(&(frozen_winter_days as f32 / winter_highs.len() as f32)));
     assert!((0.02..=0.08).contains(&(hot_summer_days as f32 / summer_highs.len() as f32)));
     assert!(
         (1.0 / 4_096.0..=20.0 / 4_096.0)
@@ -1971,8 +2082,10 @@ fn procedural_weather_applies_climate_and_celestial_temperature_to_the_weather_a
     let primary = procedural_atmosphere_primary(seed, tick, position_m);
     let conditions = world_celestial_conditions(tick as f64 / 60.0);
     let climate = weather_climate_conditions(conditions.geographic_latitude_degrees);
-    // Over sea ice the weather's air takes the land climate's.
+    // Over sea ice the weather's air takes the land climate's, apart from its
+    // daily cycle.
     let ice = ClimateConditions {
+        diurnal_temperature_range_c: 0.0,
         annual_mean_water_temperature_c: -10.0,
         seasonal_water_temperature_range_c: 0.0,
         ..climate
@@ -2035,8 +2148,8 @@ fn weather_air_sits_below_open_water_by_the_observed_gap_and_takes_the_land_clim
 /// population of worlds, each sampled across 40–60° at its own time of year,
 /// the sea stays warmer than the air by less than 3 K in both seasons, and
 /// winter rains 0.9 to 1.5 times as often as summer. Over eight disjoint
-/// blocks of 512 such worlds, the sea's excess has a standard deviation of
-/// 0.3 K about 1.3 K and the ratio one of 0.04 about 1.08.
+/// blocks of 512 such worlds, the sea's excess is 1.6 ± 0.1 K in winter and
+/// 0.2 ± 0.07 K in summer, and the ratio 0.99 ± 0.03.
 #[test]
 fn midlatitude_seas_stay_slightly_warmer_than_their_air_and_rain_through_the_year() {
     let geometry = WorldGeometry::default();
@@ -2866,20 +2979,35 @@ fn climate_cycle_has_opposite_seasons_and_a_lagged_daily_temperature_peak() {
             lunar_longitude_phase: 0.0,
         },
     );
-    let summer_before_dawn = current_air_temperature_c(
-        climate,
-        CelestialConditions {
-            geographic_latitude_degrees: 55.0,
-            celestial_latitude_degrees: 55.0,
-            season_phase: 0.59,
-            day_phase: 0.125,
-            lunar_longitude_phase: 0.0,
-        },
-    );
+    // Afternoon less predawn, which spans the daily cycle's peak and trough.
+    let daily_range = |latitude: f32, season_phase: f32| {
+        let at = |day_phase| {
+            current_air_temperature_c(
+                climate,
+                CelestialConditions {
+                    geographic_latitude_degrees: latitude,
+                    celestial_latitude_degrees: latitude,
+                    season_phase,
+                    day_phase,
+                    lunar_longitude_phase: 0.0,
+                },
+            )
+        };
+        at(0.625) - at(0.125)
+    };
 
     assert!(northern_summer > northern_winter + 19.0);
     assert!((northern_summer - southern_summer).abs() < 0.01);
-    assert!(northern_summer > summer_before_dawn + 7.9);
+    // The daily range is its table value per unit of the day's first harmonic
+    // of sunlight on level ground, which is one half at the equator at an
+    // equinox, where the Sun passes overhead.
+    assert!(
+        (daily_range(0.0, 0.25) - 0.5 * 8.0).abs() < 0.05,
+        "{}",
+        daily_range(0.0, 0.25)
+    );
+    assert!(daily_range(55.0, 0.59) > 3.0 * daily_range(55.0, 0.09));
+    assert!(daily_range(80.0, 0.0).abs() < f32::EPSILON);
 }
 
 #[test]
@@ -3128,7 +3256,7 @@ fn snow_cover_and_sea_ice_can_occur_independently() {
         lunar_longitude_phase: 0.0,
     };
     let frozen_water_climate = ClimateConditions {
-        annual_mean_air_temperature_c: -4.0,
+        annual_mean_air_temperature_c: 4.0,
         seasonal_temperature_range_c: 0.0,
         diurnal_temperature_range_c: 0.0,
         annual_mean_water_temperature_c: -4.0,
@@ -3448,6 +3576,8 @@ fn day_night_temperature_changes_precipitation() {
 fn evolving_moisture_does_not_breathe_with_the_daily_temperature_cycle() {
     let position_m = Vector::new(0.0, 16_000.0);
     let half_day_ticks = 12 * 60 * 60 * 60;
+    // Northern summer, whose sunlight drives the land's widest daily range.
+    let summer_tick = 182 * 2 * half_day_ticks;
     let mut afternoon_temperature_c = 0.0;
     let mut night_temperature_c = 0.0;
     let mut afternoon_water_vapor_g_kg = 0.0;
@@ -3456,11 +3586,12 @@ fn evolving_moisture_does_not_breathe_with_the_daily_temperature_cycle() {
     let sample_count = 1024;
 
     for seed in 0..sample_count {
-        let afternoon = procedural_world_environment(WorldGeometry::default(), seed, 0, position_m);
+        let afternoon =
+            procedural_world_environment(WorldGeometry::default(), seed, summer_tick, position_m);
         let night = procedural_world_environment(
             WorldGeometry::default(),
             seed,
-            half_day_ticks,
+            summer_tick + half_day_ticks,
             position_m,
         );
         afternoon_temperature_c += afternoon.surface_climate.air_temperature_c;

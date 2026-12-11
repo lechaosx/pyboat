@@ -3261,11 +3261,13 @@ fn grid_scene_matches_direct_scene_across_longitude_seam() {
                 / 3.0
         })
         .collect::<Vec<_>>();
-    let seam_maximum = differences
+    let mut seam_band = differences
         .chunks(256)
         .flat_map(|row| &row[seam_column - 8..seam_column + 8])
         .copied()
-        .fold(0.0, f32::max);
+        .collect::<Vec<_>>();
+    seam_band.sort_by(f32::total_cmp);
+    let seam_p95 = seam_band[seam_band.len() * 95 / 100];
     // The grids soften cloud shadows where their light changes across the view,
     // so their difference is judged per unit of that change.
     let shade = direct
@@ -3291,13 +3293,16 @@ fn grid_scene_matches_direct_scene_across_longitude_seam() {
     shadow_edge /= (127 * 255) as f32;
     let mean = differences.iter().sum::<f32>() / differences.len() as f32;
 
-    // Grids soften opaque deck rims by up to about 5 bytes beside the seam and
-    // up to 10 in the columns elsewhere in this view where only cloud shadows
-    // differ. A grid lookup that skips the longitude wrap differs by 9 beside
-    // the seam.
+    // Grids soften the deck's rims, which the direct scene keeps sharp, by up
+    // to about 150 bytes where a rim lies, so the band beside the seam is judged
+    // by its 95th percentile, which rims too sparse to fill a twentieth of a band
+    // leave alone. Across the four mornings from day 0, the band's 95th
+    // percentile measures 0.33 to 0.67 bytes, and every other 16-column band's
+    // at most 3.3; camera-relative positions that skip the longitude wrap raise
+    // the band's to 10 to 23.
     assert!(
-        seam_maximum < 6.0,
-        "maximum grid/direct byte difference beside the seam: {seam_maximum}"
+        seam_p95 < 5.0,
+        "95th percentile of the grid/direct byte difference beside the seam: {seam_p95}"
     );
     // The grids' difference measures 0.252 of the shadow-edge content; a cloud
     // weather lattice of 256 m instead of 120 m measures 0.36. The difference

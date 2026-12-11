@@ -387,9 +387,9 @@ fn whole_world(diagnostic: &str, world_time_seconds: f64) -> Vec<[u8; 4]> {
 
 /// The canopy can rain where the deck's own lifted cloud rains, over most of
 /// it, and nowhere else; rain from the finer bands' lift falls beyond the
-/// decks. Over 32 seeded worlds at these clocks, at least 0.993 of the
-/// rain-capable canopy lay over the deck's own rain, and it covered 0.73 to
-/// 0.86 of that rain.
+/// decks. Over 32 seeded worlds at these clocks, at least 0.992 of the
+/// rain-capable canopy lay over the deck's own rain, and it covered 0.72 to
+/// 0.84 of that rain.
 #[test]
 fn the_rain_capable_canopy_covers_the_decks_own_rain() {
     let (mut rain_capable, mut over_deck_rain, mut deck_raining) = (0.0, 0.0, 0.0);
