@@ -508,6 +508,81 @@ fn bed_relief_light(
     );
 }
 
+// Petzold's average particle phase function: the share it backscatters
+// (Mobley, Ocean Optics Web Book), then, as the Fournier-Forand function of
+// that share gives it (n 1.10, μ 3.5835; Mobley et al. 2002, Appl. Opt. 41),
+// the share of its forward scattering within 5°, Haltrin's forward peak, and
+// the mean squared angles 2 (1 - cos ψ) within the peak and beyond it.
+// Stirred sediment takes it. Compromise: open-ocean particles keep
+// Petzold's peak and its angles, where their smaller backscattered share
+// would narrow them.
+const PARTICLE_BACKSCATTERED_SHARE: f32 = 0.0183;
+const PARTICLE_PEAK_SHARE: f32 = 0.568;
+const PARTICLE_PEAK_ANGLE_SQUARED: f32 = 0.0014;
+const PARTICLE_WIDE_ANGLE_SQUARED: f32 = 0.202;
+// Seawater's own backscattering in the 531.2 nm band, as
+// `WATER_BACKSCATTERING` takes it from Morel.
+const WATER_MOLECULAR_BACKSCATTERING_531: f32 = 0.5 * 0.00288 * pow(531.2 / 500.0, -4.32);
+// The forward scattering of the open-ocean particles `WATER_BACKSCATTERING`
+// holds in that band, by Morel and Maritorena's own backscattered share at
+// 0.1 mg/m³ of chlorophyll: 0.002 + 0.0075 (λ/550 nm)^-0.65.
+const OCEAN_PARTICLE_FORWARD_SCATTERING_531: f32 = (WATER_BACKSCATTERING.low.w - WATER_MOLECULAR_BACKSCATTERING_531)
+    * (1.0 / (0.002 + 0.0075 * pow(531.2 / 550.0, -0.65)) - 1.0);
+
+// The share of the Sun's beam the boats leave on the bed `depth_m` beneath
+// `receiver_m`, where the beam enters through the drawn `surface`.
+// Compromises: the pixel's own facet stands in for the one the beam entered
+// through, and the 531.2 nm band, nearest the eye's luminous peak, sets the
+// scattering for every band.
+fn bed_sun_boat_shadow(
+    receiver_m: vec3<f32>,
+    depth_m: f32,
+    inherent: InherentOptics,
+    sun: vec3<f32>,
+    surface: TerrainSurface,
+) -> f32 {
+    var shadow = 1.0;
+    if boat_shadow_frame.coverage.z > 0.0 || EVALUATE_ALL_BRANCHES {
+        let n = WATER_REFRACTIVE_INDEX;
+        // A facet turned away from the Sun takes none of its beam, which
+        // reaches the bed beneath it through the level surface.
+        let normal = normalize(vec3<f32>(-surface.detail_gradient, 1.0));
+        let facet_beam = -refract(-sun, normal, 1.0 / n);
+        let beam = select(refracted_beam(sun), facet_beam, dot(sun, normal) > 0.0 && facet_beam.z > 0.0);
+        let mu = beam.z;
+        let uv = boat_sun_coverage_uv(receiver_m + vec3<f32>(depth_m * beam.xy / mu, 0.0), sun);
+        let covered = all(uv > vec2<f32>(0.0)) && all(uv < vec2<f32>(1.0));
+        if covered || EVALUATE_ALL_BRANCHES {
+            // A slope s tilts the refracted beam by (1 - cos θ_a / (n cos θ_w)) s,
+            // which moves where it meets the bed depth / cos² θ_w as far, so
+            // the slopes the pixel does not draw spread it.
+            let slopes = unresolved_slope_covariance(surface);
+            let waves_m = (1.0 - sun.z / (n * mu)) / (mu * mu) * depth_m * sqrt(0.5 * (slopes.x + slopes.y));
+            // Particles scatter b = b_b / B̃, all but b_b forward. Light they
+            // scatter only within the forward peak keeps to its beam, spread
+            // by small-angle diffusion's (Fermi-Eyges) b θ² l³ / 6; light they
+            // scatter beyond it spreads by θ² l² / 6 for each of the
+            // b l / (1 - e^(-b l)) times it scattered so.
+            let path_m = depth_m / mu;
+            let forward = OCEAN_PARTICLE_FORWARD_SCATTERING_531
+                + max(inherent.backscattering.low.w - WATER_BACKSCATTERING.low.w, 0.0)
+                    * (1.0 / PARTICLE_BACKSCATTERED_SHARE - 1.0);
+            let wide = (1.0 - PARTICLE_PEAK_SHARE) * forward * path_m;
+            let kept = exp(-wide);
+            let sharp_variance = waves_m * waves_m
+                + PARTICLE_PEAK_SHARE * forward * PARTICLE_PEAK_ANGLE_SQUARED / 6.0 * path_m * path_m * path_m;
+            let wide_variance = PARTICLE_WIDE_ANGLE_SQUARED / 6.0 * path_m * path_m
+                * select(1.0, wide / (1.0 - kept), wide > 1e-4);
+            shadow = select(shadow, mix(
+                boat_sun_coverage(uv, sqrt(sharp_variance + wide_variance)),
+                boat_sun_coverage(uv, sqrt(sharp_variance)),
+                kept,
+            ), covered);
+        }
+    }
+    return shadow;
+}
+
 fn refracted_beam(direction: vec3<f32>) -> vec3<f32> {
     let cos_refracted = water_refracted_cosine(direction.z);
     let horizontal = length(direction.xy);
@@ -662,20 +737,16 @@ fn lit_scene_surface(
             stirred,
         );
         if bed_shows || EVALUATE_ALL_BRANCHES {
-            // A beam reaches the bed through the level surface depth × tan θ_w
-            // toward its light, where a boat shades it.
-            let sun_beam = refracted_beam(surface_direct_light.sun_direction);
-            let moon_beam = refracted_beam(surface_direct_light.moon_direction);
-            let bed_boat_shadow = vec3<f32>(
-                1.0,
-                boat_shadow_transmittance(
-                    receiver_m + vec3<f32>(depth_m * sun_beam.xy / sun_beam.z, 0.0), 0u),
-                boat_shadow_transmittance(
-                    receiver_m + vec3<f32>(depth_m * moon_beam.xy / moon_beam.z, 0.0), 1u),
+            let sun_shadow = bed_sun_boat_shadow(
+                receiver_m,
+                depth_m,
+                inherent,
+                surface_direct_light.sun_direction,
+                surface,
             );
             bed_light = select(
                 bed_light,
-                bed_relief_light(scene_surface, surface_direct_light) * bed_boat_shadow,
+                bed_relief_light(scene_surface, surface_direct_light) * vec3<f32>(1.0, sun_shadow, 1.0),
                 bed_shows,
             );
         }
@@ -694,7 +765,7 @@ fn lit_scene_surface(
                 ambient_light,
                 visibility,
                 bed_light,
-                boat_shadow,
+                vec2<f32>(boat_shadow.x, 1.0),
             );
         } else {
             response = water_light_response(
@@ -707,13 +778,14 @@ fn lit_scene_surface(
                 ambient_light,
                 visibility,
                 bed_light,
-                boat_shadow,
+                vec2<f32>(boat_shadow.x, 1.0),
             );
         }
-        // The response holds the boats' shadows on the glint and the bed.
-        // Compromise: the column keeps each beam, which a shadow slanting
-        // down through it would faintly dim.
-        boat_shadow = vec2<f32>(1.0);
+        // The response holds the boats' shadows on the Sun's glint and the
+        // bed. Compromises: the column keeps the Sun's beam, which a shadow
+        // slanting down through it would faintly dim, and the Moon's shadow
+        // dims its whole response at the surface point.
+        boat_shadow.x = 1.0;
     }
     let terrain_shadow_transmittance = landform_shadow_transmittance(surface_direct_light);
     return fragment_surface_light(

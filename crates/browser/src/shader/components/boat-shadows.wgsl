@@ -1,9 +1,37 @@
 struct BoatShadowFrame {
     matrices: array<mat4x4<f32>, 2>,
     enabled: vec2<f32>,
+    // The Sun's coverage map's level plane: its origin's x and y, the inverse
+    // of its span, and its height. An inverse span of zero leaves it unused.
+    coverage: vec4<f32>,
 };
 @group(0) @binding(9) var boat_shadow_maps: texture_depth_2d_array;
 @group(0) @binding(10) var<uniform> boat_shadow_frame: BoatShadowFrame;
+@group(0) @binding(14) var boat_sun_coverage_map: texture_2d<f32>;
+@group(0) @binding(15) var boat_sun_coverage_sampler: sampler;
+
+// Where the Sun's beam through `position_m` crosses the coverage map's plane,
+// in the map's texture coordinates.
+fn boat_sun_coverage_uv(position_m: vec3<f32>, sun: vec3<f32>) -> vec2<f32> {
+    let map = boat_shadow_frame.coverage;
+    return (position_m.xy + (map.w - position_m.z) * sun.xy / sun.z - map.xy) * map.z;
+}
+
+// The share of the Sun's beam the boats leave at `uv` on the coverage map,
+// averaged over a normal spread of `sigma_m` across its plane.
+fn boat_sun_coverage(uv: vec2<f32>, sigma_m: f32) -> f32 {
+    let sigma = sigma_m * boat_shadow_frame.coverage.z * f32(textureDimensions(boat_sun_coverage_map).x);
+    // In texels of level 0, a level l spreads the map by its texels' boxes,
+    // 1/12, by each tent halving 3/4 of its finer texel squared, and by
+    // bilinear reading 4^l / 6: a variance of 5/12 4^l - 1/6. Blending two
+    // levels blends their variances, so the blend between the levels that
+    // bracket σ² matches it.
+    let variance = sigma * sigma;
+    let base = floor(max(0.5 * log2(2.4 * variance + 0.4), 0.0));
+    let scale = exp2(2.0 * base);
+    let level = base + max(variance - (5.0 / 12.0 * scale - 1.0 / 6.0), 0.0) / (1.25 * scale);
+    return textureSampleLevel(boat_sun_coverage_map, boat_sun_coverage_sampler, uv, level).r;
+}
 var<private> boat_shadow_receiver_normal: vec3<f32>;
 
 fn boat_shadow_transmittance(position_m: vec3<f32>, source_index: u32) -> f32 {

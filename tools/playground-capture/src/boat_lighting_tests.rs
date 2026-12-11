@@ -4,14 +4,47 @@ use browser::BoatScene;
 fn probe_shadows(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    mut encoder: wgpu::CommandEncoder,
+    encoder: wgpu::CommandEncoder,
     map_view: &wgpu::TextureView,
     frame_buffer: &wgpu::Buffer,
     normal: [f32; 3],
     points: &[[f32; 4]],
 ) -> Vec<u8> {
+    probe(
+        device,
+        queue,
+        encoder,
+        &[
+            wgpu::BindGroupEntry {
+                binding: 9,
+                resource: wgpu::BindingResource::TextureView(map_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 10,
+                resource: frame_buffer.as_entire_binding(),
+            },
+        ],
+        &format!(
+            "boat_shadow_receiver_normal = vec3<f32>({:?}, {:?}, {:?});
+    return boat_shadow_transmittance(probe.xyz, u32(probe.w));",
+            normal[0], normal[1], normal[2]
+        ),
+        points,
+    )
+}
+
+// One value per point of `points`, which `body` returns from `probe`, the
+// point, with the boat-shadow bindings `bindings` bound.
+fn probe(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    mut encoder: wgpu::CommandEncoder,
+    bindings: &[wgpu::BindGroupEntry],
+    body: &str,
+    points: &[[f32; 4]],
+) -> Vec<u8> {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("shadow visibility probes"),
+        label: Some("boat shadow probes"),
         source: wgpu::ShaderSource::Wgsl(
             format!(
                 "{}\n{}",
@@ -22,20 +55,15 @@ fn probe_shadows(
     let p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
     return vec4<f32>(p[i], 0.0, 1.0);
 }
+fn probe_value(probe: vec4<f32>) -> f32 {
+    BODY
+}
 @fragment fn fragment(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-    let probe = probes[u32(p.x)];
-    boat_shadow_receiver_normal = RECEIVER_NORMAL;
-    return vec4<f32>(vec3<f32>(boat_shadow_transmittance(probe.xyz, u32(probe.w))), 1.0);
+    return vec4<f32>(vec3<f32>(probe_value(probes[u32(p.x)])), 1.0);
 }
 "#
             )
-            .replace(
-                "RECEIVER_NORMAL",
-                &format!(
-                    "vec3<f32>({:?}, {:?}, {:?})",
-                    normal[0], normal[1], normal[2]
-                ),
-            )
+            .replace("BODY", body)
             .into(),
         ),
     });
@@ -63,16 +91,7 @@ fn probe_shadows(
     let frame = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: &pipeline.get_bind_group_layout(0),
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 9,
-                resource: wgpu::BindingResource::TextureView(map_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 10,
-                resource: frame_buffer.as_entire_binding(),
-            },
-        ],
+        entries: bindings,
     });
     let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: None,
@@ -131,10 +150,9 @@ fn boat(position: Vector) -> BoatScene {
     scene
 }
 
-#[test]
-fn mast_casts_a_shadow_beyond_the_caster_far_plane() {
-    let (_, device, queue) = pollster::block_on(hardware_device(wgpu::Features::empty())).unwrap();
-    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+// The scene bindings boat sprites take.
+fn sprite_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: None,
         entries: &[
             wgpu::BindGroupLayoutEntry {
@@ -177,7 +195,13 @@ fn mast_casts_a_shadow_beyond_the_caster_far_plane() {
             browser::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[0],
             browser::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[1],
         ],
-    });
+    })
+}
+
+#[test]
+fn mast_casts_a_shadow_beyond_the_caster_far_plane() {
+    let (_, device, queue) = pollster::block_on(hardware_device(wgpu::Features::empty())).unwrap();
+    let layout = sprite_layout(&device);
     let blank = transparent_png();
     let mut sprites = BoatSprites::with_images(
         &device,
@@ -306,6 +330,128 @@ fn mast_casts_a_shadow_beyond_the_caster_far_plane() {
     assert!(
         rgba[0] < 50,
         "the other boat's sail failed to shadow the mast receiver: {rgba:?}"
+    );
+}
+
+/// Read at a spread σ of 3 texels, a straight edge of the Sun's coverage map
+/// widens to about 2σ between 16% and 84% of its light. The tent mips and
+/// the blend between the levels that bracket σ² match its variance, but
+/// blending makes the profile peakier than a normal one: a model of the
+/// filter chain on a texel lattice puts the width at about 0.80 to 0.93 of
+/// 2σ over every edge phase. The test accepts 0.76 to 1.01 as margin.
+#[test]
+fn coverage_map_spreads_an_edge_by_the_requested_sigma() {
+    let (_, device, queue) = pollster::block_on(hardware_device(wgpu::Features::empty())).unwrap();
+    let blank = transparent_png();
+    let mut sprites = BoatSprites::with_images(
+        &device,
+        &queue,
+        &sprite_layout(&device),
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        [browser::BOAT_IMAGES[0], &blank, &blank, &blank, &blank],
+    )
+    .unwrap();
+    let world = WorldGeometry::default();
+    let camera = Vector::new(-14900.0, -5330.0);
+    let time_seconds = 37.0;
+    let conditions = world_celestial_conditions(world, time_seconds, camera);
+    let sun =
+        game::celestial_directions_at_height(world, celestial_orbit(conditions), conditions, 0.0).0;
+    assert!(sun[2] > 0.5, "the Sun stands too low: {sun:?}");
+    let pose = browser::drawn_boat_pose(world, 0x5eed, time_seconds, camera, 0.0, None, 0.01);
+    let scene = boat(camera);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    sprites.prepare_shadows(
+        &device,
+        &queue,
+        &mut encoder,
+        std::slice::from_ref(&scene),
+        &[ClothMotion::new(&scene).pose()],
+        world,
+        0x5eed,
+        camera,
+        (960, 600),
+        12.0,
+        browser::DroneCamera::PRODUCTION_HEIGHT_M,
+        0.01,
+        time_seconds,
+    );
+    // Three lines across the hull, which lies along x, about where the Sun's
+    // beam passes its sheer amidships: offsets in texels, at σ = 3 texels.
+    let sigma = 3.0;
+    let centre = scene.hull_m.iter().sum::<Vector>() / scene.hull_m.len() as f32 - camera;
+    let offsets: Vec<f32> = (-384..=384).map(|step| step as f32 * 0.125).collect();
+    let lines = [-8.0, 0.0, 8.0];
+    let points: Vec<[f32; 4]> = lines
+        .iter()
+        .flat_map(|&along| offsets.iter().map(move |&across| [along, across, 0.0, 0.0]))
+        .collect();
+    let [_, frame, map, sampler] = sprites.shadows.scene_entries();
+    let rgba = probe(
+        &device,
+        &queue,
+        encoder,
+        &[frame, map, sampler],
+        &format!(
+            "let sun = vec3<f32>({:?}, {:?}, {:?});
+    let texels = f32(textureDimensions(boat_sun_coverage_map).x);
+    let uv = boat_sun_coverage_uv(vec3<f32>({:?}, {:?}, {:?}), sun) + probe.xy / texels;
+    return boat_sun_coverage(uv, {sigma:?} / (boat_shadow_frame.coverage.z * texels));",
+            sun[0], sun[1], sun[2], centre.x, centre.y, pose.sheer_m
+        ),
+        &points,
+    );
+    let light: Vec<f32> = rgba
+        .chunks(4)
+        .map(|pixel| {
+            let srgb = f32::from(pixel[0]) / 255.0;
+            if srgb <= 0.040_45 {
+                srgb / 12.92
+            } else {
+                ((srgb + 0.055) / 1.055).powf(2.4)
+            }
+        })
+        .collect();
+    let profiles: Vec<&[f32]> = light.chunks(offsets.len()).collect();
+    // Where `profile` first crosses `level` from its darkest point, outward
+    // along `step`.
+    let crossing = |profile: &[f32], step: isize, level: f32| -> f32 {
+        let mut index = (0..profile.len())
+            .min_by(|&a, &b| profile[a].total_cmp(&profile[b]))
+            .unwrap();
+        loop {
+            let next = index.checked_add_signed(step).unwrap();
+            if (profile[index] - level) * (profile[next] - level) <= 0.0 {
+                let share = (level - profile[index]) / (profile[next] - profile[index]);
+                return offsets[index] + share * (offsets[next] - offsets[index]);
+            }
+            index = next;
+        }
+    };
+    for profile in &profiles {
+        assert!(
+            profile.iter().cloned().fold(1.0, f32::min) < 0.05
+                && profile[0] > 0.99
+                && profile[profile.len() - 1] > 0.99,
+            "a line does not cross the hull's shadow: {profile:?}"
+        );
+    }
+    // Each edge runs at a slope to the lines' normal, which widens its profile
+    // along them by the secant of that slope. The hull's silhouette may be
+    // soft itself, which only widens a profile further, so the sharper edge
+    // measures the read.
+    let width = [-1, 1]
+        .map(|step| {
+            let slope = (crossing(profiles[2], step, 0.5) - crossing(profiles[0], step, 0.5))
+                / (lines[2] - lines[0]);
+            (crossing(profiles[1], step, 0.84) - crossing(profiles[1], step, 0.16)).abs()
+                / (1.0 + slope * slope).sqrt()
+        })
+        .into_iter()
+        .fold(f32::INFINITY, f32::min);
+    assert!(
+        (0.76..=1.01).contains(&(width / (2.0 * sigma))),
+        "the edge widens to {width:.2} texels between 16% and 84%, for σ = {sigma} texels",
     );
 }
 

@@ -3,6 +3,16 @@ use rapier2d_f64::glamx::{Mat4, Vec2, Vec3, Vec4};
 
 pub const SHADOW_LIGHTS: usize = 2;
 pub const SHADOW_TEXELS: u32 = 1024;
+const COVERAGE_TEXELS: u32 = 512;
+const COVERAGE_LEVELS: u32 = COVERAGE_TEXELS.ilog2() + 1;
+const COVERAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+// Lookups farther than this beyond the boats' shadow on the coverage plane
+// read full light. A shadow of area A spread by any σ removes at most
+// A / (e π r²) of the light r away. Near midday a dinghy's shadow of about
+// 10 m², sail and hull, so loses under 0.5% of the bed's sunlight there,
+// below the 1% step in luminance an eye discerns; under a Sun about 20° high,
+// which lengthens the shadow two to three times, about 1%.
+const COVERAGE_MARGIN_M: f32 = 16.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -11,6 +21,9 @@ pub struct BoatShadowUniforms {
     pub active: [f32; SHADOW_LIGHTS],
     /// Rounds the uniform up to its 16-byte alignment.
     _padding: [f32; 2],
+    /// The Sun's coverage map's level plane: its origin's x and y, the inverse
+    /// of its span, and its height; zero while the map is unused.
+    pub coverage: [f32; 4],
 }
 
 pub fn boat_shadow_uniforms(
@@ -61,6 +74,9 @@ pub fn boat_shadow_uniforms(
             });
             frame.matrices[index] = light_projection(&corners, light).to_cols_array_2d();
             frame.active[index] = 1.0;
+            if index == 0 && light.z > 0.0 {
+                frame.coverage = coverage_plane(&corners, light);
+            }
         }
     }
     frame
@@ -99,6 +115,27 @@ fn light_projection(points: &[Vec3], light: Vec3) -> Mat4 {
     Mat4::from_cols(x_clip, y_clip, z_clip, w).transpose()
 }
 
+// A square on the level plane through the lowest of `points`, around their
+// shadow on it along `light`. A read is exact for points at or below the
+// plane; above it, casters between the plane and the point also hide the
+// point's beam, as another boat in a trough does for a crest beside it.
+fn coverage_plane(points: &[Vec3], light: Vec3) -> [f32; 4] {
+    let height = points
+        .iter()
+        .map(|point| point.z)
+        .fold(f32::INFINITY, f32::min);
+    let mut minimum = Vec2::splat(f32::INFINITY);
+    let mut maximum = Vec2::splat(f32::NEG_INFINITY);
+    for point in points {
+        let shadow = point.truncate() - (point.z - height) / light.z * light.truncate();
+        minimum = minimum.min(shadow);
+        maximum = maximum.max(shadow);
+    }
+    let span = (maximum - minimum).max_element() + 2.0 * COVERAGE_MARGIN_M;
+    let origin = 0.5 * (minimum + maximum - Vec2::splat(span));
+    [origin.x, origin.y, 1.0 / span, height]
+}
+
 pub struct BoatShadowMaps {
     pub view: wgpu::TextureView,
     pub uniforms: wgpu::Buffer,
@@ -109,10 +146,27 @@ pub struct BoatShadowMaps {
     pipeline: wgpu::RenderPipeline,
     active: [bool; SHADOW_LIGHTS],
     occupied: bool,
+    coverage: Coverage,
+    coverage_pipeline: wgpu::RenderPipeline,
+    coverage_layout: wgpu::BindGroupLayout,
+    coverage_level_pipeline: wgpu::RenderPipeline,
+    coverage_level_layout: wgpu::BindGroupLayout,
+    coverage_level_sampler: wgpu::Sampler,
+    coverage_sampler: wgpu::Sampler,
+    coverage_used: bool,
+}
+
+// The Sun's coverage map: the whole mip chain, each level as a render target,
+// and the bind group the pass writing each level reads.
+struct Coverage {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    levels: Vec<wgpu::TextureView>,
+    inputs: Vec<wgpu::BindGroup>,
 }
 
 impl BoatShadowMaps {
-    pub const SCENE_LAYOUT_ENTRIES: [wgpu::BindGroupLayoutEntry; 2] = [
+    pub const SCENE_LAYOUT_ENTRIES: [wgpu::BindGroupLayoutEntry; 4] = [
         wgpu::BindGroupLayoutEntry {
             binding: 9,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -131,6 +185,22 @@ impl BoatShadowMaps {
                 has_dynamic_offset: false,
                 min_binding_size: None,
             },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 14,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 15,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
         },
     ];
@@ -235,6 +305,73 @@ impl BoatShadowMaps {
             cache: None,
         });
         let (texture, view, layers) = shadow_texture(device, false);
+        let coverage_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Boat shadow coverage shader"),
+            source: wgpu::ShaderSource::Wgsl(
+                include_str!(concat!(env!("OUT_DIR"), "/boat-shadow-coverage.wgsl")).into(),
+            ),
+        });
+        let coverage_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Boat shadow coverage layout"),
+            entries: &Self::SCENE_LAYOUT_ENTRIES[..2],
+        });
+        let coverage_level_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Boat shadow coverage level layout"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
+        let coverage_pipeline = coverage_pass_pipeline(
+            device,
+            &coverage_shader,
+            &coverage_layout,
+            "fragment_coverage",
+        );
+        let coverage_level_pipeline = coverage_pass_pipeline(
+            device,
+            &coverage_shader,
+            &coverage_level_layout,
+            "fragment_coverage_mip",
+        );
+        let linear = wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        };
+        let coverage_level_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Boat shadow coverage level sampler"),
+            ..linear.clone()
+        });
+        let coverage_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Boat shadow coverage sampler"),
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..linear
+        });
+        let coverage = coverage_texture(
+            device,
+            false,
+            &view,
+            &uniforms,
+            &coverage_layout,
+            &coverage_level_layout,
+            &coverage_level_sampler,
+        );
         Self {
             view,
             uniforms,
@@ -245,6 +382,14 @@ impl BoatShadowMaps {
             pipeline,
             active: [false; SHADOW_LIGHTS],
             occupied: false,
+            coverage,
+            coverage_pipeline,
+            coverage_layout,
+            coverage_level_pipeline,
+            coverage_level_layout,
+            coverage_level_sampler,
+            coverage_sampler,
+            coverage_used: false,
         }
     }
 
@@ -255,11 +400,22 @@ impl BoatShadowMaps {
         frame: &BoatShadowUniforms,
     ) -> bool {
         self.active = frame.active.map(|active| active > 0.0);
+        self.coverage_used = frame.coverage[2] > 0.0;
         let occupied = self.active.contains(&true);
         let resized = self.occupied != occupied;
         if resized {
             self.texture.destroy();
             (self.texture, self.view, self.layers) = shadow_texture(device, occupied);
+            self.coverage.texture.destroy();
+            self.coverage = coverage_texture(
+                device,
+                occupied,
+                &self.view,
+                &self.uniforms,
+                &self.coverage_layout,
+                &self.coverage_level_layout,
+                &self.coverage_level_sampler,
+            );
             self.occupied = occupied;
         }
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(frame));
@@ -305,9 +461,37 @@ impl BoatShadowMaps {
                 pass.draw(batch.vertices.clone(), 0..1);
             }
         }
+        if !self.coverage_used {
+            return;
+        }
+        for (level, target) in self.coverage.levels.iter().enumerate() {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Boat shadow coverage"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(if level == 0 {
+                &self.coverage_pipeline
+            } else {
+                &self.coverage_level_pipeline
+            });
+            pass.set_bind_group(0, &self.coverage.inputs[level], &[]);
+            pass.draw(0..3, 0..1);
+        }
     }
 
-    pub fn scene_entries(&self) -> [wgpu::BindGroupEntry<'_>; 2] {
+    pub fn scene_entries(&self) -> [wgpu::BindGroupEntry<'_>; 4] {
         [
             wgpu::BindGroupEntry {
                 binding: 9,
@@ -317,7 +501,125 @@ impl BoatShadowMaps {
                 binding: 10,
                 resource: self.uniforms.as_entire_binding(),
             },
+            wgpu::BindGroupEntry {
+                binding: 14,
+                resource: wgpu::BindingResource::TextureView(&self.coverage.view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 15,
+                resource: wgpu::BindingResource::Sampler(&self.coverage_sampler),
+            },
         ]
+    }
+}
+
+fn coverage_pass_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::BindGroupLayout,
+    fragment: &str,
+) -> wgpu::RenderPipeline {
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("Boat shadow coverage pipeline layout"),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Boat shadow coverage"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vertex_coverage"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(fragment),
+            targets: &[Some(COVERAGE_FORMAT.into())],
+            compilation_options: Default::default(),
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn coverage_texture(
+    device: &wgpu::Device,
+    occupied: bool,
+    shadow_maps: &wgpu::TextureView,
+    uniforms: &wgpu::Buffer,
+    layout: &wgpu::BindGroupLayout,
+    level_layout: &wgpu::BindGroupLayout,
+    level_sampler: &wgpu::Sampler,
+) -> Coverage {
+    let (texels, level_count) = if occupied {
+        (COVERAGE_TEXELS, COVERAGE_LEVELS)
+    } else {
+        (1, 1)
+    };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Boat shadow coverage"),
+        size: wgpu::Extent3d {
+            width: texels,
+            height: texels,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: level_count,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: COVERAGE_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&Default::default());
+    let levels: Vec<_> = (0..level_count)
+        .map(|level| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                base_mip_level: level,
+                mip_level_count: Some(1),
+                ..Default::default()
+            })
+        })
+        .collect();
+    let mut inputs = vec![device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Boat shadow coverage input"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 9,
+                resource: wgpu::BindingResource::TextureView(shadow_maps),
+            },
+            wgpu::BindGroupEntry {
+                binding: 10,
+                resource: uniforms.as_entire_binding(),
+            },
+        ],
+    })];
+    inputs.extend(levels[..levels.len() - 1].iter().map(|finer| {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Boat shadow coverage level input"),
+            layout: level_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(finer),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(level_sampler),
+                },
+            ],
+        })
+    }));
+    Coverage {
+        texture,
+        view,
+        levels,
+        inputs,
     }
 }
 

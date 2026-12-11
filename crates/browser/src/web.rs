@@ -1647,6 +1647,12 @@ fn scene_bind_group(
 ) -> wgpu::BindGroup {
     let baked = baked_surface_pass.textures();
     let [wave_tile_texture, wave_tile_sampler, wave_tile_uniforms] = wave_tiles.scene_entries();
+    let [
+        boat_shadow_maps,
+        boat_shadow_frame,
+        boat_sun_coverage,
+        boat_sun_coverage_sampler,
+    ] = boat_shadows.scene_entries();
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Scene bind group"),
         layout,
@@ -1687,8 +1693,10 @@ fn scene_bind_group(
                 binding: 8,
                 resource: wgpu::BindingResource::TextureView(&terrain_depth.view),
             },
-            boat_shadows.scene_entries()[0].clone(),
-            boat_shadows.scene_entries()[1].clone(),
+            boat_shadow_maps,
+            boat_shadow_frame,
+            boat_sun_coverage,
+            boat_sun_coverage_sampler,
             wave_tile_texture,
             wave_tile_sampler,
             wave_tile_uniforms,
@@ -1947,6 +1955,8 @@ impl Renderer {
                 TerrainDepth::SCENE_LAYOUT_ENTRY,
                 crate::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[0],
                 crate::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[1],
+                crate::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[2],
+                crate::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[3],
                 WaveTiles::SCENE_LAYOUT_ENTRIES[0],
                 WaveTiles::SCENE_LAYOUT_ENTRIES[1],
                 WaveTiles::SCENE_LAYOUT_ENTRIES[2],
