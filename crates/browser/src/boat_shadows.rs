@@ -153,6 +153,7 @@ pub struct BoatShadowMaps {
     coverage_level_layout: wgpu::BindGroupLayout,
     coverage_level_sampler: wgpu::Sampler,
     coverage_sampler: wgpu::Sampler,
+    coverage_smear_sampler: wgpu::Sampler,
     coverage_used: bool,
 }
 
@@ -166,7 +167,7 @@ struct Coverage {
 }
 
 impl BoatShadowMaps {
-    pub const SCENE_LAYOUT_ENTRIES: [wgpu::BindGroupLayoutEntry; 4] = [
+    pub const SCENE_LAYOUT_ENTRIES: [wgpu::BindGroupLayoutEntry; 5] = [
         wgpu::BindGroupLayoutEntry {
             binding: 9,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -199,6 +200,12 @@ impl BoatShadowMaps {
         },
         wgpu::BindGroupLayoutEntry {
             binding: 15,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 16,
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
@@ -361,6 +368,15 @@ impl BoatShadowMaps {
         let coverage_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Boat shadow coverage sampler"),
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..linear.clone()
+        });
+        // Anisotropic filtering may read a single level, as RADV does, which
+        // would break the level blend `boat_sun_coverage` matches its spread
+        // with, so only smeared reads take it.
+        let coverage_smear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Boat shadow coverage smear sampler"),
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 16,
             ..linear
         });
         let coverage = coverage_texture(
@@ -389,6 +405,7 @@ impl BoatShadowMaps {
             coverage_level_layout,
             coverage_level_sampler,
             coverage_sampler,
+            coverage_smear_sampler,
             coverage_used: false,
         }
     }
@@ -491,7 +508,7 @@ impl BoatShadowMaps {
         }
     }
 
-    pub fn scene_entries(&self) -> [wgpu::BindGroupEntry<'_>; 4] {
+    pub fn scene_entries(&self) -> [wgpu::BindGroupEntry<'_>; 5] {
         [
             wgpu::BindGroupEntry {
                 binding: 9,
@@ -508,6 +525,10 @@ impl BoatShadowMaps {
             wgpu::BindGroupEntry {
                 binding: 15,
                 resource: wgpu::BindingResource::Sampler(&self.coverage_sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 16,
+                resource: wgpu::BindingResource::Sampler(&self.coverage_smear_sampler),
             },
         ]
     }

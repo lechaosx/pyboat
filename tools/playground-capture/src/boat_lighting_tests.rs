@@ -336,8 +336,9 @@ fn mast_casts_a_shadow_beyond_the_caster_far_plane() {
 // Linear light from the Sun's coverage map of one boat at rest, read by
 // `read` at each of `points`: offsets in texels from where the Sun's beam
 // passes the hull's sheer amidships, the hull lying along x. `read` returns
-// the share of light from `uv` and `m`, a texel's width in metres.
-fn probe_sun_coverage(read: &str, points: &[[f32; 4]]) -> Vec<f32> {
+// the share of light from `uv` and `m`, a texel's width in metres; a
+// `smeared` read takes the anisotropic sampler.
+fn probe_sun_coverage(read: &str, smeared: bool, points: &[[f32; 4]]) -> Vec<f32> {
     let (_, device, queue) = pollster::block_on(hardware_device(wgpu::Features::empty())).unwrap();
     let blank = transparent_png();
     let mut sprites = BoatSprites::with_images(
@@ -374,12 +375,12 @@ fn probe_sun_coverage(read: &str, points: &[[f32; 4]]) -> Vec<f32> {
         time_seconds,
     );
     let centre = scene.hull_m.iter().sum::<Vector>() / scene.hull_m.len() as f32 - camera;
-    let [_, frame, map, sampler] = sprites.shadows.scene_entries();
+    let [_, frame, map, sampler, smear_sampler] = sprites.shadows.scene_entries();
     let rgba = probe(
         &device,
         &queue,
         encoder,
-        &[frame, map, sampler],
+        &[frame, map, if smeared { smear_sampler } else { sampler }],
         &format!(
             "let sun = vec3<f32>({:?}, {:?}, {:?});
     let texels = f32(textureDimensions(boat_sun_coverage_map).x);
@@ -421,6 +422,7 @@ fn coverage_map_spreads_an_edge_by_the_requested_sigma() {
         .collect();
     let light = probe_sun_coverage(
         &format!("return boat_sun_coverage(uv, {sigma:?} * m);"),
+        false,
         &points,
     );
     let profiles: Vec<&[f32]> = light.chunks(offsets.len()).collect();
@@ -463,6 +465,54 @@ fn coverage_map_spreads_an_edge_by_the_requested_sigma() {
     assert!(
         (0.76..=1.01).contains(&(width / (2.0 * sigma))),
         "the edge widens to {width:.2} texels between 16% and 84%, for σ = {sigma} texels",
+    );
+}
+
+/// Smeared along y, across the hull, by σ = 12 texels and across that by 1,
+/// the Sun's coverage map spreads the hull's shadow along a line in y by σ:
+/// the line's darkness keeps its sum and gains σ² in variance over a read at
+/// no spread, which spreads it by its texels' boxes and bilinear reading,
+/// 1/4 texel². The read's major gradient is 41.4 texels, so 16 probes, each
+/// at level 1.37. Vulkan's reference filter then gives 0.95 of σ, its probes
+/// adding 15/17 of the box's variance; a box of the major's length, as on
+/// RADV (measured 0.99), gives 1.00 to 1.02 as the probes read level 1 or
+/// 2. The test accepts 0.93 to 1.04 as margin.
+#[test]
+fn coverage_map_smears_the_shadow_along_a_direction_by_the_requested_sigma() {
+    let sigma = 12.0;
+    let offsets: Vec<f32> = (-384..=384).map(|step| step as f32 * 0.25).collect();
+    let points: Vec<[f32; 4]> = offsets.iter().map(|&y| [0.0, y, 0.0, 0.0]).collect();
+    // The darkness's sum and variance along the line.
+    let moments = |spread: f32| -> (f32, f32) {
+        let light = probe_sun_coverage(
+            &format!(
+                "return boat_sun_coverage_smeared(uv, vec2<f32>(0.0, 1.0), {spread:?} * m, {:?} * m);",
+                spread.min(1.0)
+            ),
+            true,
+            &points,
+        );
+        let dark: Vec<f32> = light.iter().map(|light| 1.0 - light).collect();
+        let sum: f32 = dark.iter().sum();
+        let mean = dark.iter().zip(&offsets).map(|(d, y)| d * y).sum::<f32>() / sum;
+        let variance = dark
+            .iter()
+            .zip(&offsets)
+            .map(|(d, y)| d * (y - mean) * (y - mean))
+            .sum::<f32>()
+            / sum;
+        (sum, variance)
+    };
+    let (sharp_sum, sharp_variance) = moments(0.0);
+    let (sum, variance) = moments(sigma);
+    assert!(
+        (sum / sharp_sum - 1.0).abs() < 0.02,
+        "the line holds {sharp_sum:.1} of darkness, {sum:.1} once smeared"
+    );
+    let spread = (variance - sharp_variance + 0.25).sqrt();
+    assert!(
+        (0.93..=1.04).contains(&(spread / sigma)),
+        "the shadow spreads by {spread:.2} texels along the smear, for σ = {sigma} texels",
     );
 }
 

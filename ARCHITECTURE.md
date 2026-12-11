@@ -525,11 +525,12 @@ and verification details.
   entered, which mottles the shadow where the waves fold the beam, as on deep
   beds under chop, where real beds show a net of caustics.
 - **[Implicit]** Light that particles scatter within their forward peak keeps
-  a boat's shadow on the bed; light they scatter wider spreads it as
-  small-angle diffusion does.
-- **[Implicit]** The water column keeps the Sun's beam under a boat's shadow,
-  a compromise: a shadow slanting down through clear water dims the column
-  faintly, most below about 5 m.
+  a boat's shadow; light they scatter wider spreads it on the bed as
+  small-angle diffusion does, and lights the column unshadowed, a compromise.
+- **[Explicit]** The column takes a boat's shadow along the Sun's beam,
+  weighted by the depths from which it returns light toward the view, so in
+  stirred water the shadow lies beside the hull near the surface and in clear
+  water it fades along a long slant.
 - **[Explicit]** Moonlight under water takes a boat's shadow where it falls on
   the water's surface, a compromise: moonlit boat shadows are barely visible
   to the night eye.
