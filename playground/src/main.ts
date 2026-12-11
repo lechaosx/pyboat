@@ -2776,7 +2776,8 @@ async function runBench(settings: NonNullable<typeof bench>): Promise<void> {
     return;
   }
   playgroundMainElement.inert = true;
-  const scenarios = benchScenarios as BenchScenario[];
+  // This bench draws no boats, so a scenario's timing without them would be misreported.
+  const scenarios = benchScenarios.filter((scenario) => !("boats" in scenario)) as BenchScenario[];
   const summaries: ScenarioSummary[] = [];
   // GPU clocks settle lower under sustained load; an untimed sweep first lets
   // every scenario, including the first, be timed in that settled state.
