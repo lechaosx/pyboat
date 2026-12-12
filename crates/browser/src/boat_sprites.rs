@@ -689,11 +689,7 @@ impl BoatSprites {
                 pass.set_pipeline(&self.sail_depth_pipeline);
                 batch.draw(&mut pass, &self.sail_indices);
             }
-            let final_pass = if batch.sail {
-                batches.len() == 1
-            } else {
-                batches.clone().all(|b| !b.sail)
-            };
+            let final_pass = batches.clone().skip(1).all(|batch| !batch.sail);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Boat shared depth"),
                 color_attachments: &[
@@ -751,7 +747,8 @@ impl BoatSprites {
                 pass.set_bind_group(1, &self.bind_groups[batch.image], &[]);
                 pass.set_pipeline(&self.sail_pipeline);
                 batch.draw(&mut pass, &self.sail_indices);
-            } else {
+            }
+            if batches.peek().is_some_and(|batch| !batch.sail) {
                 pass.set_pipeline(&self.sprite_pipeline);
                 while let Some(batch) = batches.next_if(|batch| !batch.sail) {
                     pass.set_bind_group(1, &self.bind_groups[batch.image], &[]);
