@@ -1580,7 +1580,6 @@ struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     frame_queue: FrameQueue,
-    fresh_surface: bool,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
@@ -1799,7 +1798,6 @@ impl Renderer {
         canvas: HtmlCanvasElement,
         graphics: GraphicsSettings,
         bake_memory_bytes: u64,
-        fresh_surface: bool,
         progress: Option<&js_sys::Function>,
     ) -> Result<Self, JsValue> {
         let terminal_error = Arc::new(AtomicBool::new(false));
@@ -2091,7 +2089,6 @@ impl Renderer {
             device,
             queue,
             frame_queue: FrameQueue::default(),
-            fresh_surface,
             surface,
             config,
             pipeline,
@@ -2209,11 +2206,6 @@ impl Renderer {
         let Some(frame_permit) = self.frame_queue.try_acquire() else {
             return Ok(());
         };
-        if self.fresh_surface {
-            // A new Firefox swapchain avoids recycled DMA-BUF hosts with stale
-            // fences: https://bugzilla.mozilla.org/show_bug.cgi?id=2078553.
-            self.surface.configure(&self.device, &self.config);
-        }
         let frame = match self.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(frame) => frame,
             CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Occluded => return Ok(()),
@@ -2842,10 +2834,6 @@ impl BrowserGame {
             touch_screen,
             window.device_pixel_ratio(),
         );
-        let fresh_surface = search
-            .trim_start_matches('?')
-            .split('&')
-            .any(|parameter| parameter == "freshSurface=1");
         let navigator = js_sys::Reflect::get(&window, &JsValue::from_str("navigator"))?;
         let device_memory_gb =
             js_sys::Reflect::get(&navigator, &JsValue::from_str("deviceMemory"))?.as_f64();
@@ -2853,7 +2841,6 @@ impl BrowserGame {
             canvas,
             graphics,
             crate::baked_surface_memory_bytes(touch_screen, device_memory_gb),
-            fresh_surface,
             progress.as_ref(),
         )
         .await?;
