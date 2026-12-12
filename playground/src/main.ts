@@ -2237,7 +2237,6 @@ function renderFrame(): Promise<void> {
       [2 * adaptingFieldTexels!, adaptingFieldTexels!],
     );
   }
-  if (new URLSearchParams(location.search).get("freshSurface") === "1") configureCanvas(canvasHdr);
   const canvasTexture = context.getCurrentTexture();
   if (boatSurface?.width !== sceneSize[0] || boatSurface?.height !== sceneSize[1]) {
     boatSurface?.destroy();
