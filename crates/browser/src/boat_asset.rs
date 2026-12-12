@@ -279,85 +279,90 @@ pub fn sail_mesh_with_cloth(
     let shroud_direction = Vector::new(-shroud.x, shroud.y) / shroud_length;
     let shroud_at_boom_m =
         shroud_length * scene.sail_luff_m / (scene.sail_luff_m + BOOM_ABOVE_SHEER_M);
-    let mut vertices = Vec::new();
     const LENGTH_STEPS: usize = 24;
     const HEIGHT_STEPS: usize = 12;
     // A triangular main has a vertical luff at the mast and a foot on the boom.
     // Only camber and twist give its upright surface width in overhead projection.
-    for y in 0..HEIGHT_STEPS {
-        for x in 0..LENGTH_STEPS {
-            let a = x as f32 / LENGTH_STEPS as f32;
-            let b = (x + 1) as f32 / LENGTH_STEPS as f32;
-            let c = y as f32 / HEIGHT_STEPS as f32;
-            let d = (y + 1) as f32 / HEIGHT_STEPS as f32;
-            // Columns follow flutter's constant-along rulings so triangles do
-            // not cut across a fold and expose false opposite-facing slivers.
-            for (along, span) in [(a, c), (b, c), (b, d), (a, c), (b, d), (a, d)] {
-                let height = span * (1.0 - along);
-                let chord = 1.0 - height;
-                let section = if chord > 0.0 { along / chord } else { 0.0 };
-                let draft = 0.4;
-                let envelope = if section <= draft {
-                    1.0 - ((section - draft) / draft).powi(2)
+    let sample = |along: f32, span: f32| {
+        let height = span * (1.0 - along);
+        let chord = 1.0 - height;
+        let section = if chord > 0.0 { along / chord } else { 0.0 };
+        let draft = 0.4;
+        let envelope = if section <= draft {
+            1.0 - ((section - draft) / draft).powi(2)
+        } else {
+            1.0 - ((section - draft) / (1.0 - draft)).powi(2)
+        };
+        let ripple = (time * 13.0 - f64::from(along * TAU * 1.7)).sin() as f32;
+        let twist = twist_angle * height * canvas;
+        // Ruled flutter keeps each luffing flap facing one way through
+        // its height; foot and vertical luff remain fixed.
+        let flutter_offset = 1.5 * along * height * flutter * ripple;
+        let mut point = scene.sail_m[0]
+            + Rotation::new(twist) * boom * along
+            + normal
+                * (length
+                    * canvas
+                    * (chord * envelope * (PI * height).sin() * 0.18 * load + flutter_offset));
+        // Geometric contact approximation: bend around the stay's
+        // angular footprint at this height, preserving radial length.
+        // The rounded transition spans the stay's own angular radius.
+        if height > 0.0 && along > 0.0 {
+            let offset = point - scene.sail_m[0];
+            let stay_distance =
+                (shroud_at_boom_m * (1.0 - height * canvas)).max(MAST_FITTING_RADIUS_M);
+            let radius = offset.length();
+            let sine = ROPE_RADIUS_M / stay_distance;
+            let cosine = (1.0 - sine * sine).sqrt();
+            let tangent = Vector::new(
+                shroud_direction.x * cosine + shroud_direction.y * sine,
+                shroud_direction.y * cosine - shroud_direction.x * sine,
+            );
+            let normal = Vector::new(-tangent.y, tangent.x);
+            let side = offset.dot(port);
+            let local = Vector::new(-offset.dot(forward), side.abs());
+            let across = local.dot(normal);
+            let width = radius * sine;
+            if across > -width {
+                let direction = if across >= width {
+                    tangent
                 } else {
-                    1.0 - ((section - draft) / (1.0 - draft)).powi(2)
+                    let push = (across + width).powi(2) / (4.0 * width);
+                    (local - normal * push).normalize()
                 };
-                let ripple = (time * 13.0 - f64::from(along * TAU * 1.7)).sin() as f32;
-                let twist = twist_angle * height * canvas;
-                // Ruled flutter keeps each luffing flap facing one way through
-                // its height; foot and vertical luff remain fixed.
-                let flutter_offset = 1.5 * along * height * flutter * ripple;
-                let mut point = scene.sail_m[0]
-                    + Rotation::new(twist) * boom * along
-                    + normal
-                        * (length
-                            * canvas
-                            * (chord * envelope * (PI * height).sin() * 0.18 * load
-                                + flutter_offset));
-                // Geometric contact approximation: bend around the stay's
-                // angular footprint at this height, preserving radial length.
-                // The rounded transition spans the stay's own angular radius.
-                if height > 0.0 && along > 0.0 {
-                    let offset = point - scene.sail_m[0];
-                    let stay_distance =
-                        (shroud_at_boom_m * (1.0 - height * canvas)).max(MAST_FITTING_RADIUS_M);
-                    let radius = offset.length();
-                    let sine = ROPE_RADIUS_M / stay_distance;
-                    let cosine = (1.0 - sine * sine).sqrt();
-                    let tangent = Vector::new(
-                        shroud_direction.x * cosine + shroud_direction.y * sine,
-                        shroud_direction.y * cosine - shroud_direction.x * sine,
-                    );
-                    let normal = Vector::new(-tangent.y, tangent.x);
-                    let side = offset.dot(port);
-                    let local = Vector::new(-offset.dot(forward), side.abs());
-                    let across = local.dot(normal);
-                    let width = radius * sine;
-                    if across > -width {
-                        let direction = if across >= width {
-                            tangent
-                        } else {
-                            let push = (across + width).powi(2) / (4.0 * width);
-                            (local - normal * push).normalize()
-                        };
-                        point = scene.sail_m[0] - forward * (radius * direction.x)
-                            + port * (radius * direction.y.copysign(side));
-                    }
-                }
-                // UVs use material distance, so sewn panels narrow with the triangle.
-                let mut vertex = textured(point, CLOTH, along, 1.0 - height);
-                vertex.height_m = BOOM_ABOVE_SHEER_M + scene.sail_luff_m * height * canvas;
-                vertex.sail = true;
-                vertex.shade = (0.76
-                    + 0.24 * (PI * height * 0.8).sin()
-                    + (along * TAU * 3.0 + height * 2.0).cos() * flutter)
-                    .clamp(0.0, 1.0);
-                if scene.wreck {
-                    vertex.shade *= 0.65;
-                }
-                vertices.push(vertex);
+                point = scene.sail_m[0] - forward * (radius * direction.x)
+                    + port * (radius * direction.y.copysign(side));
             }
         }
+        // UVs use material distance, so sewn panels narrow with the triangle.
+        let mut vertex = textured(point, CLOTH, along, 1.0 - height);
+        vertex.height_m = BOOM_ABOVE_SHEER_M + scene.sail_luff_m * height * canvas;
+        vertex.sail = true;
+        vertex.shade = (0.76
+            + 0.24 * (PI * height * 0.8).sin()
+            + (along * TAU * 3.0 + height * 2.0).cos() * flutter)
+            .clamp(0.0, 1.0);
+        if scene.wreck {
+            vertex.shade *= 0.65;
+        }
+        vertex
+    };
+    let row = |y| -> [BoatSpriteVertex; LENGTH_STEPS + 1] {
+        let span = y as f32 / HEIGHT_STEPS as f32;
+        std::array::from_fn(|x| sample(x as f32 / LENGTH_STEPS as f32, span))
+    };
+
+    let mut vertices = Vec::with_capacity(LENGTH_STEPS * HEIGHT_STEPS * 6);
+    let mut lower = row(0);
+    for y in 1..=HEIGHT_STEPS {
+        let upper = row(y);
+        // Columns follow flutter's constant-along rulings so triangles do
+        // not cut across a fold and expose false opposite-facing slivers.
+        for x in 0..LENGTH_STEPS {
+            let [a, b, c, d] = [lower[x], lower[x + 1], upper[x + 1], upper[x]];
+            vertices.extend([a, b, c, a, c, d]);
+        }
+        lower = upper;
     }
     vertices
 }
