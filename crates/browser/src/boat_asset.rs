@@ -243,6 +243,31 @@ pub fn hull_sprite_mesh(scene: &BoatScene) -> Vec<BoatSpriteVertex> {
     vertices
 }
 
+const SAIL_LENGTH_STEPS: usize = 24;
+const SAIL_HEIGHT_STEPS: usize = 12;
+const SAIL_GRID_WIDTH: usize = SAIL_LENGTH_STEPS + 1;
+pub(crate) const SAIL_GRID_VERTEX_COUNT: usize = SAIL_GRID_WIDTH * (SAIL_HEIGHT_STEPS + 1);
+pub(crate) const SAIL_INDICES: [u16; SAIL_LENGTH_STEPS * SAIL_HEIGHT_STEPS * 6] = {
+    let mut indices = [0; SAIL_LENGTH_STEPS * SAIL_HEIGHT_STEPS * 6];
+    let mut cell = 0;
+    while cell < SAIL_LENGTH_STEPS * SAIL_HEIGHT_STEPS {
+        let a = (cell / SAIL_LENGTH_STEPS * SAIL_GRID_WIDTH + cell % SAIL_LENGTH_STEPS) as u16;
+        let b = a + 1;
+        let d = a + SAIL_GRID_WIDTH as u16;
+        let c = d + 1;
+        // Columns follow flutter's constant-along rulings so triangles do
+        // not cut across a fold and expose false opposite-facing slivers.
+        let corners = [a, b, c, a, c, d];
+        let mut i = 0;
+        while i < corners.len() {
+            indices[6 * cell + i] = corners[i];
+            i += 1;
+        }
+        cell += 1;
+    }
+    indices
+};
+
 pub fn sail_mesh(scene: &BoatScene, time: f64) -> Vec<BoatSpriteVertex> {
     sail_mesh_with_cloth(scene, time, ClothMotion::new(scene).pose())
 }
@@ -252,12 +277,29 @@ pub fn sail_mesh_with_cloth(
     time: f64,
     cloth: ClothPose,
 ) -> Vec<BoatSpriteVertex> {
+    let mut grid = Vec::new();
+    append_sail_grid(&mut grid, scene, time, cloth);
+    if grid.is_empty() {
+        return grid;
+    }
+    SAIL_INDICES
+        .iter()
+        .map(|&index| grid[usize::from(index)])
+        .collect()
+}
+
+fn append_sail_grid(
+    vertices: &mut Vec<BoatSpriteVertex>,
+    scene: &BoatScene,
+    time: f64,
+    cloth: ClothPose,
+) {
     #[cfg(feature = "playground")]
     let canvas = scene.sail_canvas;
     #[cfg(not(feature = "playground"))]
     let canvas = 1.0;
     if canvas == 0.0 {
-        return Vec::new();
+        return;
     }
     let boom = scene.sail_m[1] - scene.sail_m[0];
     let length = boom.length();
@@ -279,8 +321,6 @@ pub fn sail_mesh_with_cloth(
     let shroud_direction = Vector::new(-shroud.x, shroud.y) / shroud_length;
     let shroud_at_boom_m =
         shroud_length * scene.sail_luff_m / (scene.sail_luff_m + BOOM_ABOVE_SHEER_M);
-    const LENGTH_STEPS: usize = 24;
-    const HEIGHT_STEPS: usize = 12;
     // A triangular main has a vertical luff at the mast and a foot on the boom.
     // Only camber and twist give its upright surface width in overhead projection.
     let sample = |along: f32, span: f32| {
@@ -347,24 +387,13 @@ pub fn sail_mesh_with_cloth(
         }
         vertex
     };
-    let row = |y| -> [BoatSpriteVertex; LENGTH_STEPS + 1] {
-        let span = y as f32 / HEIGHT_STEPS as f32;
-        std::array::from_fn(|x| sample(x as f32 / LENGTH_STEPS as f32, span))
-    };
-
-    let mut vertices = Vec::with_capacity(LENGTH_STEPS * HEIGHT_STEPS * 6);
-    let mut lower = row(0);
-    for y in 1..=HEIGHT_STEPS {
-        let upper = row(y);
-        // Columns follow flutter's constant-along rulings so triangles do
-        // not cut across a fold and expose false opposite-facing slivers.
-        for x in 0..LENGTH_STEPS {
-            let [a, b, c, d] = [lower[x], lower[x + 1], upper[x + 1], upper[x]];
-            vertices.extend([a, b, c, a, c, d]);
+    vertices.reserve(SAIL_GRID_VERTEX_COUNT);
+    for y in 0..=SAIL_HEIGHT_STEPS {
+        let span = y as f32 / SAIL_HEIGHT_STEPS as f32;
+        for x in 0..=SAIL_LENGTH_STEPS {
+            vertices.push(sample(x as f32 / SAIL_LENGTH_STEPS as f32, span));
         }
-        lower = upper;
     }
-    vertices
 }
 
 pub fn rope_curve(
@@ -406,6 +435,23 @@ pub fn boat_mesh_with_cloth(
     pixel_footprint_m: f32,
     cloth: ClothPose,
 ) -> Vec<BoatSpriteVertex> {
+    let (mut vertices, sail) = boat_mesh_with_indexed_sail(scene, time, pixel_footprint_m, cloth);
+    if !sail.is_empty() {
+        let flattened: Vec<_> = SAIL_INDICES
+            .iter()
+            .map(|&index| vertices[sail.start + usize::from(index)])
+            .collect();
+        vertices.splice(sail, flattened);
+    }
+    vertices
+}
+
+pub(crate) fn boat_mesh_with_indexed_sail(
+    scene: &BoatScene,
+    time: f64,
+    pixel_footprint_m: f32,
+    cloth: ClothPose,
+) -> (Vec<BoatSpriteVertex>, std::ops::Range<usize>) {
     let mut vertices = Vec::new();
     let stern = (scene.hull_m[7] + scene.hull_m[8]) * 0.5;
     let forward = (scene.hull_m[0] - stern).normalize();
@@ -556,7 +602,9 @@ pub fn boat_mesh_with_cloth(
     for vertex in &mut vertices[boom_block_start..] {
         vertex.height_m = BOOM_ABOVE_SHEER_M;
     }
-    vertices.extend(sail_mesh_with_cloth(scene, time, cloth));
+    let sail_start = vertices.len();
+    append_sail_grid(&mut vertices, scene, time, cloth);
+    let sail = sail_start..vertices.len();
     let mast_height_m = BOOM_ABOVE_SHEER_M + scene.sail_luff_m;
     // The opaque centre of the boom artwork supplies longitudinal wood grain.
     for side in 0..8 {
@@ -587,7 +635,7 @@ pub fn boat_mesh_with_cloth(
     for vertex in &mut vertices[mast_start..] {
         vertex.height_m = mast_height_m;
     }
-    vertices
+    (vertices, sail)
 }
 
 pub fn windsock_mesh(windsock: Windsock, time: f64) -> Vec<BoatSpriteVertex> {

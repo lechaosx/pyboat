@@ -448,6 +448,7 @@ impl BoatShadowMaps {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         vertices: &wgpu::Buffer,
+        sail_indices: &wgpu::Buffer,
         batches: &[crate::boat_sprites::SpriteBatch],
         images: &[wgpu::BindGroup],
     ) {
@@ -475,7 +476,7 @@ impl BoatShadowMaps {
             pass.set_vertex_buffer(0, vertices.slice(..));
             for batch in batches {
                 pass.set_bind_group(1, &images[batch.image], &[]);
-                pass.draw(batch.vertices.clone(), 0..1);
+                batch.draw(&mut pass, sail_indices);
             }
         }
         if !self.coverage_used {
