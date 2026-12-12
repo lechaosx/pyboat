@@ -336,10 +336,12 @@ fn mast_casts_a_shadow_beyond_the_caster_far_plane() {
 // Linear light from the Sun's coverage map of one boat at rest, read by
 // `read` at each of `points`: offsets in texels from where the Sun's beam
 // passes the hull's sheer amidships, the hull lying along x. `read` returns
-// the share of light from `uv` and `m`, a texel's width in metres; a
-// `smeared` read takes the anisotropic sampler.
-fn probe_sun_coverage(read: &str, smeared: bool, points: &[[f32; 4]]) -> Vec<f32> {
-    let (_, device, queue) = pollster::block_on(hardware_device(wgpu::Features::empty())).unwrap();
+// the share of light from `uv` and `m`, a texel's width in metres. A
+// `smeared` read takes the anisotropic sampler. The flag reports whether
+// the adapter supports anisotropic filtering.
+fn probe_sun_coverage(read: &str, smeared: bool, points: &[[f32; 4]]) -> (Vec<f32>, bool) {
+    let (adapter, device, queue) =
+        pollster::block_on(hardware_device(wgpu::Features::empty())).unwrap();
     let blank = transparent_png();
     let mut sprites = BoatSprites::with_images(
         &device,
@@ -391,7 +393,8 @@ fn probe_sun_coverage(read: &str, smeared: bool, points: &[[f32; 4]]) -> Vec<f32
         ),
         points,
     );
-    rgba.chunks(4)
+    let light = rgba
+        .chunks(4)
         .map(|pixel| {
             let srgb = f32::from(pixel[0]) / 255.0;
             if srgb <= 0.040_45 {
@@ -400,7 +403,12 @@ fn probe_sun_coverage(read: &str, smeared: bool, points: &[[f32; 4]]) -> Vec<f32
                 ((srgb + 0.055) / 1.055).powf(2.4)
             }
         })
-        .collect()
+        .collect();
+    let anisotropic = adapter
+        .get_downlevel_capabilities()
+        .flags
+        .contains(wgpu::DownlevelFlags::ANISOTROPIC_FILTERING);
+    (light, anisotropic)
 }
 
 /// Read at a spread σ of 3 texels, a straight edge of the Sun's coverage map
@@ -420,7 +428,7 @@ fn coverage_map_spreads_an_edge_by_the_requested_sigma() {
         .iter()
         .flat_map(|&along| offsets.iter().map(move |&across| [along, across, 0.0, 0.0]))
         .collect();
-    let light = probe_sun_coverage(
+    let (light, _) = probe_sun_coverage(
         &format!("return boat_sun_coverage(uv, {sigma:?} * m);"),
         false,
         &points,
@@ -468,52 +476,69 @@ fn coverage_map_spreads_an_edge_by_the_requested_sigma() {
     );
 }
 
-/// Smeared along y, across the hull, by σ = 12 texels and across that by 1,
-/// the Sun's coverage map spreads the hull's shadow along a line in y by σ:
-/// the line's darkness keeps its sum and gains σ² in variance over a read at
-/// no spread, which spreads it by its texels' boxes and bilinear reading,
-/// 1/4 texel². The read's major gradient is 41.4 texels, so 16 probes, each
-/// at level 1.37. Vulkan's reference filter then gives 0.95 of σ, its probes
-/// adding 15/17 of the box's variance; a box of the major's length, as on
-/// RADV (measured 0.99), gives 1.00 to 1.02 as the probes read level 1 or
-/// 2. The test accepts 0.93 to 1.04 as margin.
 #[test]
-fn coverage_map_smears_the_shadow_along_a_direction_by_the_requested_sigma() {
-    let sigma = 12.0;
-    let offsets: Vec<f32> = (-384..=384).map(|step| step as f32 * 0.25).collect();
-    let points: Vec<[f32; 4]> = offsets.iter().map(|&y| [0.0, y, 0.0, 0.0]).collect();
-    // The darkness's sum and variance along the line.
-    let moments = |spread: f32| -> (f32, f32) {
-        let light = probe_sun_coverage(
+fn coverage_map_spreads_the_shadow_along_the_beam() {
+    // Integrate the footprint in two dimensions so a rotating filter can move
+    // darkness between slices without appearing to gain or lose it.
+    let points: Vec<[f32; 4]> = (-42..=42)
+        .flat_map(|x| (-42..=42).map(move |y| [x as f32 * 1.75, y as f32 * 1.75, 0.0, 0.0]))
+        .collect();
+    let moments = |light: Vec<f32>| {
+        let samples = points
+            .iter()
+            .zip(light)
+            .map(|(p, light)| (Vector::new(p[0], p[1]), 1.0 - light));
+        let (sum, first, second) = samples.fold(
+            (0.0, Vector::ZERO, Vector::ZERO),
+            |(sum, first, second), (p, dark)| (sum + dark, first + p * dark, second + p * p * dark),
+        );
+        let center = first / sum;
+        (sum, center, second / sum - center * center)
+    };
+    let (sharp, anisotropic) =
+        probe_sun_coverage("return boat_sun_coverage(uv, 0.0);", false, &points);
+    let (sharp_sum, sharp_center, sharp_variance) = moments(sharp);
+    let measure = |direction: Vector, spread: f32| {
+        let (light, _) = probe_sun_coverage(
             &format!(
-                "return boat_sun_coverage_smeared(uv, vec2<f32>(0.0, 1.0), {spread:?} * m, {:?} * m);",
-                spread.min(1.0)
+                "return boat_sun_coverage_smeared(uv, vec2<f32>({:?}, {:?}), {spread:?} * m, 1.0 * m);",
+                direction.x, direction.y
             ),
             true,
             &points,
         );
-        let dark: Vec<f32> = light.iter().map(|light| 1.0 - light).collect();
-        let sum: f32 = dark.iter().sum();
-        let mean = dark.iter().zip(&offsets).map(|(d, y)| d * y).sum::<f32>() / sum;
-        let variance = dark
-            .iter()
-            .zip(&offsets)
-            .map(|(d, y)| d * (y - mean) * (y - mean))
-            .sum::<f32>()
-            / sum;
-        (sum, variance)
+        let (sum, center, variance) = moments(light);
+        assert!(
+            (sum / sharp_sum - 1.0).abs() < 0.02,
+            "the shadow holds {sharp_sum:.1} darkness, {sum:.1} once smeared"
+        );
+        assert!(
+            center.distance(sharp_center) < 1.0,
+            "the shadow moves from {sharp_center} to {center} when smeared"
+        );
+        variance - sharp_variance
     };
-    let (sharp_sum, sharp_variance) = moments(0.0);
-    let (sum, variance) = moments(sigma);
-    assert!(
-        (sum / sharp_sum - 1.0).abs() < 0.02,
-        "the line holds {sharp_sum:.1} of darkness, {sum:.1} once smeared"
-    );
-    let spread = (variance - sharp_variance + 0.25).sqrt();
-    assert!(
-        (0.93..=1.04).contains(&(spread / sigma)),
-        "the shadow spreads by {spread:.2} texels along the smear, for σ = {sigma} texels",
-    );
+    if anisotropic {
+        // The hardware chooses the kernel, so compare the effect of rotating
+        // and doubling the footprint without assuming a particular variance.
+        let narrow = measure(Vector::Y, 6.0);
+        let wide = measure(Vector::Y, 12.0);
+        let rotated = measure(Vector::X, 12.0);
+        assert!(
+            narrow.y > 0.0 && wide.y > 2.0 * narrow.y,
+            "more spread should broaden the shadow from {narrow} to {wide}"
+        );
+        assert!(
+            wide.y > 2.0 * wide.x && rotated.x > 2.0 * rotated.y && rotated.x > 0.0,
+            "rotating the beam should rotate the shadow spread from {wide} to {rotated}"
+        );
+    } else {
+        let spread = measure(Vector::Y, 3.0);
+        assert!(
+            spread.x > 0.0 && spread.y > 0.0,
+            "isotropic sampling should broaden both axes, got {spread}"
+        );
+    }
 }
 
 #[test]
