@@ -129,18 +129,24 @@ impl PlaygroundBoatDriver {
             crate::visual_pixel_footprint_m(view_height, scene_height),
             time_seconds,
         );
-        self.vertices = bytemuck::cast_slice(&vertices).to_vec();
-        self.batches = batches
-            .iter()
-            .flat_map(|batch| {
-                [
-                    batch.image as u32,
-                    u32::from(batch.sail),
-                    batch.vertices.start,
-                    batch.vertices.end,
-                ]
-            })
-            .collect();
+        self.vertices.clear();
+        self.batches.clear();
+        for batch in batches {
+            let start = (self.vertices.len() / size_of::<crate::boat_sprites::Vertex>()) as u32;
+            let source = &vertices[batch.vertices.start as usize..batch.vertices.end as usize];
+            if batch.sail {
+                for &index in crate::boat_asset::SAIL_INDICES.iter() {
+                    self.vertices
+                        .extend_from_slice(bytemuck::bytes_of(&source[usize::from(index)]));
+                }
+            } else {
+                self.vertices
+                    .extend_from_slice(bytemuck::cast_slice(source));
+            }
+            let end = (self.vertices.len() / size_of::<crate::boat_sprites::Vertex>()) as u32;
+            self.batches
+                .extend([batch.image as u32, u32::from(batch.sail), start, end]);
+        }
     }
     pub fn vertices(&self) -> Vec<u8> {
         self.vertices.clone()

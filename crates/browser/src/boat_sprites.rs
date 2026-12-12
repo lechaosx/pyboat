@@ -3,10 +3,13 @@ use std::{borrow::Cow, mem};
 use bytemuck::{Pod, Zeroable};
 use rapier2d_f64::glamx::Vec2 as Vector;
 use simulation::WorldGeometry;
+use wgpu::util::{BufferInitDescriptor, DeviceExt};
+
+use crate::boat_asset::{SAIL_GRID_VERTEX_COUNT, SAIL_INDICES, boat_mesh_with_indexed_sail};
 
 use crate::{
-    BOAT_IMAGES, BoatScene, ClothPose, boat_mesh_with_cloth, drawn_boat_pose, hull_sprite_mesh,
-    sprite_mip_chain, tilted_by_deck, windsock_mesh_with_cloth,
+    BOAT_IMAGES, BoatScene, ClothPose, drawn_boat_pose, hull_sprite_mesh, sprite_mip_chain,
+    tilted_by_deck, windsock_mesh_with_cloth,
 };
 
 /// The scene pass's second target: the height above mean sea level of the
@@ -66,8 +69,26 @@ impl Vertex {
 
 pub(crate) struct SpriteBatch {
     pub(crate) image: usize,
+    // Each sail batch contains one fixed cloth grid. Its fold-depth pass
+    // uses that grid alone so other sails cannot hide its folds.
     pub(crate) sail: bool,
     pub(crate) vertices: std::ops::Range<u32>,
+}
+
+impl SpriteBatch {
+    pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, sail_indices: &wgpu::Buffer) {
+        if self.sail {
+            debug_assert_eq!(self.vertices.len(), SAIL_GRID_VERTEX_COUNT);
+            pass.set_index_buffer(sail_indices.slice(..), wgpu::IndexFormat::Uint16);
+            pass.draw_indexed(
+                0..SAIL_INDICES.len() as u32,
+                self.vertices.start as i32,
+                0..1,
+            );
+        } else {
+            pass.draw(self.vertices.clone(), 0..1);
+        }
+    }
 }
 
 /// Hulls, rigging, sails and windsocks, drawn over a finished view with the
@@ -87,6 +108,7 @@ pub struct BoatSprites {
     format: wgpu::TextureFormat,
     vision: bool,
     vertex_buffer: wgpu::Buffer,
+    sail_indices: wgpu::Buffer,
     vertex_capacity: usize,
 }
 
@@ -453,6 +475,11 @@ impl BoatSprites {
             format: output_format,
             vision,
             vertex_buffer: vertex_buffer(device, INITIAL_VERTEX_CAPACITY),
+            sail_indices: device.create_buffer_init(&BufferInitDescriptor {
+                label: Some("Sail triangle indices"),
+                contents: bytemuck::cast_slice(&SAIL_INDICES),
+                usage: wgpu::BufferUsages::INDEX,
+            }),
             vertex_capacity: INITIAL_VERTEX_CAPACITY,
         })
     }
@@ -510,8 +537,13 @@ impl BoatSprites {
         if !vertices.is_empty() {
             queue.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
         }
-        self.shadows
-            .encode(encoder, &self.vertex_buffer, &batches, &self.bind_groups);
+        self.shadows.encode(
+            encoder,
+            &self.vertex_buffer,
+            &self.sail_indices,
+            &batches,
+            &self.bind_groups,
+        );
         self.prepared = Some((vertices, batches));
         resized
     }
@@ -655,7 +687,7 @@ impl BoatSprites {
                 pass.set_bind_group(2, &fold_surfaces, &[]);
                 pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
                 pass.set_pipeline(&self.sail_depth_pipeline);
-                pass.draw(batch.vertices.clone(), 0..1);
+                batch.draw(&mut pass, &self.sail_indices);
             }
             let final_pass = if batch.sail {
                 batches.len() == 1
@@ -718,12 +750,12 @@ impl BoatSprites {
                 let batch = batches.next().unwrap();
                 pass.set_bind_group(1, &self.bind_groups[batch.image], &[]);
                 pass.set_pipeline(&self.sail_pipeline);
-                pass.draw(batch.vertices.clone(), 0..1);
+                batch.draw(&mut pass, &self.sail_indices);
             } else {
                 pass.set_pipeline(&self.sprite_pipeline);
                 while let Some(batch) = batches.next_if(|batch| !batch.sail) {
                     pass.set_bind_group(1, &self.bind_groups[batch.image], &[]);
-                    pass.draw(batch.vertices.clone(), 0..1);
+                    batch.draw(&mut pass, &self.sail_indices);
                 }
             }
         }
@@ -960,12 +992,15 @@ pub(crate) fn sprite_vertices(
             .unwrap_or_default();
         for sprite in hull_sprite_mesh(scene)
             .into_iter()
-            .chain(boat_mesh_with_cloth(
-                scene,
-                time_seconds,
-                view_height_m / output_size.1 as f32,
-                cloth,
-            ))
+            .chain(
+                boat_mesh_with_indexed_sail(
+                    scene,
+                    time_seconds,
+                    view_height_m / output_size.1 as f32,
+                    cloth,
+                )
+                .0,
+            )
             .chain(sock)
         {
             let index = vertices.len() as u32;
