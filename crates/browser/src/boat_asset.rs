@@ -323,7 +323,12 @@ fn append_sail_grid(
         shroud_length * scene.sail_luff_m / (scene.sail_luff_m + BOOM_ABOVE_SHEER_M);
     // A triangular main has a vertical luff at the mast and a foot on the boom.
     // Only camber and twist give its upright surface width in overhead projection.
-    let sample = |along: f32, span: f32| {
+    let columns: [_; SAIL_GRID_WIDTH] = std::array::from_fn(|x| {
+        let along = x as f32 / SAIL_LENGTH_STEPS as f32;
+        let ripple = (time * 13.0 - f64::from(along * TAU * 1.7)).sin() as f32;
+        (along, ripple)
+    });
+    let sample = |along: f32, span: f32, ripple: f32| {
         let height = span * (1.0 - along);
         let chord = 1.0 - height;
         let section = if chord > 0.0 { along / chord } else { 0.0 };
@@ -333,7 +338,6 @@ fn append_sail_grid(
         } else {
             1.0 - ((section - draft) / (1.0 - draft)).powi(2)
         };
-        let ripple = (time * 13.0 - f64::from(along * TAU * 1.7)).sin() as f32;
         let twist = twist_angle * height * canvas;
         // Ruled flutter keeps each luffing flap facing one way through
         // its height; foot and vertical luff remain fixed.
@@ -390,8 +394,8 @@ fn append_sail_grid(
     vertices.reserve(SAIL_GRID_VERTEX_COUNT);
     for y in 0..=SAIL_HEIGHT_STEPS {
         let span = y as f32 / SAIL_HEIGHT_STEPS as f32;
-        for x in 0..=SAIL_LENGTH_STEPS {
-            vertices.push(sample(x as f32 / SAIL_LENGTH_STEPS as f32, span));
+        for &(along, ripple) in &columns {
+            vertices.push(sample(along, span, ripple));
         }
     }
 }
