@@ -12,10 +12,10 @@ pub(crate) struct FramePermit(Arc<AtomicUsize>);
 
 impl FrameQueue {
     pub(crate) fn try_acquire(&self) -> Option<FramePermit> {
-        // Two slots overlap CPU/GPU work while bounding stale submitted views.
+        // WebGPU completion callbacks may arrive several animation frames after submission.
         self.pending
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
-                (pending < 2).then_some(pending + 1)
+                (pending < 3).then_some(pending + 1)
             })
             .ok()
             .map(|_| FramePermit(Arc::clone(&self.pending)))
@@ -33,16 +33,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn overlaps_two_frames_and_coalesces_until_one_completes() {
+    fn overlaps_three_frames_and_coalesces_until_one_completes() {
         let queue = FrameQueue::default();
         let first = queue.try_acquire().unwrap();
         let second = queue.try_acquire().unwrap();
+        let third = queue
+            .try_acquire()
+            .expect("third frame should acquire a permit");
         assert!(queue.try_acquire().is_none());
         drop(first);
-        let third = queue.try_acquire().unwrap();
+        let fourth = queue.try_acquire().unwrap();
         assert!(queue.try_acquire().is_none());
         drop(second);
         drop(third);
+        drop(fourth);
         assert!(queue.try_acquire().is_some());
     }
 
@@ -52,6 +56,7 @@ mod tests {
         drop(queue.try_acquire().unwrap());
         let _first = queue.try_acquire().unwrap();
         let _second = queue.try_acquire().unwrap();
+        let _third = queue.try_acquire().unwrap();
         assert!(queue.try_acquire().is_none());
     }
 }
