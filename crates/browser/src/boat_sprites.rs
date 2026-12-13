@@ -5,7 +5,7 @@ use rapier2d_f64::glamx::Vec2 as Vector;
 use simulation::WorldGeometry;
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 
-use crate::boat_asset::{SAIL_GRID_VERTEX_COUNT, SAIL_INDICES, boat_mesh_with_indexed_sail};
+use crate::boat_asset::{QUAD_INDICES, SAIL_GRID_VERTEX_COUNT, SAIL_INDICES, indexed_boat_mesh};
 
 use crate::{
     BOAT_IMAGES, BoatScene, ClothPose, drawn_boat_pose, hull_sprite_mesh, sprite_mip_chain,
@@ -72,19 +72,27 @@ pub(crate) struct SpriteBatch {
     // Each sail batch contains one fixed cloth grid. Its fold-depth pass
     // uses that grid alone so other sails cannot hide its folds.
     pub(crate) sail: bool,
+    pub(crate) quads: bool,
     pub(crate) vertices: std::ops::Range<u32>,
 }
 
 impl SpriteBatch {
-    pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, sail_indices: &wgpu::Buffer) {
+    fn indices(&self) -> Option<std::ops::Range<u32>> {
+        let sail_end = SAIL_INDICES.len() as u32;
         if self.sail {
             debug_assert_eq!(self.vertices.len(), SAIL_GRID_VERTEX_COUNT);
-            pass.set_index_buffer(sail_indices.slice(..), wgpu::IndexFormat::Uint16);
-            pass.draw_indexed(
-                0..SAIL_INDICES.len() as u32,
-                self.vertices.start as i32,
-                0..1,
-            );
+            Some(0..sail_end)
+        } else if self.quads {
+            debug_assert!(self.vertices.len().is_multiple_of(4));
+            Some(sail_end..sail_end + (self.vertices.len() / 4 * QUAD_INDICES.len()) as u32)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if let Some(indices) = self.indices() {
+            pass.draw_indexed(indices, self.vertices.start as i32, 0..1);
         } else {
             pass.draw(self.vertices.clone(), 0..1);
         }
@@ -108,7 +116,7 @@ pub struct BoatSprites {
     format: wgpu::TextureFormat,
     vision: bool,
     vertex_buffer: wgpu::Buffer,
-    sail_indices: wgpu::Buffer,
+    indices: wgpu::Buffer,
     vertex_capacity: usize,
 }
 
@@ -475,11 +483,7 @@ impl BoatSprites {
             format: output_format,
             vision,
             vertex_buffer: vertex_buffer(device, INITIAL_VERTEX_CAPACITY),
-            sail_indices: device.create_buffer_init(&BufferInitDescriptor {
-                label: Some("Sail triangle indices"),
-                contents: bytemuck::cast_slice(&SAIL_INDICES),
-                usage: wgpu::BufferUsages::INDEX,
-            }),
+            indices: index_buffer(device, 0),
             vertex_capacity: INITIAL_VERTEX_CAPACITY,
         })
     }
@@ -530,22 +534,42 @@ impl BoatSprites {
             ],
         );
         let resized = self.shadows.update(device, queue, &frame);
-        if vertices.len() > self.vertex_capacity {
-            self.vertex_capacity = vertices.len().next_power_of_two();
-            self.vertex_buffer = vertex_buffer(device, self.vertex_capacity);
-        }
-        if !vertices.is_empty() {
-            queue.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
-        }
+        self.upload_geometry(device, queue, &vertices, &batches);
         self.shadows.encode(
             encoder,
             &self.vertex_buffer,
-            &self.sail_indices,
+            &self.indices,
             &batches,
             &self.bind_groups,
         );
         self.prepared = Some((vertices, batches));
         resized
+    }
+
+    fn upload_geometry(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        vertices: &[Vertex],
+        batches: &[SpriteBatch],
+    ) {
+        if vertices.len() > self.vertex_capacity {
+            self.vertex_capacity = vertices.len().next_power_of_two();
+            self.vertex_buffer = vertex_buffer(device, self.vertex_capacity);
+        }
+        let quads = batches
+            .iter()
+            .filter(|batch| batch.quads)
+            .map(|batch| batch.vertices.len() / 4)
+            .max()
+            .unwrap_or_default();
+        let indices = SAIL_INDICES.len() + quads * QUAD_INDICES.len();
+        if (indices * mem::size_of::<u32>()) as u64 > self.indices.size() {
+            self.indices = index_buffer(device, quads.next_power_of_two());
+        }
+        if !vertices.is_empty() {
+            queue.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(vertices));
+        }
     }
 
     /// Draws `scenes` over `view`, whose size is `output_size`, for a view
@@ -594,6 +618,9 @@ impl BoatSprites {
             self.targets = None;
             return;
         };
+        if !uploaded {
+            self.upload_geometry(device, queue, &vertices, &batches);
+        }
         let required = (rect[2], rect[3]);
         let size = (
             (required.0.div_ceil(64) * 64).min(output_size.0),
@@ -654,13 +681,6 @@ impl BoatSprites {
         };
         let color_surfaces = surface_group(&targets.sail_depth);
         let fold_surfaces = surface_group(&targets.depth);
-        if !uploaded {
-            if vertices.len() > self.vertex_capacity {
-                self.vertex_capacity = vertices.len().next_power_of_two();
-                self.vertex_buffer = vertex_buffer(device, self.vertex_capacity);
-            }
-            queue.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
-        }
         let mut first = true;
         let mut batches = batches.iter().peekable();
         while let Some(&batch) = batches.peek() {
@@ -686,8 +706,9 @@ impl BoatSprites {
                 pass.set_bind_group(1, &self.bind_groups[batch.image], &[]);
                 pass.set_bind_group(2, &fold_surfaces, &[]);
                 pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+                pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.set_pipeline(&self.sail_depth_pipeline);
-                batch.draw(&mut pass, &self.sail_indices);
+                batch.draw(&mut pass);
             }
             let final_pass = batches.clone().skip(1).all(|batch| !batch.sail);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -742,17 +763,18 @@ impl BoatSprites {
             pass.set_bind_group(0, scene_bind_group, &[]);
             pass.set_bind_group(2, &color_surfaces, &[]);
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+            pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
             if batch.sail {
                 let batch = batches.next().unwrap();
                 pass.set_bind_group(1, &self.bind_groups[batch.image], &[]);
                 pass.set_pipeline(&self.sail_pipeline);
-                batch.draw(&mut pass, &self.sail_indices);
+                batch.draw(&mut pass);
             }
             if batches.peek().is_some_and(|batch| !batch.sail) {
                 pass.set_pipeline(&self.sprite_pipeline);
                 while let Some(batch) = batches.next_if(|batch| !batch.sail) {
                     pass.set_bind_group(1, &self.bind_groups[batch.image], &[]);
-                    batch.draw(&mut pass, &self.sail_indices);
+                    batch.draw(&mut pass);
                 }
             }
         }
@@ -936,6 +958,22 @@ fn vertex_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
     })
 }
 
+fn triangle_indices(quads: usize) -> impl Iterator<Item = u32> {
+    SAIL_INDICES
+        .into_iter()
+        .map(u32::from)
+        .chain((0..quads).flat_map(|quad| QUAD_INDICES.map(|index| (quad * 4 + index) as u32)))
+}
+
+fn index_buffer(device: &wgpu::Device, quads: usize) -> wgpu::Buffer {
+    let indices: Vec<_> = triangle_indices(quads).collect();
+    device.create_buffer_init(&BufferInitDescriptor {
+        label: Some("Boat triangle indices"),
+        contents: bytemuck::cast_slice(&indices),
+        usage: wgpu::BufferUsages::INDEX,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sprite_vertices(
     scenes: &[BoatScene],
@@ -987,29 +1025,26 @@ pub(crate) fn sprite_vertices(
             .windsock
             .map(|sock| windsock_mesh_with_cloth(sock, time_seconds, cloth))
             .unwrap_or_default();
-        for sprite in hull_sprite_mesh(scene)
-            .into_iter()
-            .chain(
-                boat_mesh_with_indexed_sail(
-                    scene,
-                    time_seconds,
-                    view_height_m / output_size.1 as f32,
-                    cloth,
-                )
-                .0,
-            )
-            .chain(sock)
-        {
+        let hull = hull_sprite_mesh(scene);
+        let (mesh, rigging, _) = indexed_boat_mesh(
+            scene,
+            time_seconds,
+            view_height_m / output_size.1 as f32,
+            cloth,
+        );
+        let rigging = hull.len() + rigging.start..hull.len() + rigging.end;
+        for (local_index, sprite) in hull.into_iter().chain(mesh).chain(sock).enumerate() {
+            let quads = rigging.contains(&local_index);
             let index = vertices.len() as u32;
-            if let Some(batch) = batches
-                .last_mut()
-                .filter(|batch| batch.image == sprite.image && batch.sail == sprite.sail)
-            {
+            if let Some(batch) = batches.last_mut().filter(|batch| {
+                batch.image == sprite.image && batch.sail == sprite.sail && batch.quads == quads
+            }) {
                 batch.vertices.end = index + 1;
             } else {
                 batches.push(SpriteBatch {
                     image: sprite.image,
                     sail: sprite.sail,
+                    quads,
                     vertices: index..index + 1,
                 });
             }
