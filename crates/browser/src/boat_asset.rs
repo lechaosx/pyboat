@@ -49,6 +49,10 @@ const ROPE_RADIUS_M: f32 = DINGHY_STAY_RADIUS_M;
 const CLOTH: [f32; 4] = [48.0, 985.0, 473.0, 1404.0];
 const SOCK: [f32; 4] = [509.0, 1085.0, 1017.0, 1338.0];
 
+// Packing corners in order of their last appearance preserves which value
+// wins equal-coordinate ties in shadow and scissor extrema.
+pub(crate) const QUAD_INDICES: [usize; 6] = [1, 0, 2, 1, 2, 3];
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoatSpriteVertex {
     pub image: usize,
@@ -439,7 +443,7 @@ pub fn boat_mesh_with_cloth(
     pixel_footprint_m: f32,
     cloth: ClothPose,
 ) -> Vec<BoatSpriteVertex> {
-    let (mut vertices, sail) = boat_mesh_with_indexed_sail(scene, time, pixel_footprint_m, cloth);
+    let (mut vertices, rigging, sail) = indexed_boat_mesh(scene, time, pixel_footprint_m, cloth);
     if !sail.is_empty() {
         let flattened: Vec<_> = SAIL_INDICES
             .iter()
@@ -447,15 +451,24 @@ pub fn boat_mesh_with_cloth(
             .collect();
         vertices.splice(sail, flattened);
     }
+    let flattened: Vec<_> = vertices[rigging.clone()]
+        .chunks_exact(4)
+        .flat_map(|quad| QUAD_INDICES.map(|index| quad[index]))
+        .collect();
+    vertices.splice(rigging, flattened);
     vertices
 }
 
-pub(crate) fn boat_mesh_with_indexed_sail(
+pub(crate) fn indexed_boat_mesh(
     scene: &BoatScene,
     time: f64,
     pixel_footprint_m: f32,
     cloth: ClothPose,
-) -> (Vec<BoatSpriteVertex>, std::ops::Range<usize>) {
+) -> (
+    Vec<BoatSpriteVertex>,
+    std::ops::Range<usize>,
+    std::ops::Range<usize>,
+) {
     let mut vertices = Vec::new();
     let stern = (scene.hull_m[7] + scene.hull_m[8]) * 0.5;
     let forward = (scene.hull_m[0] - stern).normalize();
@@ -506,14 +519,14 @@ pub(crate) fn boat_mesh_with_indexed_sail(
         vertex.uv[0] *= 1024.0 / 1731.0;
         vertex.uv[1] *= 1536.0 / 909.0;
     }
-    stamp(
-        &mut vertices,
+    let rigging_start = vertices.len();
+    vertices.extend(stamp_quad(
         scene.rudder_m[0],
         rudder_axis,
         [0.028 / 33.0; 2],
         [214.0, 247.0, 247.0, 280.0],
         [230.5, 263.5],
-    );
+    ));
 
     let length = (scene.hull_m[0] - stern).length();
     let pixel_m = length / 1565.0;
@@ -569,16 +582,16 @@ pub(crate) fn boat_mesh_with_indexed_sail(
             pixel_footprint_m,
         );
     }
-    stamp(
-        &mut vertices,
+    vertices.extend(stamp_quad(
         sheet_deck,
         -sheet_direction,
         [0.00055; 2],
         BLOCK,
         [357.0, 589.0],
-    );
+    ));
 
     let boom_start = vertices.len();
+    let rigging = rigging_start..boom_start;
     let scale = boom.length() / (2139.0 - 64.0);
     stamp(
         &mut vertices,
@@ -639,7 +652,7 @@ pub(crate) fn boat_mesh_with_indexed_sail(
     for vertex in &mut vertices[mast_start..] {
         vertex.height_m = mast_height_m;
     }
-    (vertices, sail)
+    (vertices, rigging, sail)
 }
 
 pub fn windsock_mesh(windsock: Windsock, time: f64) -> Vec<BoatSpriteVertex> {
@@ -736,24 +749,28 @@ fn stamp(
     rect: [f32; 4],
     pivot: [f32; 2],
 ) {
+    let quad = stamp_quad(origin, axis, scale, rect, pivot);
+    vertices.extend(QUAD_INDICES.map(|index| quad[index]));
+}
+
+fn stamp_quad(
+    origin: Vector,
+    axis: Vector,
+    scale: [f32; 2],
+    rect: [f32; 4],
+    pivot: [f32; 2],
+) -> [BoatSpriteVertex; 4] {
     let normal = Vector::new(-axis.y, axis.x);
-    for (u, v) in [
-        (0.0, 0.0),
-        (1.0, 0.0),
-        (1.0, 1.0),
-        (0.0, 0.0),
-        (1.0, 1.0),
-        (0.0, 1.0),
-    ] {
+    [(1.0, 0.0), (0.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(|(u, v)| {
         let x = rect[0] + (rect[2] - rect[0]) * u - pivot[0];
         let y = pivot[1] - rect[1] - (rect[3] - rect[1]) * v;
-        vertices.push(textured(
+        textured(
             origin + axis * (x * scale[0]) + normal * (y * scale[1]),
             rect,
             u,
             v,
-        ));
-    }
+        )
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -803,9 +820,7 @@ fn rope(
                     continue;
                 }
                 for (along, offset, opacity) in [
-                    (start, a, alpha_a),
                     (end, a, alpha_a),
-                    (end, b, alpha_b),
                     (start, a, alpha_a),
                     (end, b, alpha_b),
                     (start, b, alpha_b),
