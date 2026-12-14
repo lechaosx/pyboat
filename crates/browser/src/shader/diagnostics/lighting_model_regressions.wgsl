@@ -267,16 +267,12 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
         sun_light_direction = vec3<f32>(cos(height), 0.0, sin(height));
         geocentric_moon_light_direction = vec3<f32>(0.0, 0.0, -1.0);
         let receiver = celestial_receiver_light_at_height(0.0);
-        let response = water_light_response(
-            vec3<f32>(0.0),
-            0.0,
-            SEAWATER_OPTICS,
+        let response = water_surface_response(
+            WaterBodyResponse(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0)),
             TerrainSurface(vec3<f32>(0.0), vec2<f32>(0.0), 0.0, vec2<f32>(0.0)),
             vec3<f32>(0.0, 0.0, 1.0),
             receiver,
             calculate_atmospheric_ambient_light(RegionalCanopyConditions(0.0, 0.0), receiver),
-            vec3<f32>(0.0, 0.0, 1.0),
-            vec3<f32>(1.0),
             1.0,
             vec2<f32>(1.0),
         );
