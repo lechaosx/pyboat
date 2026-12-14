@@ -119,6 +119,10 @@ See [README.md](README.md) for what is playable now and
   transitions rather than classified zones or a shared decorative edge. Beaches occupy
   suitable intertidal geology and vegetation starts above permanent tidal reach;
   temperate vegetation can change seasonally while tropical vegetation remains stable.
+- **[Explicit]** Seaweed, seagrass, and coral cover beds and rocky shores where
+  substrate, depth, tide, and waves let them grow, black lichen marks the
+  splash zone above them, and exposed at low tide they look wet or dry as the
+  shore around them does.
 - **[Explicit]** Frozen water is opaque, with angular plates, fine relief, and
   a shallow and shore tint from the bedrock beneath, which stands in for
   landfast and grounded ice and keeps shallows readable under ice.

@@ -12,8 +12,10 @@ storms isn't drawn, but it does the same
 and can ground them in its troughs. Water mirrors the sky and
 glints in sunlight and moonlight off short wind chop that travels across
 it, duller where gusts or rain roughen it; its depth, its bed, rippled by
-waves where it is sand, and the sediment waves stir set its color; ground
-darkens where tide, waves, dew, or humid and rainy weather wet it. Boats
+waves where it is sand and covered by seaweed and coral where it is rock, and
+the sediment waves stir set its color; rocky shores carry seaweed between the
+tides and black lichen above them, and ground darkens where tide, waves, dew,
+or humid and rainy weather wet it. Boats
 cast and receive shadows, including on their wooden mast and rigging and
 under water: on the bed through clear water, moving with the waves, and near
 the hull where the water is turbid. Storm lightning lights the clouds, whose

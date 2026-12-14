@@ -1,6 +1,6 @@
 //! The seabed's mobility follows the wind climate's waves, and the sediment
 //! they stir from it follows the bed's cover, the waves' stress on it and
-//! what it holds.
+//! what it holds. The shore's rock covers follow the tide and the waves.
 
 use std::{
     fs,
@@ -621,4 +621,62 @@ fn stirred_sediment_absorbs_as_the_bed_it_came_from() {
             "band at {wavelength_nm} nm: {rendered}, Babin {babin}"
         );
     }
+}
+
+/// The wind climate's mean sea holds the climate's mean significant height
+/// within 2%, so its root-mean-square wind stands for the climate's seas,
+/// whose heights grow nearly as the wind's square.
+#[test]
+fn the_mean_sea_holds_the_wind_climates_mean_height() {
+    let heights = &sixteen_bit_pixels("lighting_mean_sea", 2, 1)[0];
+    let (mean_sea_mm, climate_mm) = (heights[0], heights[1]);
+    assert!(
+        (mean_sea_mm / climate_mm - 1.0).abs() <= 0.02,
+        "mean sea {mean_sea_mm} mm, climate's mean {climate_mm} mm",
+    );
+}
+
+/// Rock on a cliff takes its cover by height: the brown cover 2 m beneath
+/// the astronomical tide's low water, seaweed and barnacles at mean sea
+/// level, and black lichen 1 m above high water, within the run-up of the
+/// climate's mean sea there, each away from the bare rock's colour by more
+/// than the diagnostic's eight-bit step; and 20 m above high water, beyond
+/// any run-up, the bare rock's colour within that step.
+#[test]
+fn rock_takes_its_cover_by_height_on_the_shore() {
+    let rgba = capture_rgba(
+        "rock-cover",
+        &[
+            "--diagnostic",
+            "lighting_rock_cover",
+            "--width",
+            "4",
+            "--height",
+            "2",
+        ],
+    );
+    let pixels = rgba.as_chunks::<4>().0;
+    let away = |column: usize| {
+        (0..3)
+            .map(|channel| pixels[column][channel].abs_diff(pixels[4 + column][channel]))
+            .max()
+            .unwrap()
+    };
+    for (column, height) in ["beneath low water", "at mean sea level", "above high water"]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(
+            away(column) > 1,
+            "rock {height}: {:?}, bare {:?}",
+            pixels[column],
+            pixels[4 + column],
+        );
+    }
+    assert!(
+        away(3) <= 1,
+        "rock 20 m above high water: {:?}, bare {:?}",
+        pixels[3],
+        pixels[7],
+    );
 }

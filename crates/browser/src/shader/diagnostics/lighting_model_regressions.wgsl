@@ -614,6 +614,62 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
         surface_baking = false;
         return vec4<f32>(surface_bake_factors.sand_cover, 0.0, 0.0, 1.0);
     }
+    if LIGHTING_MODEL_REGRESSION_OUTPUT == 60u {
+        // The dry composition of coastal rock on a cliff, of slope 1, by
+        // columns: 2 m beneath the astronomical tide's low water, at mean sea
+        // level, 1 m above its high water, and 20 m above it, at the view
+        // centre. The top row holds its colour, the bottom the bare rock's
+        // there, each as its sRGB palette colour.
+        let initialized = initialize_playground_scene(input);
+        let column = min(u32(input.position.x), 3u);
+        let ceiling_m = 0.5 * tide_reference_range_m();
+        var elevations_m = array<f32, 4>(-ceiling_m - 2.0, 0.0, ceiling_m + 1.0, ceiling_m + 20.0);
+        let elevation_m = elevations_m[column];
+        let gradient = vec2<f32>(1.0, 0.0);
+        let place_m = scene.camera_and_view_m.xy;
+        var color = terrain_rock_surface(place_m, gradient, gradient, elevation_m).color;
+        if input.position.y < 1.0 {
+            surface_baking = true;
+            color = terrain_surface(
+                place_m,
+                elevation_m,
+                gradient,
+                elevation_m,
+                gradient,
+                1.0,
+                0.0,
+                0.0,
+                -1.0e6,
+                0.0,
+                initialized.atmosphere,
+            ).color;
+            surface_baking = false;
+        }
+        return vec4<f32>(linear_material_color(color), 1.0);
+    }
+    if LIGHTING_MODEL_REGRESSION_OUTPUT == 61u {
+        // The wind climate's mean sea's significant height, then the mean
+        // over 4096 quantiles of the wind climate of their wind seas'
+        // heights, in mm, by column, each in 16 bits, its high byte in red
+        // and its low in green.
+        var value = 4000.0 * sqrt(wave_climate_mean_sea().variance_m2);
+        if input.position.x >= 1.0 {
+            var sum = 0.0;
+            for (var index = 0u; index < 4096u; index++) {
+                let quantile = (f32(index) + 0.5) / 4096.0;
+                let wind_m_s = WIND_CLIMATE_WEIBULL.y
+                    * pow(-log(1.0 - quantile), 1.0 / WIND_CLIMATE_WEIBULL.x);
+                sum += 4000.0 * sqrt(wind_sea(wind_m_s).variance_m2);
+            }
+            value = sum / 4096.0;
+        }
+        let units = u32(round(clamp(value, 0.0, 65535.0)));
+        return vec4<f32>(linear_material_color(vec3<f32>(
+            f32(units / 256u) / 255.0,
+            f32(units % 256u) / 255.0,
+            0.0,
+        )), 1.0);
+    }
     if LIGHTING_MODEL_REGRESSION_OUTPUT == 57u {
         // Wave ripples on sand, each in 16 bits, its high byte in red and its
         // low in green: by `sand_ripples`, then by averaging over the states

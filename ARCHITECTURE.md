@@ -505,6 +505,12 @@ and verification details.
   it; below the beach the bed is rock and sand, which covers it in proportion
   to the beach's sediment against the share of time the wave climate moves it,
   on slopes up to sand's angle of rest.
+- **[Implicit]** One brown cover of seaweed, turf, and coral, which look alike
+  from above, covers rock beneath low water at every depth the view shows: the
+  clear water lights those beds above what they need.
+- **[Implicit]** Seaweed and barnacles cover rock across the astronomical
+  tide's band, and black lichen the rock above it, up to the reach of the
+  run-up of the wind and swell climates' mean seas.
 - **[Explicit]** Sand carries wave ripples of the length and height that
   measured ripples take from the near-bed orbital motion and the grain,
   averaged over the wind climate's seas that ripple it: seas that wash ripples
@@ -1067,4 +1073,5 @@ and verification details.
 | Land footprint | How the pixel footprint accounts for slope, and the baked-surface and terrain-cache levels for land height and slope: the levels follow the sea-level view, so land at height z seen from height H is sampled 1/(1 − z/H) more coarsely than its pixels. In lab views, land above about 260 m keeps about 0.6 of the finest texture that direct composition shows; the game's view is unaffected. Composing such pixels directly costs about 9 ns per pixel on the Radeon 780M, 10–20 ms for a view of raised land |
 | Underwater boat shadows | Whether a bed-light map of caustics, if one is built, should carry the bed's boat shadow, which would show caustic filaments at its edges in place of the facet's mottle |
 | Current ripples | Whether tidal and coastal currents ripple sand where they outrun the waves' motion at the bed, as in tidal channels |
+| Sheltered shores | Whether rocky shores follow each coast's own wave exposure once waves have fetch: sheltered rock would trade barnacles for fucoids, and the lichen band would narrow |
 | Bed albedo | Whether sand beds need albedo texture, such as shell and heavy-mineral lag in ripple troughs or burrow mounds, which would keep its contrast inside a boat's shadow where relief shading fades |
