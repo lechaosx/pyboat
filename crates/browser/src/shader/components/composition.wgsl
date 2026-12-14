@@ -827,37 +827,46 @@ fn lit_scene_surface(
         }
         let visibility = water_material_color_visibility()
             * vec3<f32>(1.0, effect_feature_visibility().y, 1.0);
+        let normal = normalize(vec3<f32>(-surface.detail_gradient, 1.0));
+        let view_transmittance = 1.0 - water_fresnel_reflectance(dot(view, normal));
+        let light_z = vec2<f32>(surface_direct_light.sun_direction.z, surface_direct_light.moon_direction.z);
         // Water holding no sediment passes seawater's optics as constants,
         // which the compiler folds through the column.
+        var body: WaterBodyResponse;
         if stirred || EVALUATE_ALL_BRANCHES {
-            response = water_light_response(
+            body = water_body_response(
                 albedo,
                 depth_m,
                 inherent,
-                surface,
-                view,
-                surface_direct_light,
-                ambient_light,
-                visibility,
+                view_transmittance,
+                view.z,
+                light_z,
+                visibility.xy,
                 bed_light,
                 sun_shadow.y,
-                vec2<f32>(boat_shadow.x, 1.0),
             );
         } else {
-            response = water_light_response(
+            body = water_body_response(
                 albedo,
                 depth_m,
                 SEAWATER_OPTICS,
-                surface,
-                view,
-                surface_direct_light,
-                ambient_light,
-                visibility,
+                view_transmittance,
+                view.z,
+                light_z,
+                visibility.xy,
                 bed_light,
                 sun_shadow.y,
-                vec2<f32>(boat_shadow.x, 1.0),
             );
         }
+        response = water_surface_response(
+            body,
+            surface,
+            view,
+            surface_direct_light,
+            ambient_light,
+            visibility.z,
+            vec2<f32>(boat_shadow.x, 1.0),
+        );
         // The response holds the boats' shadows on the Sun's glint, the bed
         // and the column. Compromise: the Moon's shadow dims its whole
         // response at the surface point.

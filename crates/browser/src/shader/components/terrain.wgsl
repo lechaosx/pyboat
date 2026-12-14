@@ -1311,13 +1311,12 @@ fn immersed_ground_response(
     );
 }
 
-// How water returns each light toward `view`: its body, by
-// `water_body_response` with the resolved surface's Fresnel transmittance
-// toward the view, the bed's `bed_light` and the column's `sun_column_light`,
-// and its surface, which mirrors the sky and glints with
-// each beam where the boats leave `boat_shadow` of it. `visibility` scales
-// the body's deep reflectance, its bed, and the surface's reflection. The
-// reflected sky is the clear sky's radiance,
+// How water returns each light toward `view`: its body's `body`, which
+// `water_body_response` gives for the resolved surface's Fresnel
+// transmittance toward the view, and its surface, which mirrors the sky and
+// glints with each beam where the boats leave `boat_shadow` of it.
+// `visibility` scales the surface's reflection. The reflected sky is the
+// clear sky's radiance,
 // that of an overcast canopy, and for the light ground and sky exchange and
 // the night sky an isotropic one, in the direction the resolved surface
 // mirrors the view. Below the horizon a light's sky keeps that shape for the
@@ -1333,32 +1332,17 @@ fn immersed_ground_response(
 // than darkness, so the glint's shadowing factor would darken it wrongly; the
 // drone camera sees the sky mirrored well above the horizon, where nothing
 // blocks it.
-fn water_light_response(
-    bed_albedo: vec3<f32>,
-    depth_m: f32,
-    inherent: InherentOptics,
+fn water_surface_response(
+    body: WaterBodyResponse,
     surface: TerrainSurface,
     view: vec3<f32>,
     direct_light: CelestialReceiverLight,
     ambient_light: AtmosphericAmbientLight,
-    visibility: vec3<f32>,
-    bed_light: vec3<f32>,
-    sun_column_light: f32,
+    visibility: f32,
     boat_shadow: vec2<f32>,
 ) -> SurfaceLightResponse {
     let normal = normalize(vec3<f32>(-surface.detail_gradient, 1.0));
     let surface_reflectance = water_fresnel_reflectance(dot(view, normal));
-    let body = water_body_response(
-        bed_albedo,
-        depth_m,
-        inherent,
-        1.0 - surface_reflectance,
-        view.z,
-        vec2<f32>(direct_light.sun_direction.z, direct_light.moon_direction.z),
-        visibility.xy,
-        bed_light,
-        sun_column_light,
-    );
     let mirrored = reflect(-view, normal);
     let sky_direction = normalize(vec3<f32>(mirrored.xy, max(mirrored.z, 0.0)));
     var clear_sky = 1.0;
@@ -1380,13 +1364,13 @@ fn water_light_response(
     // Moon and Spencer's (1942) overcast sky, of radiance in proportion to
     // 1 + 2 cos Z, carrying the canopy's diffuse light.
     let canopy = 3.0 * (1.0 + 2.0 * sky_direction.z) / 7.0;
-    let sky = visibility.z * surface_reflectance;
+    let sky = visibility * surface_reflectance;
     let covariance = unresolved_slope_covariance(surface);
     let split = ambient_light.split;
     var glint = vec2<f32>(0.0);
     for (var source_index = 0u; source_index < 2u; source_index++) {
         let source = celestial_source_light(direct_light, source_index);
-        glint[source_index] = visibility.z * boat_shadow[source_index] * split.normal[source_index] * water_glint(
+        glint[source_index] = visibility * boat_shadow[source_index] * split.normal[source_index] * water_glint(
             view,
             source.direction,
             surface.detail_gradient,
