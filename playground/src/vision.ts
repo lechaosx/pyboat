@@ -8,6 +8,7 @@ export class VisionPass {
   private readonly sampler: GPUSampler;
   private readonly shader: GPUShaderModule;
   private readonly layout: GPUPipelineLayout;
+  private readonly firstMipPipeline: GPURenderPipeline;
   private readonly mipPipeline: GPURenderPipeline;
   private readonly luminancePipeline: GPURenderPipeline;
   private readonly outputs = new Map<GPUTextureFormat, GPURenderPipeline>();
@@ -35,15 +36,17 @@ export class VisionPass {
     ] });
     this.sampler = device.createSampler({ magFilter: "linear", minFilter: "linear" });
     this.layout = device.createPipelineLayout({ bindGroupLayouts: [this.stateLayout, this.inputLayout] });
-    this.mipPipeline = this.pipeline("vision_downsample", ["rgba16float", "rg16float"]);
+    const mipFormats: GPUTextureFormat[] = ["rgba16float", "rg16float"];
+    this.firstMipPipeline = this.pipeline("vision_downsample", mipFormats, { FIRST_VISION_MIP: 1 });
+    this.mipPipeline = this.pipeline("vision_downsample", mipFormats);
     this.luminancePipeline = this.pipeline("vision_upscale_luminance", ["rg16float"]);
   }
 
-  private pipeline(entryPoint: string, formats: GPUTextureFormat[]): GPURenderPipeline {
+  private pipeline(entryPoint: string, formats: GPUTextureFormat[], constants?: Record<string, number>): GPURenderPipeline {
     return this.device.createRenderPipeline({
       layout: this.layout,
       vertex: { module: this.shader, entryPoint: "vision_vertex" },
-      fragment: { module: this.shader, entryPoint, targets: formats.map((format) => ({ format })) },
+      fragment: { module: this.shader, entryPoint, ...(constants ? { constants } : {}), targets: formats.map((format) => ({ format })) },
     });
   }
 
@@ -90,7 +93,7 @@ export class VisionPass {
     const targets = this.targets!;
     for (let level = 1; level < targets.colorViews.length; level++) {
       const pass = encoder.beginRenderPass({ colorAttachments: [targets.colorViews[level]!, targets.luminanceViews[level]!].map((view) => ({ view, loadOp: "clear", storeOp: "store" })) });
-      pass.setPipeline(this.mipPipeline); pass.setBindGroup(0, this.state); pass.setBindGroup(1, targets.inputs[level - 1]!); pass.draw(3); pass.end();
+      pass.setPipeline(level === 1 ? this.firstMipPipeline : this.mipPipeline); pass.setBindGroup(0, this.state); pass.setBindGroup(1, targets.inputs[level - 1]!); pass.draw(3); pass.end();
     }
     let pipeline = this.outputs.get(format);
     if (!pipeline) { pipeline = this.pipeline("vision_finish", [format]); this.outputs.set(format, pipeline); }

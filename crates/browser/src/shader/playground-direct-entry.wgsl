@@ -36,9 +36,10 @@ fn fragment_playground_scene(input: VertexOutput) -> PlaygroundSceneFragment {
 @fragment
 fn fragment_playground_illumination(input: VertexOutput) -> @location(0) vec4<f32> {
     let initialized = initialize_playground_scene(input);
-    return vec4<f32>(scene_illumination(
+    let light = scene_illumination(
         initialized.input.world_position_m,
         initialized.atmosphere,
         initialized.surface_circle_position,
-    ), 1.0);
+    );
+    return vec4<f32>(light + lantern_deck_irradiance(input.position.xy), 1.0);
 }

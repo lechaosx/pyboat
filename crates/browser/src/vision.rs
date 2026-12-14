@@ -7,6 +7,7 @@ pub struct VisionPass {
     input_layout: wgpu::BindGroupLayout,
     state_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    first_mip: wgpu::RenderPipeline,
     downsample: wgpu::RenderPipeline,
     upscale_luminance: wgpu::RenderPipeline,
     finish: wgpu::RenderPipeline,
@@ -118,14 +119,16 @@ impl VisionPass {
                     cache: None,
                 })
             };
-        let downsample = pipeline(
+        let mip_targets = [
+            Some(VISION_COLOR_FORMAT.into()),
+            Some(VISION_LUMINANCE_FORMAT.into()),
+        ];
+        let first_mip = pipeline(
             "vision_downsample",
-            &[
-                Some(VISION_COLOR_FORMAT.into()),
-                Some(VISION_LUMINANCE_FORMAT.into()),
-            ],
-            &[],
+            &mip_targets,
+            &[("FIRST_VISION_MIP", 1.0)],
         );
+        let downsample = pipeline("vision_downsample", &mip_targets, &[]);
         let upscale_luminance = pipeline(
             "vision_upscale_luminance",
             &[Some(VISION_LUMINANCE_FORMAT.into())],
@@ -141,6 +144,7 @@ impl VisionPass {
             input_layout,
             state_layout,
             sampler,
+            first_mip,
             downsample,
             upscale_luminance,
             finish,
@@ -349,7 +353,11 @@ impl VisionPass {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.downsample);
+            pass.set_pipeline(if level == 1 {
+                &self.first_mip
+            } else {
+                &self.downsample
+            });
             pass.set_bind_group(0, state, &[]);
             pass.set_bind_group(1, &targets.inputs[level - 1], &[]);
             pass.draw(0..3, 0..1);

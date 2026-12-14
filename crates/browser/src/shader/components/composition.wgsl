@@ -694,6 +694,34 @@ fn lightning_scene_light(
     return LIGHTNING_COLOR * (glow.x * diffuse + reflectance * (glow.y - glow.x));
 }
 
+fn lantern_scene_light(
+    receiver: CelestialReceiverLight,
+    scene_surface: SceneSurface,
+    albedo: vec3<f32>,
+    view: vec3<f32>,
+    illumination: bool,
+) -> vec3<f32> {
+    if lantern_frame.metadata.x == 0u { return vec3<f32>(0.0); }
+    let position = vec3<f32>(camera_relative_position_m(receiver.position_m), receiver.height_m);
+    let normal = normalize(vec3<f32>(-scene_surface.gradient - scene_surface.surface.detail_gradient, 1.0));
+    let range = lantern_cell_range(position.xy);
+    let gradient = scene_surface.surface.detail_gradient;
+    let facet = normalize(vec3<f32>(-gradient, 1.0));
+    var total = vec3<f32>(0.0);
+    for (var entry = range.x; entry < range.y; entry++) {
+        let source = lantern_light(position, receiver, facet, lantern_cells[entry]);
+        if source.irradiance.x == 0.0 { continue; }
+        var response = albedo * max(dot(normal, source.direction), 0.0);
+        if !scene_surface.is_land && !illumination {
+            response = vec3<f32>(water_material_color_visibility().z * water_glint(view, source.direction,
+                gradient, unresolved_slope_covariance(scene_surface.surface), sampled_water_slope_covariance,
+                LANTERN_RADIUS_M / max(distance(position, lantern_frame.sources[lantern_cells[entry]].light.xyz), LANTERN_RADIUS_M)));
+        }
+        total += source.irradiance * response;
+    }
+    return total;
+}
+
 // The colour of a rendered surface, or with `illumination` the light reaching
 // it: its colour were it white and without water's surface reflection.
 // `contribution` and `cloud_shadow_visibility` as `fragment_surface_light`
@@ -846,7 +874,8 @@ fn lit_scene_surface(
         contribution,
         cloud_shadow_visibility,
     ) + max(contribution.x, contribution.y) * lightning_scene_light(
-        surface_direct_light, scene_surface, response.bounce, view, illumination);
+        surface_direct_light, scene_surface, response.bounce, view, illumination)
+        + lantern_scene_light(surface_direct_light, scene_surface, albedo, view, illumination);
 }
 
 // The optics of water holding `sediment_g_m3` of fine sediment stirred from a

@@ -813,6 +813,7 @@ and verification details.
 - **[Implicit]** Animation callbacks keep input, simulation, and presentation
   clocks advancing while GPU submissions are bounded to prevent stale-view
   backlog. The browser owns display synchronization and presentation buffering.
+- **[Explicit]** The game allows up to three submitted GPU frames in flight.
 - **[Explicit]** A frame-rate cap skips only rendering; input, simulation, and
   prediction run every display frame.
 - **[Explicit]** Each light's cloud shadow and broad landform elevation are
@@ -1030,6 +1031,8 @@ and verification details.
   simulation-tick budget, and on mobile against its battery and heat budget.
   Every cost must earn its keep and every tier stays within its budget; a
   smaller cost is not a goal in itself.
+- **[Explicit]** A fleet of 64 lit boats may occasionally miss a frame to
+  retain full lantern lighting.
 - **[Explicit]** Performance measurements time the shipped production shaders.
 - **[Explicit]** The browser playground runs the scenario bench on devices that
   headless capture cannot reach, such as phones.

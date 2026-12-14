@@ -795,6 +795,7 @@ impl Boats {
             self.camera_height_m,
             pixel_footprint_m,
             options.world_time_seconds,
+            true,
         )
     }
 }

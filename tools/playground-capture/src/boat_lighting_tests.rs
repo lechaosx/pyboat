@@ -151,50 +151,50 @@ fn boat(position: Vector) -> BoatScene {
 }
 
 // The scene bindings boat sprites take.
-fn sprite_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+pub(super) fn sprite_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let mut entries = vec![
+        wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 3,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
+        ADAPTING_FIELD_LAYOUT_ENTRY,
+    ];
+    entries.extend(browser::BoatShadowMaps::SCENE_LAYOUT_ENTRIES);
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: None,
-        entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2Array,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 2,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2Array,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 3,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-            ADAPTING_FIELD_LAYOUT_ENTRY,
-            browser::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[0],
-            browser::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[1],
-        ],
+        entries: &entries,
     })
 }
 
@@ -237,6 +237,7 @@ fn mast_casts_a_shadow_beyond_the_caster_far_plane() {
         browser::DroneCamera::PRODUCTION_HEIGHT_M,
         0.01,
         37.0,
+        false,
     );
     let rgba = probe_shadows(
         &device,
@@ -317,6 +318,7 @@ fn mast_casts_a_shadow_beyond_the_caster_far_plane() {
         browser::DroneCamera::PRODUCTION_HEIGHT_M,
         0.01,
         37.0,
+        false,
     );
     let rgba = probe_shadows(
         &device,
@@ -375,9 +377,10 @@ fn probe_sun_coverage(read: &str, smeared: bool, points: &[[f32; 4]]) -> (Vec<f3
         browser::DroneCamera::PRODUCTION_HEIGHT_M,
         0.01,
         time_seconds,
+        false,
     );
     let centre = scene.hull_m.iter().sum::<Vector>() / scene.hull_m.len() as f32 - camera;
-    let [_, frame, map, sampler, smear_sampler] = sprites.shadows.scene_entries();
+    let [_, frame, map, sampler, smear_sampler, ..] = sprites.shadows.scene_entries();
     let rgba = probe(
         &device,
         &queue,
