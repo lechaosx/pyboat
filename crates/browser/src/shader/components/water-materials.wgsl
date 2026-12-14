@@ -140,6 +140,24 @@ fn seasoned_forest_color(
     return mix(autumn_color, vec3<f32>(0.12, 0.13, 0.10), 0.32 * dormancy);
 }
 
+// The covers that grow on rock at the shore and beneath water, as sRGB
+// palette colours, with figures read from secondary sources
+// (unverified):
+// - Kelp, turf algae, and coral, which look alike from above (Hochberg et
+//   al. 2003, Remote Sens. Environ. 85, group coral and algae spectrally):
+//   linear 0.09, 0.064 and 0.036 in red, green and blue, within the 0.05-0.20
+//   at 550 nm Ma et al. (2021, Remote Sens. 13, 1169) retrieve for coral and
+//   algae against sand's 0.35-0.50.
+// - Fucoids and barnacles across the tides: olive-brown fucoids reflect
+//   about 4-8%. Compromise: one mixed colour stands for every shore, where
+//   wave exposure trades fucoids for barnacles and mussels (Lewis 1964,
+//   The Ecology of Rocky Shores).
+// - The littoral fringe's black lichen, Verrucaria (Hydropunctaria) maura,
+//   with cyanobacteria: near black, about 4%.
+const SUBTIDAL_BIOTA_COLOR = vec3<f32>(0.33, 0.28, 0.21);
+const INTERTIDAL_BIOTA_COLOR = vec3<f32>(0.29, 0.27, 0.19);
+const SPLASH_LICHEN_COLOR = vec3<f32>(0.22, 0.22, 0.21);
+
 fn terrain_surface(
     position_m: vec2<f32>,
     elevation_m: f32,
@@ -421,6 +439,32 @@ fn terrain_surface(
             material_gradient,
             elevation_m,
         ), bare_rock_cover > 0.0);
+        // Rock beneath low water takes the brown cover, rock across the
+        // tide's band seaweed and barnacles, and rock above it black lichen
+        // as far as the climate's mean wind sea and swell run up a shore of
+        // its slope. Lichen fades above the run-up R that 2% of run-up maxima
+        // pass as the share that pass a height z above high water,
+        // 0.02^((z/R)²). Compromises: lichen covers the rock fully wherever
+        // 2% of maxima reach; the maxima are taken as Rayleigh-distributed,
+        // as wave heights are; splash, which reaches many metres higher on
+        // exposed cliffs, even tens (Lewis 1964), runs up as on the steepest
+        // shore Stockdon et al. fitted; and the swell enters at its
+        // root-mean-square height, the wind sea at its mean.
+        let mean_sea = wave_climate_mean_sea();
+        let swell = background_swell_climate(atmosphere.climate.latitude_degrees);
+        let run_up_m = wave_run_up_m(
+            combined_sea_height_m(mean_sea, swell, OCEAN_FLOOR_DEPTH_M),
+            combined_peak_wavelength_m(mean_sea, swell),
+            min(slope, STEEPEST_FITTED_SHORE_SLOPE),
+        );
+        let reach = max(material_elevation_m - intertidal_ceiling_m, 0.0) / run_up_m;
+        let lichen = min(pow(0.02, reach * reach - 1.0), 1.0);
+        let above_tides = above_intertidal_floor * (1.0 - tidal_capacity);
+        rock_surface.color = solid_color_gate.x * (
+            (1.0 - above_intertidal_floor) * SUBTIDAL_BIOTA_COLOR
+                + above_intertidal_floor * tidal_capacity * INTERTIDAL_BIOTA_COLOR
+                + above_tides * lichen * SPLASH_LICHEN_COLOR
+        ) + above_tides * (1.0 - lichen) * rock_surface.color;
     }
     let composed_surface = TerrainSurface(
         vegetation_cover * vegetation_surface.color

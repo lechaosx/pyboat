@@ -127,6 +127,24 @@ fn background_swell(position_m: vec2<f32>) -> BackgroundSwell {
     );
 }
 
+// The swell climate's mean at `latitude_degrees`: the knots' height and
+// period, interpolated as `background_swell` interpolates them, which the
+// seasons and slow signals there keep as the swell's root-mean-square height
+// and mean period over a year.
+fn background_swell_climate(latitude_degrees: f32) -> BackgroundSwell {
+    let knot_position = clamp(abs(latitude_degrees) / 10.0, 0.0, 9.0);
+    let lower = min(u32(floor(knot_position)), 8u);
+    let fraction = knot_position - f32(lower);
+    // Height, then period.
+    let knot = mix(
+        scene.ocean_swell_knots[3u * lower].xz,
+        scene.ocean_swell_knots[3u * lower + 3u].xz,
+        fraction * fraction * (3.0 - 2.0 * fraction),
+    );
+    let peak_frequency = TAU / knot.y;
+    return BackgroundSwell(knot.x * knot.x / 16.0, peak_frequency * peak_frequency / 9.81, 0.0);
+}
+
 // The resolved wave modes at a position, with the forcing that sets them.
 struct WaterWaveSample {
     significant_height_m: f32,
@@ -496,6 +514,15 @@ const SEAWATER_DENSITY_KG_M3: f32 = 1025.0;
 // resolved surface wind, fitted to the game's wind sampled over places and
 // seasons, so a wind U is exceeded exp(-(U/c)^k) of the time.
 const WIND_CLIMATE_WEIBULL = vec2<f32>(1.7, 9.0);
+
+// The wind climate's mean sea: the wind sea of its root-mean-square wind,
+// c √Γ(1 + 2/k), with Γ(1 + 2/k) = 1.0880 for its k, since a fully developed
+// sea's height and peak wavelength both grow as the wind's square. Its test,
+// `the_mean_sea_holds_the_wind_climates_mean_height`, checks its height
+// against the climate's. Compromises as the mobility table's.
+fn wave_climate_mean_sea() -> WindSea {
+    return wind_sea(WIND_CLIMATE_WEIBULL.y * sqrt(1.0880));
+}
 
 // The share of time the waves at a bed `depth_m` below mean sea level move
 // sand, then fine sediment: the share of the wind climate's winds whose wind
