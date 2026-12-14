@@ -140,7 +140,7 @@ impl PlaygroundBoatDriver {
                         .extend_from_slice(bytemuck::bytes_of(&source[usize::from(index)]));
                 }
             } else if batch.quads {
-                for quad in source.chunks_exact(4) {
+                for quad in source.as_chunks::<4>().0 {
                     for index in crate::boat_asset::QUAD_INDICES {
                         self.vertices
                             .extend_from_slice(bytemuck::bytes_of(&quad[index]));

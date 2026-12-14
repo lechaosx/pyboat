@@ -452,7 +452,9 @@ pub fn boat_mesh_with_cloth(
         vertices.splice(sail, flattened);
     }
     let flattened: Vec<_> = vertices[rigging.clone()]
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|quad| QUAD_INDICES.map(|index| quad[index]))
         .collect();
     vertices.splice(rigging, flattened);
