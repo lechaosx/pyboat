@@ -1,3 +1,6 @@
+use crate::lantern_maps::{
+    SHADOW_TEXELS, cell_bytes, face_projections, light_lists, projection_rows,
+};
 use crate::{ClothMotion, PlaygroundBoat};
 use game::angle_canvas::CanvasPolicy;
 use rapier2d_f64::glamx::Vec2;
@@ -10,6 +13,9 @@ pub struct PlaygroundBoatDriver {
     cloth: ClothMotion,
     vertices: Vec<u8>,
     batches: Vec<u32>,
+    lantern_sources: Vec<u8>,
+    lantern_cells: Vec<u32>,
+    lantern_projections: Vec<u8>,
 }
 
 #[wasm_bindgen]
@@ -42,6 +48,9 @@ impl PlaygroundBoatDriver {
             cloth,
             vertices: Vec::new(),
             batches: Vec::new(),
+            lantern_sources: Vec::new(),
+            lantern_cells: Vec::new(),
+            lantern_projections: Vec::new(),
         })
     }
     pub fn rebase(&mut self, width: f64, height: f64, seed: u64, tick: u64) -> Result<(), JsValue> {
@@ -112,6 +121,7 @@ impl PlaygroundBoatDriver {
         camera_height_m: f32,
         time_seconds: f64,
     ) {
+        let mut lights = Vec::new();
         let (vertices, batches) = crate::boat_sprites::sprite_vertices(
             &[self
                 .boat
@@ -128,7 +138,19 @@ impl PlaygroundBoatDriver {
             camera_height_m,
             crate::visual_pixel_footprint_m(view_height, scene_height),
             time_seconds,
+            Some(&mut lights),
         );
+        if let Some(light) = lights.first() {
+            let width =
+                crate::view_width_m(output_width as f32 / output_height as f32, view_height);
+            (self.lantern_sources, self.lantern_cells) =
+                light_lists(&lights, Vec2::new(width, view_height));
+            self.lantern_projections = projection_rows(&face_projections(light));
+        } else {
+            self.lantern_sources.clear();
+            self.lantern_cells.clear();
+            self.lantern_projections.clear();
+        }
         self.vertices.clear();
         self.batches.clear();
         for batch in batches {
@@ -189,6 +211,24 @@ impl PlaygroundBoatDriver {
     pub fn batches(&self) -> Vec<u32> {
         self.batches.clone()
     }
+    pub fn lantern_sources(&self) -> Vec<u8> {
+        self.lantern_sources.clone()
+    }
+    pub fn lantern_cells(&self) -> Vec<u32> {
+        self.lantern_cells.clone()
+    }
+    pub fn lantern_projections(&self) -> Vec<u8> {
+        self.lantern_projections.clone()
+    }
+}
+
+#[wasm_bindgen]
+pub fn playground_lantern_layout() -> Vec<u32> {
+    vec![
+        SHADOW_TEXELS,
+        (32 + size_of::<crate::lantern::LanternSource>()) as u32,
+        cell_bytes(1) as u32,
+    ]
 }
 
 #[wasm_bindgen]

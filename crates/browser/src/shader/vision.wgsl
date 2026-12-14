@@ -4,6 +4,7 @@
 // supplies temporal sensitivity. The angular display assumption is shared
 // with adapting-field.wgsl.
 override APPLY_ACUITY: bool = true;
+override FIRST_VISION_MIP: bool = false;
 @group(1) @binding(0) var vision_color: texture_2d<f32>;
 @group(1) @binding(1) var vision_aux: texture_2d<f32>;
 @group(1) @binding(2) var vision_sampler: sampler;
@@ -13,6 +14,18 @@ struct VisionVertex { @builtin(position) position: vec4<f32>, @location(0) uv: v
  return VisionVertex(vec4<f32>(uv*vec2<f32>(2.0,-2.0)+vec2<f32>(-1.0,1.0),0.0,1.0),uv);
 }
 struct VisionMip { @location(0) color:vec4<f32>, @location(1) auxiliary:vec4<f32> };
+
+fn peak_response(color: vec3<f32>) -> f32 {
+    let peak = max(color.r, max(color.g, color.b));
+    return daylight_response(peak * SCENE_LUMINANCE_CD_M2);
+}
+
+fn mip_input(color: vec4<f32>) -> vec4<f32> {
+    if FIRST_VISION_MIP {
+        return vec4<f32>(color.rgb, peak_response(color.rgb));
+    }
+    return color;
+}
 @fragment fn vision_downsample(input:VisionVertex)->VisionMip {
  let source=textureDimensions(vision_color);
  if all(source%vec2<u32>(2u)==vec2<u32>(0u)) {
@@ -21,10 +34,10 @@ struct VisionMip { @location(0) color:vec4<f32>, @location(1) auxiliary:vec4<f32
   // cells, so its center can follow the source.
   let d=0.75/vec2<f32>(source);
   let color=0.25*(
-   textureSampleLevel(vision_color,vision_sampler,input.uv-d,0.0)+
-   textureSampleLevel(vision_color,vision_sampler,input.uv+vec2<f32>(d.x,-d.y),0.0)+
-   textureSampleLevel(vision_color,vision_sampler,input.uv+vec2<f32>(-d.x,d.y),0.0)+
-   textureSampleLevel(vision_color,vision_sampler,input.uv+d,0.0));
+   mip_input(textureSampleLevel(vision_color,vision_sampler,input.uv-d,0.0))+
+   mip_input(textureSampleLevel(vision_color,vision_sampler,input.uv+vec2<f32>(d.x,-d.y),0.0))+
+   mip_input(textureSampleLevel(vision_color,vision_sampler,input.uv+vec2<f32>(-d.x,d.y),0.0))+
+   mip_input(textureSampleLevel(vision_color,vision_sampler,input.uv+d,0.0)));
   return VisionMip(color,textureSampleLevel(vision_aux,vision_sampler,input.uv,0.0));
  }
  // Odd mip extents require area weights; a center bilinear sample can
@@ -40,15 +53,18 @@ struct VisionMip { @location(0) color:vec4<f32>, @location(1) auxiliary:vec4<f32
   let overlap=max(vec2<f32>(0.0),min(high,vec2<f32>(sample_cell+1u))-max(low,vec2<f32>(sample_cell)));
   let weight=overlap.x*overlap.y;
   if weight>0.0 {
-   color+=weight*textureLoad(vision_color,sample_cell,0);
+   color+=weight*mip_input(textureLoad(vision_color,sample_cell,0));
    auxiliary+=weight*textureLoad(vision_aux,sample_cell,0);
   }
  }}
  let area=(high.x-low.x)*(high.y-low.y);
  return VisionMip(color/area,auxiliary/area);
 }
-fn sample_blurred_color(uv:vec2<f32>,level:f32)->vec3<f32> {
- if level==0.0 {return textureSampleLevel(vision_color,vision_sampler,uv,0.0).rgb;}
+fn sample_blurred_color(uv:vec2<f32>,level:f32)->vec4<f32> {
+ if level==0.0 {
+  let color=textureSampleLevel(vision_color,vision_sampler,uv,0.0).rgb;
+  return vec4<f32>(color,peak_response(color));
+ }
  let mip=min(u32(level),textureNumLevels(vision_color)-1u);
  let size=vec2<f32>(textureDimensions(vision_color,mip));
  let position=uv*size;
@@ -60,10 +76,10 @@ fn sample_blurred_color(uv:vec2<f32>,level:f32)->vec3<f32> {
  let last=0.5*t*t;
  let a=(cell+0.5-first/(1.0-last))/size;
  let b=(cell+1.5)/size;
- let top=mix(textureSampleLevel(vision_color,vision_sampler,a,f32(mip)).rgb,
-  textureSampleLevel(vision_color,vision_sampler,vec2<f32>(b.x,a.y),f32(mip)).rgb,last.x);
- let bottom=mix(textureSampleLevel(vision_color,vision_sampler,vec2<f32>(a.x,b.y),f32(mip)).rgb,
-  textureSampleLevel(vision_color,vision_sampler,b,f32(mip)).rgb,last.x);
+ let top=mix(textureSampleLevel(vision_color,vision_sampler,a,f32(mip)),
+  textureSampleLevel(vision_color,vision_sampler,vec2<f32>(b.x,a.y),f32(mip)),last.x);
+ let bottom=mix(textureSampleLevel(vision_color,vision_sampler,vec2<f32>(a.x,b.y),f32(mip)),
+  textureSampleLevel(vision_color,vision_sampler,b,f32(mip)),last.x);
  return mix(top,bottom,last.y);
 }
 fn sample_rate_color(uv:vec2<f32>,rate:f32)->vec3<f32> {
@@ -78,7 +94,16 @@ fn sample_rate_color(uv:vec2<f32>,rate:f32)->vec3<f32> {
  let low=select(0.5*squared_spacing-0.25,0.0,level==0.0);
  let high=2.0*squared_spacing-0.25;
  let blend=clamp((variance-low)/(high-low),0.0,1.0);
- return mix(sample_blurred_color(uv,level),sample_blurred_color(uv,level+1.0),blend);
+ let pooled=mix(sample_blurred_color(uv,level),sample_blurred_color(uv,level+1.0),blend);
+ // Acuity pools a bounded receptor response before the virtual daylight
+ // inverse. Pooling intensity after that inverse would let one saturated
+ // source dominate an otherwise dark neighborhood. Linear RGB retains the
+ // hue of a single source and the shared HDR stimulus across composition.
+ let peak=max(pooled.r,max(pooled.g,pooled.b));
+ if peak<=0.0 {return vec3<f32>(0.0);}
+ let inverse=daylight_inverse(min(pooled.a,daylight_response(65504.0*SCENE_LUMINANCE_CD_M2)))
+    / SCENE_LUMINANCE_CD_M2;
+ return pooled.rgb*min(1.0,inverse/peak);
 }
 @fragment fn vision_finish(input:VisionVertex)->@location(0) vec4<f32> {
  let size=vec2<f32>(textureDimensions(vision_color));
@@ -92,7 +117,10 @@ fn sample_rate_color(uv:vec2<f32>,rate:f32)->vec3<f32> {
  // The fit reaches zero below its measured range. Such a signal has no
  // resolvable detail; allow enough nominal width to reach the coarsest
  // color level after converting the footprint.
- let largest_rate=exp2(f32(textureNumLevels(vision_color)));
+ // The local acuity estimate describes the neighborhood supplying its
+ // luminance. When it cannot resolve detail, its angular support bounds the
+ // pooling radius. More distant highlights don't enter a dark neighborhood.
+ let largest_rate=max(1.0,degree_pixels);
  var rate=largest_rate;
  if acuity>0.0 {rate=min(largest_rate,max(1.0,sqrt(2.0)*degree_pixels/acuity));}
  if !APPLY_ACUITY {rate=1.0;}

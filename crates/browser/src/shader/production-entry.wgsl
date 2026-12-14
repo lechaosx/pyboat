@@ -39,11 +39,12 @@ fn fragment(input: VertexOutput) -> SceneFragment {
 @fragment
 fn fragment_illumination(input: VertexOutput) -> @location(0) vec4<f32> {
     let surface = initialize_production_surface(input);
-    return vec4<f32>(scene_illumination(
+    let illumination = scene_illumination(
         surface.input.world_position_m,
         surface.atmosphere,
         surface.circle_position,
-    ), 1.0);
+    );
+    return vec4<f32>(illumination + lantern_deck_irradiance(input.position.xy), 1.0);
 }
 
 struct ProductionSurfaceInput {

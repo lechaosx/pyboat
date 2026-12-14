@@ -85,6 +85,7 @@ See [README.md](README.md) for what is playable now and
 - **[Explicit]** Night vision follows the available light. Darkness can hide
   unlit boats, coastlines, and navigation hazards; moonlight and storm cover
   retain their visual differences.
+- **[Explicit]** Active dinghies light a flickering lantern at sunset.
 - **[Explicit]** Exposure adapts gradually when moving between dark and bright
   environments, like eyes adjusting to light.
 - **[Explicit]** Rendering starts with the eye settled to the first visible
@@ -103,6 +104,7 @@ See [README.md](README.md) for what is playable now and
   trees, rocks, and wreckage.
 - **[Explicit]** Every boat component, ropes included, casts and receives
   shadows, including between nearby boats.
+- **[Explicit]** Lantern flames cast soft shadows from their finite size.
 - **[Explicit]** Under water a boat's shadow is soft and never fully dark. In
   clear water it falls on the bed where refracted light places it, beside the
   boat by the water's depth, and moves with the waves; in turbid water it

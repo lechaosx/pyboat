@@ -37,7 +37,14 @@ const BOAT_SHEER_ABOVE_KEEL_M: f32 = 0.50;
 /// the rule 1.4.3 sections to the 250 kg loaded displacement; the class
 /// association's 0.09 m is unladen.
 const BOAT_HULL_DRAFT_M: f32 = 0.19;
-const COCKPIT_FLOOR_BELOW_SHEER_M: f32 = 0.15;
+pub(crate) const COCKPIT_FLOOR_BELOW_SHEER_M: f32 = 0.15;
+pub(crate) const THWART_TOP_M: f32 = -0.025;
+const FORE_THWART_PX: [(f32, f32); 4] = [
+    (1022.0, 276.0),
+    (1096.0, 288.0),
+    (1096.0, 655.0),
+    (1022.0, 666.0),
+];
 const BOOM_ABOVE_SHEER_M: f32 = DINGHY_BOOM_ABOVE_SHEER_M;
 // Estimated bow-staff height above the gunwale.
 const WINDSOCK_ABOVE_SHEER_M: f32 = 0.4;
@@ -158,7 +165,9 @@ pub fn tilted_by_deck(offset_m: Vector, height_m: f32, slope: Vector) -> (Vector
     )
 }
 
-pub fn hull_sprite_mesh(scene: &BoatScene) -> Vec<BoatSpriteVertex> {
+const HULL_PAINT_BOUNDS_PX: [f32; 4] = [65.0, 180.0, 1630.0, 760.0];
+
+fn hull_paint_position(scene: &BoatScene) -> impl Fn(f32, f32) -> Vector {
     let stern = (scene.hull_m[7] + scene.hull_m[8]) * 0.5;
     let forward = (scene.hull_m[0] - stern).normalize();
     let port = Vector::new(-forward.y, forward.x);
@@ -170,20 +179,32 @@ pub fn hull_sprite_mesh(scene: &BoatScene) -> Vec<BoatSpriteVertex> {
         .map(|p| (p - center).dot(port).abs())
         .fold(0.0, f32::max)
         * 2.0;
-    let size = [1671.0, 941.0];
-    let [left, top, right, bottom] = [65.0, 180.0, 1630.0, 760.0];
-    let vertex = |x_px: f32, y_px: f32, height_m| {
+    let [left, top, right, bottom] = HULL_PAINT_BOUNDS_PX;
+    move |x_px, y_px| {
         let x = (x_px - (left + right) * 0.5) / (right - left);
         let y = ((top + bottom) * 0.5 - y_px) / (bottom - top);
-        BoatSpriteVertex {
-            image: 0,
-            position_m: center + forward * (x * length) + port * (y * beam),
-            height_m,
-            sail: false,
-            uv: [x_px / size[0], y_px / size[1]],
-            shade: 1.0,
-            opacity: 1.0,
-        }
+        center + forward * (x * length) + port * (y * beam)
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", feature = "playground", test))]
+pub(crate) fn lantern_mount(scene: &BoatScene) -> Vector {
+    let [_, _, (a_x, a_y), (b_x, b_y)] = FORE_THWART_PX;
+    // Leave timber around the foot at the starboard end of the thwart.
+    hull_paint_position(scene)(a_x.midpoint(b_x), a_y.midpoint(b_y) - 50.0)
+}
+
+pub fn hull_sprite_mesh(scene: &BoatScene) -> Vec<BoatSpriteVertex> {
+    let position = hull_paint_position(scene);
+    let size = [1671.0, 941.0];
+    let vertex = |x_px: f32, y_px: f32, height_m| BoatSpriteVertex {
+        image: 0,
+        position_m: position(x_px, y_px),
+        height_m,
+        sail: false,
+        uv: [x_px / size[0], y_px / size[1]],
+        shade: 1.0,
+        opacity: 1.0,
     };
 
     // Each station follows the painted inner gunwale and the wall's foot.
@@ -211,8 +232,7 @@ pub fn hull_sprite_mesh(scene: &BoatScene) -> Vec<BoatSpriteVertex> {
         ]
     });
     let mut vertices = Vec::with_capacity((rows.len() - 1) * 30 + 60);
-    let bench_top_m = -0.025;
-    let bench_bottom_m = bench_top_m - 0.025;
+    let bench_bottom_m = THWART_TOP_M - 0.025;
     for corners in [
         [
             (363.0, 286.0),
@@ -220,14 +240,9 @@ pub fn hull_sprite_mesh(scene: &BoatScene) -> Vec<BoatSpriteVertex> {
             (438.0, 665.0),
             (363.0, 656.0),
         ],
-        [
-            (1022.0, 276.0),
-            (1096.0, 288.0),
-            (1096.0, 655.0),
-            (1022.0, 666.0),
-        ],
+        FORE_THWART_PX,
     ] {
-        let [a, b, c, d] = corners.map(|(x, y)| vertex(x, y, bench_top_m));
+        let [a, b, c, d] = corners.map(|(x, y)| vertex(x, y, THWART_TOP_M));
         vertices.extend([a, b, c, a, c, d]);
         // The seat's narrow side casts onto the floor; sample the painted
         // edge along the extrusion to keep the UV map continuous.

@@ -90,7 +90,7 @@ import {
   type ScenarioSummary,
 } from "./bench";
 import benchScenarios from "./bench-scenarios.json" with { type: "json" };
-import { BoatPass, DrivingBoat, type BoatWorld } from "./boat";
+import { BoatPass, DrivingBoat, lanternLayoutEntries, type BoatWorld } from "./boat";
 import "./style.css";
 
 const bench = benchSettings(location.search);
@@ -1018,6 +1018,7 @@ function createPlaygroundPipeline(
         { binding: 14, visibility: 2, texture: {} },
         { binding: 15, visibility: 2, sampler: {} },
         { binding: 16, visibility: 2, sampler: {} },
+        ...lanternLayoutEntries,
       ] }),
       device.createBindGroupLayout({ entries: [{ binding: 0, visibility: 2, buffer: { type: "uniform" } }] }),
     ] }) : "auto",
@@ -1741,11 +1742,13 @@ function splitTick(timeSeconds: number): [bigint, number] {
   return [BigInt(wholeTick), tickPosition - wholeTick];
 }
 
+let renderWorldTimeSeconds = state.worldTimeSeconds;
 function updateUniforms(
   worldTimeSeconds: number,
   elapsedSeconds: number,
   presentationTimeMs: number,
 ): void {
+  renderWorldTimeSeconds = worldTimeSeconds;
   sceneSize = playground_scene_render_size(
     previewCanvas.width,
     previewCanvas.height,
@@ -2073,7 +2076,7 @@ function renderFrame(): Promise<void> {
     }
   }
   const encoder = device.createCommandEncoder();
-  if (boatPass?.prepareShadows(encoder, state.diagnostic === "scene" ? drivingBoat.driver : undefined, { x: state.cameraX, y: state.cameraY, height: viewHeightM(), cameraHeight: state.cameraHeightM, outputWidth: previewCanvas.width, outputHeight: previewCanvas.height, sceneHeight: sceneSize[1]!, time: state.worldTimeSeconds })) {
+  if (boatPass?.prepareShadows(encoder, state.diagnostic === "scene" ? drivingBoat.driver : undefined, { x: state.cameraX, y: state.cameraY, height: viewHeightM(), cameraHeight: state.cameraHeightM, outputWidth: previewCanvas.width, outputHeight: previewCanvas.height, sceneHeight: sceneSize[1]!, time: renderWorldTimeSeconds })) {
     if (installedScenePipelines && sceneFields) installScenePipelines(installedScenePipelines, sceneFields);
     for (const resources of diagnosticRenderResources.values()) {
       resources.sceneBindGroup = diagnosticSceneBindGroup(resources.pipeline);

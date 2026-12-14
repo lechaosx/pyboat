@@ -72,6 +72,10 @@ mod adapting_field;
 mod boat_shadows;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 mod boat_sprites;
+#[cfg(any(target_arch = "wasm32", feature = "playground", test))]
+mod lantern;
+#[cfg(any(target_arch = "wasm32", feature = "playground"))]
+mod lantern_maps;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 pub use adapting_field::{ADAPTING_FIELD_TEXELS, AdaptingField, ILLUMINATION_TEXELS};
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]

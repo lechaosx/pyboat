@@ -1652,6 +1652,10 @@ fn scene_bind_group(
         boat_sun_coverage,
         boat_sun_coverage_sampler,
         boat_sun_coverage_smear_sampler,
+        lantern_sources,
+        lantern_atlas,
+        lantern_cells,
+        lantern_sampler,
     ] = boat_shadows.scene_entries();
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Scene bind group"),
@@ -1698,6 +1702,10 @@ fn scene_bind_group(
             boat_sun_coverage,
             boat_sun_coverage_sampler,
             boat_sun_coverage_smear_sampler,
+            lantern_sources,
+            lantern_atlas,
+            lantern_cells,
+            lantern_sampler,
             wave_tile_texture,
             wave_tile_sampler,
             wave_tile_uniforms,
@@ -1958,6 +1966,10 @@ impl Renderer {
                 crate::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[2],
                 crate::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[3],
                 crate::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[4],
+                crate::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[5],
+                crate::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[6],
+                crate::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[7],
+                crate::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[8],
                 WaveTiles::SCENE_LAYOUT_ENTRIES[0],
                 WaveTiles::SCENE_LAYOUT_ENTRIES[1],
                 WaveTiles::SCENE_LAYOUT_ENTRIES[2],
@@ -2458,6 +2470,7 @@ impl Renderer {
             camera.height_m,
             pixel_footprint_m,
             world_time_seconds,
+            true,
         ) {
             self.rebuild_scene_bind_group();
         }

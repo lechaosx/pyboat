@@ -36,8 +36,15 @@ struct BoatSpriteOutput {
 @vertex
 fn vertex_boat_sprite(input: BoatVertexInput) -> BoatSpriteOutput {
     var output: BoatSpriteOutput;
-    let scale = 1.0 - input.position_m.z / scene.drone_camera.x;
-    let clip_xy = (input.position_m.xy / scene.camera_and_view_m.zw) * 2.0;
+    var point = input.position_m;
+    if input.color.z < -2.5 {
+        let view = normalize(vec3<f32>(-point.xy, scene.drone_camera.x - point.z));
+        let right = normalize(cross(vec3<f32>(0.0, 1.0, 0.0), view));
+        let up = cross(view, right);
+        point += LANTERN_RADIUS_M * (right * input.color.x + up * input.color.y);
+    }
+    let scale = 1.0 - point.z / scene.drone_camera.x;
+    let clip_xy = (point.xy / scene.camera_and_view_m.zw) * 2.0;
     output.position = vec4<f32>(
         clip_xy * boat_target.clip_scale_offset.xy + scale * boat_target.clip_scale_offset.zw,
         scale - scene.drone_camera.y, scale,
@@ -46,13 +53,13 @@ fn vertex_boat_sprite(input: BoatVertexInput) -> BoatSpriteOutput {
     let hull = input.color.z >= 0.0;
     output.coverage = select(input.coverage_or_projected_sheer_m, 1.0, hull);
     output.projected_sheer_m = select(0.0, input.coverage_or_projected_sheer_m, hull);
-    output.view_offset_m = input.position_m.xy / scale;
+    output.view_offset_m = point.xy / scale;
     let css_view_height_px = scene.css_view_height_px_and_padding.x;
     output.css_position_px = (vec2<f32>(0.5, -0.5) * clip_xy / scale + 0.5) * vec2<f32>(
         css_view_height_px * scene.camera_and_view_m.z / scene.camera_and_view_m.w,
         css_view_height_px,
     );
-    output.world_position_m = input.position_m;
+    output.world_position_m = point;
     return output;
 }
 
@@ -94,7 +101,7 @@ fn boat_illumination(input: BoatSpriteOutput, normal: vec3<f32>) -> vec3<f32> {
     let boat_shadow = vec2<f32>(boat_shadow_transmittance(receiver_m, 0u), boat_shadow_transmittance(receiver_m, 1u));
     return fragment_surface_light(receiver, landform_shadow_transmittance(receiver), boat_shadow, response,
         ambient, sampled_ground_bounce_conditions(surface_position_m), vec4<f32>(1.0), 1.0)
-        + lightning_matte_light(receiver, normal);
+        + lightning_matte_light(receiver, normal) + lantern_matte_light(receiver, normal);
 }
 
 struct SailDepth {
@@ -144,7 +151,12 @@ fn shade_boat_sprite(
     let cross_normal = normalize(cross(dpdy(input.world_position_m), dpdx(input.world_position_m)));
     let view = vec3<f32>(-input.world_position_m.xy, scene.drone_camera.x - input.world_position_m.z);
     let normal = select(cross_normal, -cross_normal, dot(cross_normal, view) < 0.0);
-    let texel = textureSample(boat_texture, boat_sampler, input.color.xy);
+    let paint = textureSample(boat_texture, boat_sampler, input.color.xy);
+    // Perspective interpolation can round a constant shade across its exact value.
+    let fixture = input.color.z < -1.5;
+    let flame = input.color.z < -2.5;
+    let texel = select(paint, vec4<f32>(0.12, 0.10, 0.08, 1.0), fixture);
+    if flame && dot(input.color.xy, input.color.xy) > 1.0 { discard; }
     if hidden_by_surface(input) {
         discard;
     }
@@ -154,7 +166,7 @@ fn shade_boat_sprite(
     // Negative state carries cloth shading; nonnegative state carries hull damage.
     var color = texel.rgb / max(texel.a, 1e-6);
     if input.color.z < 0.0 {
-        color *= -input.color.z;
+        color *= select(-input.color.z, 1.0, fixture);
         if IS_SAIL {
             let height = clamp((1404.0 - input.color.y * 1536.0) / (1404.0 - 985.0), 0.0, 1.0);
             color *= mix(0.3, 1.0, height);
@@ -169,7 +181,12 @@ fn shade_boat_sprite(
         color = mix(color, vec3<f32>(gray), 0.7) * 0.65;
     }
     let adaptation = field_adaptation(input.css_position_px);
-    let stimulus = color * boat_illumination(input, normal);
+    var stimulus: vec3<f32>;
+    if flame {
+        stimulus = LANTERN_COLOR * (-input.color.z - 3.0);
+    } else {
+        stimulus = color * boat_illumination(input, normal);
+    }
     if VISION_INTERMEDIATE {
         boat_vision_auxiliary = vision_auxiliary(stimulus, 1.0);
     }

@@ -49,7 +49,7 @@ const INITIAL_VERTEX_CAPACITY: usize = 32768;
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(crate) struct Vertex {
-    position: [f32; 3],
+    pub(crate) position: [f32; 3],
     color: [f32; 3],
     coverage_or_projected_sheer_m: f32,
 }
@@ -504,7 +504,9 @@ impl BoatSprites {
         camera_height_m: f32,
         scene_footprint_m: f32,
         time_seconds: f64,
+        draw_lanterns: bool,
     ) -> bool {
+        let mut lights = Vec::new();
         let (vertices, batches) = sprite_vertices(
             scenes,
             cloth,
@@ -516,6 +518,7 @@ impl BoatSprites {
             camera_height_m,
             scene_footprint_m,
             time_seconds,
+            draw_lanterns.then_some(&mut lights),
         );
         let conditions = game::world_celestial_conditions(world_geometry, time_seconds, camera_m);
         let directions = game::celestial_directions_at_height(
@@ -542,8 +545,23 @@ impl BoatSprites {
             &batches,
             &self.bind_groups,
         );
+        let lanterns_resized = self.shadows.encode_lanterns(
+            device,
+            queue,
+            encoder,
+            &self.vertex_buffer,
+            &self.indices,
+            &vertices,
+            &batches,
+            &self.bind_groups,
+            &lights,
+            rapier2d_f64::glamx::Vec2::new(
+                crate::view_width_m(output_size.0 as f32 / output_size.1 as f32, view_height_m),
+                view_height_m,
+            ),
+        );
         self.prepared = Some((vertices, batches));
-        resized
+        resized || lanterns_resized
     }
 
     fn upload_geometry(
@@ -611,6 +629,7 @@ impl BoatSprites {
                 camera_height_m,
                 scene_footprint_m,
                 time_seconds,
+                None,
             )
         });
         let Some(rect) = occupied_rect(&vertices, output_size, view_height_m, camera_height_m)
@@ -986,6 +1005,7 @@ pub(crate) fn sprite_vertices(
     camera_height_m: f32,
     scene_footprint_m: f32,
     time_seconds: f64,
+    mut lights: Option<&mut Vec<crate::lantern::LanternSource>>,
 ) -> (Vec<Vertex>, Vec<SpriteBatch>) {
     let mut vertices = Vec::new();
     let mut batches: Vec<SpriteBatch> = Vec::new();
@@ -993,7 +1013,7 @@ pub(crate) fn sprite_vertices(
     // Authored deck details keep their local order; distinct coplanar boats
     // break depth ties by persistent identity.
     ordered.sort_by(|(a, _), (b, _)| a.id.cmp(&b.id));
-    for (scene, &cloth) in ordered {
+    for (boat_index, (scene, &cloth)) in ordered.into_iter().enumerate() {
         let state = if scene.wreck {
             1.0
         } else if scene.recently_damaged {
@@ -1033,7 +1053,55 @@ pub(crate) fn sprite_vertices(
             cloth,
         );
         let rigging = hull.len() + rigging.start..hull.len() + rigging.end;
-        for (local_index, sprite) in hull.into_iter().chain(mesh).chain(sock).enumerate() {
+        let mut fixture = Vec::new();
+        if let Some(lights) = lights.as_deref_mut().filter(|_| !scene.wreck) {
+            let conditions =
+                game::world_celestial_conditions(world_geometry, time_seconds, center_m);
+            let directions = game::celestial_directions_at_height(
+                world_geometry,
+                game::celestial_orbit(conditions),
+                conditions,
+                0.0,
+            );
+            let intensity = crate::lantern::lantern_intensity_cd(world_geometry, directions.0[2]);
+            if intensity > 0.0 {
+                let seed = scene.id.as_ref().map_or(boat_index as u64, |id| {
+                    id.bytes()
+                        .fold(0_u64, |a, b| a.wrapping_mul(1099511628211) ^ u64::from(b))
+                });
+                let (flicker, displacement) = crate::lantern::lantern_flicker(time_seconds, seed);
+                let intensity = intensity * flicker;
+                fixture = crate::lantern::lantern_mesh(scene, intensity, displacement);
+                let flame = fixture.last().unwrap();
+                let (offset, height) =
+                    tilted_by_deck(flame.position_m - center_m, flame.height_m, pose.deck_slope);
+                let relative = center_offset_m + offset;
+                let axis = forward.normalize();
+                let across = Vector::new(-axis.y, axis.x);
+                let half_beam = scene
+                    .hull_m
+                    .iter()
+                    .map(|point| (*point - center_m).dot(across).abs())
+                    .fold(0.0, f32::max);
+                let height_m = pose.sheer_m + height;
+                lights.push(crate::lantern::LanternSource {
+                    position_and_intensity: [relative.x, relative.y, height_m, intensity],
+                    cockpit_height_flux_and_spread: crate::lantern::cockpit_light(
+                        height_m,
+                        intensity,
+                        forward.length(),
+                        half_beam,
+                    ),
+                });
+            }
+        }
+        for (local_index, sprite) in hull
+            .into_iter()
+            .chain(mesh)
+            .chain(sock)
+            .chain(fixture)
+            .enumerate()
+        {
             let quads = rigging.contains(&local_index);
             let index = vertices.len() as u32;
             if let Some(batch) = batches.last_mut().filter(|batch| {

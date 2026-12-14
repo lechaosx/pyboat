@@ -155,6 +155,7 @@ pub struct BoatShadowMaps {
     coverage_sampler: wgpu::Sampler,
     coverage_smear_sampler: wgpu::Sampler,
     coverage_used: bool,
+    lanterns: crate::lantern_maps::LanternMaps,
 }
 
 // The Sun's coverage map: the whole mip chain, each level as a render target,
@@ -167,7 +168,7 @@ struct Coverage {
 }
 
 impl BoatShadowMaps {
-    pub const SCENE_LAYOUT_ENTRIES: [wgpu::BindGroupLayoutEntry; 5] = [
+    pub const SCENE_LAYOUT_ENTRIES: [wgpu::BindGroupLayoutEntry; 9] = [
         wgpu::BindGroupLayoutEntry {
             binding: 9,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -210,6 +211,10 @@ impl BoatShadowMaps {
             ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
         },
+        crate::lantern_maps::LanternMaps::ENTRIES[0],
+        crate::lantern_maps::LanternMaps::ENTRIES[1],
+        crate::lantern_maps::LanternMaps::ENTRIES[2],
+        crate::lantern_maps::LanternMaps::ENTRIES[3],
     ];
 
     pub fn new(device: &wgpu::Device) -> Self {
@@ -407,6 +412,7 @@ impl BoatShadowMaps {
             coverage_sampler,
             coverage_smear_sampler,
             coverage_used: false,
+            lanterns: crate::lantern_maps::LanternMaps::new(device, &input_layout),
         }
     }
 
@@ -510,7 +516,42 @@ impl BoatShadowMaps {
         }
     }
 
-    pub fn scene_entries(&self) -> [wgpu::BindGroupEntry<'_>; 5] {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_lanterns(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        vertex_buffer: &wgpu::Buffer,
+        index_buffer: &wgpu::Buffer,
+        vertices: &[crate::boat_sprites::Vertex],
+        batches: &[crate::boat_sprites::SpriteBatch],
+        images: &[wgpu::BindGroup],
+        lights: &[crate::lantern::LanternSource],
+        view_size: Vec2,
+    ) -> bool {
+        self.lanterns.encode(
+            device,
+            queue,
+            encoder,
+            &self.pipeline,
+            vertex_buffer,
+            index_buffer,
+            vertices,
+            batches,
+            images,
+            lights,
+            view_size,
+        )
+    }
+
+    pub fn scene_entries(&self) -> [wgpu::BindGroupEntry<'_>; 9] {
+        let [
+            lantern_sources,
+            lantern_atlas,
+            lantern_cells,
+            lantern_sampler,
+        ] = self.lanterns.scene_entries();
         [
             wgpu::BindGroupEntry {
                 binding: 9,
@@ -532,6 +573,10 @@ impl BoatShadowMaps {
                 binding: 16,
                 resource: wgpu::BindingResource::Sampler(&self.coverage_smear_sampler),
             },
+            lantern_sources,
+            lantern_atlas,
+            lantern_cells,
+            lantern_sampler,
         ]
     }
 }

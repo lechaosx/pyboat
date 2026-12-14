@@ -17,6 +17,8 @@ const SCENE_COMPONENTS: &[&str] = &[
     "src/shader/components/lighting.wgsl",
     "src/shader/components/boat-shadows.wgsl",
     "src/shader/components/lightning.wgsl",
+    "src/shader/components/lantern-photometry.wgsl",
+    "src/shader/components/lantern.wgsl",
     "src/shader/components/terrain.wgsl",
     "src/shader/components/ocean-waves.wgsl",
     "src/shader/components/water-materials.wgsl",

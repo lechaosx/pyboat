@@ -4,6 +4,8 @@ use std::{env, fs, path::PathBuf};
 mod boat_depth_tests;
 #[cfg(test)]
 mod boat_lighting_tests;
+#[cfg(test)]
+mod lantern_tests;
 
 use browser::{
     ADAPTING_FIELD_TEXELS, AdaptingField, BakedSurface, BakedSurfaceFrame, BakedSurfacePass,
@@ -274,6 +276,10 @@ impl CaptureFields {
                 browser::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[2],
                 browser::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[3],
                 browser::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[4],
+                browser::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[5],
+                browser::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[6],
+                browser::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[7],
+                browser::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[8],
                 WaveTiles::SCENE_LAYOUT_ENTRIES[0],
                 WaveTiles::SCENE_LAYOUT_ENTRIES[1],
                 WaveTiles::SCENE_LAYOUT_ENTRIES[2],
@@ -524,6 +530,10 @@ impl CaptureFields {
             boat_sun_coverage,
             boat_sun_coverage_sampler,
             boat_sun_coverage_smear_sampler,
+            lantern_sources,
+            lantern_atlas,
+            lantern_cells,
+            lantern_sampler,
         ] = boat_shadows
             .unwrap_or(&self.empty_boat_shadows)
             .scene_entries();
@@ -569,6 +579,10 @@ impl CaptureFields {
                     boat_sun_coverage,
                     boat_sun_coverage_sampler,
                     boat_sun_coverage_smear_sampler,
+                    lantern_sources,
+                    lantern_atlas,
+                    lantern_cells,
+                    lantern_sampler,
                     wave_tiles.scene_entries()[0].clone(),
                     wave_tiles.scene_entries()[1].clone(),
                     wave_tiles.scene_entries()[2].clone(),
@@ -2801,6 +2815,7 @@ fn render_world(
             capture_camera(options)?.height_m,
             visual_pixel_footprint_m(options.view_height_m, options.height),
             options.world_time_seconds,
+            !options.boat_hull_only,
         );
     }
     let empty_shadows = browser::BoatShadowMaps::new(device);
