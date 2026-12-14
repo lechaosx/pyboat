@@ -18,6 +18,12 @@ use wtransport::{ClientConfig, Connection, Identity};
 // whatever the join timing.
 const MATCH_SEED: u64 = 42;
 
+// Tests that run the server on the test's own runtime start with the clock
+// paused. It then advances only while every task waits, so on a busy machine
+// the server's ticks cannot outrun the clients, and deadlines count server
+// ticks rather than wall-clock time. A server on another runtime or in another
+// process keeps real time, which a paused clock would race past.
+
 struct TestServer {
     address: std::net::SocketAddr,
     certificate_hash: Sha256Digest,
@@ -157,7 +163,7 @@ fn close(client: &TestClient) {
     client.connection.close(0_u32.into(), b"test complete");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn leaving_detaches_the_boat_keeps_the_wreck_and_allows_a_new_join() {
     let server = start_server();
     let (client, _) = connect(&server).await;
@@ -222,7 +228,7 @@ async fn leaving_detaches_the_boat_keeps_the_wreck_and_allows_a_new_join() {
     server.task.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn concurrent_connections_receive_distinct_ids_and_one_match_configuration() {
     let server = start_server();
     let (first, first_welcome) = connect(&server).await;
@@ -255,7 +261,7 @@ async fn concurrent_connections_receive_distinct_ids_and_one_match_configuration
     server.task.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn server_welcome_propagates_selected_cylindrical_world_geometry() {
     let world_geometry = WorldGeometry::new(80_000.0, 40_000.0).unwrap();
     let server = start_server_with_world_geometry(world_geometry);
@@ -274,7 +280,7 @@ async fn server_welcome_propagates_selected_cylindrical_world_geometry() {
     server.task.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn server_runs_an_authoritative_match_and_removes_disconnected_boats() {
     let server = start_server();
     let (first, _) = connect(&server).await;
@@ -360,7 +366,7 @@ async fn server_runs_an_authoritative_match_and_removes_disconnected_boats() {
     server.task.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn snapshots_are_complete_current_interest_sets() {
     let server = start_server();
     let mut clients = Vec::new();
@@ -419,7 +425,7 @@ async fn snapshots_are_complete_current_interest_sets() {
     server.task.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn server_clamps_viewport_interest_to_prediction_minimum() {
     let server = start_server();
     let mut clients = Vec::new();
@@ -469,7 +475,7 @@ async fn server_clamps_viewport_interest_to_prediction_minimum() {
     server.task.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stale_viewport_stream_cannot_overwrite_a_newer_update() {
     let server = start_server();
     let mut clients = Vec::new();
@@ -536,7 +542,7 @@ async fn stale_viewport_stream_cannot_overwrite_a_newer_update() {
     server.task.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn input_backlog_keeps_only_the_newest_quarter_second() {
     let server = start_server();
     let (client, _) = connect(&server).await;
@@ -574,7 +580,7 @@ async fn input_backlog_keeps_only_the_newest_quarter_second() {
     server.task.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn unfinished_reliable_stream_does_not_block_input_datagrams() {
     let server = start_server();
     let (client, _) = connect(&server).await;
@@ -612,7 +618,7 @@ async fn unfinished_reliable_stream_does_not_block_input_datagrams() {
     server.task.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reset_reliable_stream_does_not_block_later_viewport_updates() {
     let server = start_server();
     let mut clients = Vec::new();
@@ -662,7 +668,7 @@ async fn reset_reliable_stream_does_not_block_later_viewport_updates() {
     server.task.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn server_rejects_client_messages_larger_than_one_kibibyte() {
     let server = start_server();
     let (client, _) = connect(&server).await;
@@ -674,7 +680,7 @@ async fn server_rejects_client_messages_larger_than_one_kibibyte() {
     server.task.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn unsupported_reliable_protocol_version_closes_the_session() {
     let server = start_server();
     let (client, _) = connect(&server).await;
@@ -693,7 +699,7 @@ async fn unsupported_reliable_protocol_version_closes_the_session() {
     server.task.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn failed_session_does_not_consume_player_identity() {
     let server = start_server();
     let endpoint = client_endpoint(server.certificate_hash.clone());
@@ -714,7 +720,7 @@ async fn failed_session_does_not_consume_player_identity() {
     server.task.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shutdown_signal_stops_server_and_closes_connections() {
     let (endpoint, certificate_hash) = server_endpoint();
     let address = endpoint.local_addr().unwrap();
@@ -857,7 +863,7 @@ async fn sigterm_gracefully_stops_the_server_process() {
     tokio::fs::remove_dir_all(directory).await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn connection_starts_as_spectator_without_spawning_a_boat() {
     let server = start_server();
     let (client, _) = connect_spectator(&server).await;
