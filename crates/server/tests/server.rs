@@ -426,56 +426,6 @@ async fn snapshots_are_complete_current_interest_sets() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn server_clamps_viewport_interest_to_prediction_minimum() {
-    let server = start_server();
-    let mut clients = Vec::new();
-    for _ in 0..5 {
-        clients.push(connect(&server).await.0);
-    }
-    let (registered_tick, _, _) = next_snapshot(&clients[4]).await;
-
-    let cases: &[(f32, &[&str], &[&str])] = &[
-        (
-            10.0,
-            &["player-1", "player-2"],
-            &["player-3", "player-4", "player-5"],
-        ),
-        (1.0, &["player-1"], &["player-3", "player-4", "player-5"]),
-    ];
-    for (index, (radius, required_ids, forbidden_ids)) in cases.iter().enumerate() {
-        let viewport = encode_client_message(&ClientMessage::Viewport {
-            sequence: index as i64 + 1,
-            radius: *radius,
-            spectator_target: None,
-        })
-        .unwrap();
-        send_reliable(&clients[0].connection, &viewport).await;
-        timeout(Duration::from_secs(1), async {
-            loop {
-                let (tick, boats, _) = next_snapshot(&clients[0]).await;
-                let ids = boats
-                    .iter()
-                    .map(|boat| boat.id.as_str())
-                    .collect::<Vec<_>>();
-                if tick >= registered_tick
-                    && required_ids.iter().all(|id| ids.contains(id))
-                    && forbidden_ids.iter().all(|id| !ids.contains(id))
-                {
-                    break;
-                }
-            }
-        })
-        .await
-        .unwrap();
-    }
-
-    for client in &clients {
-        close(client);
-    }
-    server.task.abort();
-}
-
-#[tokio::test(start_paused = true)]
 async fn stale_viewport_stream_cannot_overwrite_a_newer_update() {
     let server = start_server();
     let mut clients = Vec::new();

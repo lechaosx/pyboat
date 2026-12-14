@@ -1741,6 +1741,17 @@ mod tests {
     }
 
     #[test]
+    fn viewport_interest_never_shrinks_below_the_physics_bubble() {
+        let world = WorldGeometry::new(8_000.0, 8_000.0).unwrap();
+        let game_match = game_match_with_boats(world, &[Vector::ZERO, Vector::new(5.0, 0.0)]);
+
+        let mut session = session_for("player-1");
+        session.set_viewport(1, 1.0, None);
+
+        assert_eq!(session.visible_boats(&game_match), vec![0, 1]);
+    }
+
+    #[test]
     fn spectator_target_controls_interest_but_never_an_alive_players_camera() {
         let world = WorldGeometry::new(8_000.0, 8_000.0).unwrap();
         let mut game_match = game_match_with_boats(world, &[Vector::ZERO, Vector::new(400.0, 0.0)]);
