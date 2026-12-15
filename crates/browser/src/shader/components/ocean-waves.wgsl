@@ -707,6 +707,30 @@ fn stirred_fine_sediment_g_m3(availability: f32, orbital_speed_m_s: f32, depth_m
     );
 }
 
+// The slope variance of each octave the wave tiles draw, then that of the
+// octaves no layer resolves, as `decorative_water_normal_sample` shares Cox
+// and Munk's total among them.
+fn short_wave_slope_variances(
+    wind_speed_m_s: f32,
+    peak_wavelength_m: f32,
+    slope_budget: f32,
+) -> vec2<f32> {
+    let total = cox_munk_slope_variance(wind_speed_m_s);
+    let phillips_octave_variance = (total.x + total.y)
+        / log2(peak_wavelength_m / GRAVITY_CAPILLARY_WAVELENGTH_M);
+    let octaves = wave_tile_octaves();
+    // The octaves a tier skips take the drawn octaves' share, as a tier that
+    // draws them would give them, and stay unresolved.
+    let unresolved = phillips_octave_variance * octaves.x;
+    let octave_variance = phillips_octave_variance * clamp(
+        (slope_budget - unresolved)
+            / max(phillips_octave_variance * (octaves.y + octaves.z), 1.0e-20),
+        0.0,
+        1.0,
+    );
+    return vec2<f32>(octave_variance, unresolved);
+}
+
 // Short waves the wave modes leave out. In Phillips' (1958) saturation range
 // each octave of wavelength holds equal slope variance, so each octave
 // carries an equal share of Cox and Munk's total over the octaves from the
@@ -729,20 +753,9 @@ fn decorative_water_normal_sample(
     slope_budget: f32,
 ) -> DecorativeWaterSample {
     var sample = DecorativeWaterSample(vec2<f32>(0.0), vec3<f32>(0.0), 0.0);
-    let total = cox_munk_slope_variance(wind_speed_m_s);
-    let phillips_octave_variance = (total.x + total.y)
-        / log2(peak_wavelength_m / GRAVITY_CAPILLARY_WAVELENGTH_M);
-    let octaves = wave_tile_octaves();
-    // The octaves a tier skips take the drawn octaves' share, as a tier that
-    // draws them would give them, and stay unresolved.
-    let unresolved = phillips_octave_variance * octaves.x;
-    let octave_variance = phillips_octave_variance * clamp(
-        (slope_budget - unresolved)
-            / max(phillips_octave_variance * (octaves.y + octaves.z), 1.0e-20),
-        0.0,
-        1.0,
-    );
-    sample.short_wave_slope_variance = unresolved + octave_variance * octaves.z;
+    let short_waves = short_wave_slope_variances(wind_speed_m_s, peak_wavelength_m, slope_budget);
+    let octave_variance = short_waves.x;
+    sample.short_wave_slope_variance = short_waves.y + octave_variance * wave_tile_octaves().z;
     if material_feature_visibility().w <= 0.0 {
         return sample;
     }
