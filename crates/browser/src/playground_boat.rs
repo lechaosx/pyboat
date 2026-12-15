@@ -9,6 +9,21 @@ use simulation::{
 
 use crate::{BoatScene, Windsock, boat_scene, player_motion_intent};
 
+#[cfg(target_arch = "wasm32")]
+mod controller_lab;
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn canvas_policy(id: &str) -> Option<CanvasPolicy> {
+    match id {
+        "angle-canvas" => Some(CanvasPolicy::AngleThenCanvas),
+        "strict" => Some(CanvasPolicy::Strict),
+        "tapered" => Some(CanvasPolicy::Tapered),
+        "strict-hold-side" => Some(CanvasPolicy::StrictHoldSide),
+        "strict-retained-side" => Some(CanvasPolicy::StrictRetainedSide),
+        _ => None,
+    }
+}
+
 pub struct PlaygroundBoat {
     simulation: SharedSimulation,
     pub(crate) geometry: WorldGeometry,

@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PyBoat · Controller Lab</title>
+  <link rel="stylesheet" href="./atlas.css">
+  <script type="module" src="./atlas.mjs"></script>
+</head>
+<body>
+  <main>
+    <header class="top">
+      <div>
+        <a href="../">Back to playground</a>
+        <h1>Controller Lab</h1>
+        <p class="subtitle">Compare the current dinghy controllers’ sail trim, loads, and motion.</p>
+      </div>
+      <nav aria-label="Controller Lab sections">
+        <a href="#comparison">Controller comparison</a>
+        <a href="#replay">Held input</a>
+        <a href="#method">Data &amp; method</a>
+      </nav>
+    </header>
+
+    <section class="lab" id="comparison" aria-labelledby="comparison-heading">
+      <header class="lab-heading">
+        <h2 id="comparison-heading">Controller comparison</h2>
+        <p>Each map compares sail settings and loads across a square of boat-relative intents. Up requests forward drive, down requests reverse, and left is positive turn. Hover or tap a plot to inspect a point. Use the arrow keys or Home on a focused plot.</p>
+      </header>
+      <div id="comparison-setup" hidden>
+        <div class="setup-row setup-head" aria-hidden="true">
+          <strong>A</strong><span>Link</span><strong>B</strong>
+        </div>
+      </div>
+      <p class="setup-hint" id="link-hint" hidden>Linking copies A to B. Changes on either side then apply to both.</p>
+      <p class="status" id="status" role="status">Preparing controller maps…</p>
+      <div id="comparison-results" hidden>
+        <div class="comparison-tools">
+          <div class="probe comparison-probe">
+            <h3>Selected intent</h3>
+            <output id="intent" aria-live="off"></output>
+            <span id="probe-announcement" class="visually-hidden" role="status"></span>
+          </div>
+          <button id="add-measurement" type="button">Add measurement</button>
+        </div>
+        <div id="measurement-rows"></div>
+      </div>
+    </section>
+
+    <section class="lab" id="replay" aria-labelledby="replay-heading">
+      <header class="lab-heading">
+        <h2 id="replay-heading">Held-input replays</h2>
+        <p>Run the playground simulation for 24 seconds in fixed wind and still, deep water. The same input mapping keeps a held world stick fixed on screen and held keys relative to the boat as it turns.</p>
+      </header>
+      <div class="replay-controls">
+        <label>Replay scenario
+          <select id="replay-scenario">
+            <option value="comparison">Current A/B comparison</option>
+            <option value="dinghy-beam-left">Dinghy · port beam, full left</option>
+          </select>
+        </label>
+        <label id="replay-input-control" hidden>Held input <select id="replay-input" disabled></select></label>
+        <button id="replay-run" type="button" disabled>Run replay</button>
+      </div>
+      <div class="replay-controls" id="replay-scrub" hidden>
+        <div class="replay-time">
+          <label for="replay-cursor">Time</label> <output id="replay-time" for="replay-cursor" aria-live="off">0 s</output>
+          <input id="replay-cursor" type="range" min="0" max="96" value="0" aria-valuetext="0 seconds">
+        </div>
+      </div>
+      <p id="replay-status" role="status"></p>
+      <div id="replay-charts"></div>
+    </section>
+
+    <section class="lab" id="method" aria-labelledby="method-heading">
+      <header class="lab-heading"><h2 id="method-heading">Data &amp; method</h2></header>
+      <div class="method">
+        <div>
+          <h3>Reading the plots</h3>
+          <p>Wind bearing is where the wind comes from, with port positive. Positive lateral force and heading change also point to port. Replay drift is measured across the starting heading. Canvas is the exposed sail fraction.</p>
+        </div>
+        <div>
+          <h3>How the loads are sampled</h3>
+          <p>Every map cell starts with a centered boom and rudder, full canvas, and fresh controller memory. Loads are evaluated at the requested trim, rudder angle, and canvas within the rig’s travel limits. A released boom is sampled at its starting angle. In a replay, the boat moves, the rig takes time to respond, and the controller retains its memory.</p>
+        </div>
+      </div>
+      <p class="data-links"><a id="sampler-schema">Sampler schema</a></p>
+    </section>
+  </main>
+  <template id="measurement-template">
+    <section class="measurement">
+      <div class="measurement-controls">
+        <label class="metric">Measurement <select></select></label>
+        <button class="remove-measurement" type="button">Remove</button>
+      </div>
+      <div class="measurement-content">
+        <div class="panels"></div>
+        <div class="legend">
+          <div class="shared-scale">
+            <div class="legend-title">Shared A/B scale</div>
+            <div class="ramp"></div>
+            <div class="ticks"></div>
+          </div>
+          <div class="difference-scale">
+            <div class="legend-title">Difference · B minus A</div>
+            <div class="ramp"></div>
+            <div class="ticks"></div>
+          </div>
+          <div class="missing"><i aria-hidden="true"></i><span>Released or unavailable</span></div>
+        </div>
+      </div>
+    </section>
+  </template>
+  <template id="card-template">
+    <article class="card">
+      <header class="card-header">
+        <h3></h3>
+      </header>
+      <div class="plot">
+        <span class="axis forward">+1 · Forward</span>
+        <span class="axis left">+1<span>Left</span></span>
+        <div class="intent-grid" tabindex="0" role="img">
+          <canvas aria-hidden="true"></canvas>
+          <span class="crosshair" aria-hidden="true" hidden></span>
+        </div>
+        <span class="axis right">−1<span>Right</span></span>
+        <span class="axis reverse">−1 · Reverse</span>
+      </div>
+    </article>
+  </template>
+</body>
+</html>

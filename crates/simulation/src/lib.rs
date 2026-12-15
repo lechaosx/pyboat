@@ -1653,6 +1653,46 @@ impl SharedSimulation {
         self.step_and_collect_contacts(substeps, environments, &torques)
     }
 
+    /// Places the isolated playground boat at a diagnostic pose and measures
+    /// its external loads without advancing time.
+    #[cfg(feature = "playground")]
+    pub fn sample_playground_loads(
+        &mut self,
+        motion: BoatMotion,
+        environment: Environment,
+        exposed_sail_area_m2: f64,
+    ) -> [[f64; 3]; 2] {
+        assert_eq!(self.boats.len(), 1);
+        let entry = &self.boats[0];
+        let boat = entry.boat;
+        let parameters = BoatParameters {
+            sail_area_m2: exposed_sail_area_m2,
+            ..entry.parameters
+        };
+        restore_motion(&boat, parameters, motion, &mut self.world.bodies);
+        apply_boat_forces(
+            &mut self.world,
+            parameters,
+            boat,
+            environment,
+            ActuatorTorques::default(),
+        );
+        let origin = self.world.bodies[boat.hull.body].translation();
+        let load = |handle| {
+            let body: &RigidBody = &self.world.bodies[handle];
+            let force = body.user_force();
+            [
+                force.x,
+                force.y,
+                body.user_torque() + (body.center_of_mass() - origin).perp_dot(force),
+            ]
+        };
+        let sail = load(boat.sail);
+        let hull = load(boat.hull.body);
+        let rudder = load(boat.rudder);
+        [sail, std::array::from_fn(|i| sail[i] + hull[i] + rudder[i])]
+    }
+
     #[cfg(feature = "playground")]
     pub fn advance_playground_boat(
         &mut self,

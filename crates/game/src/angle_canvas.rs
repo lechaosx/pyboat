@@ -37,6 +37,19 @@ impl DinghyCanvas {
         forward: f64,
         exposed_canvas: f64,
     ) -> (Option<f64>, f64) {
+        let (_, motor, canvas) =
+            self.target_details(parameters, motion, environment, forward, exposed_canvas);
+        (motor, canvas)
+    }
+
+    pub fn target_details(
+        &mut self,
+        parameters: BoatParameters,
+        motion: BoatMotion,
+        environment: Environment,
+        forward: f64,
+        exposed_canvas: f64,
+    ) -> (Option<f64>, Option<f64>, f64) {
         let wind = Rotation::new(-motion.angle_rad)
             .transform_vector(environment.true_wind_velocity_m_s - motion.velocity_m_s);
         let mut trim = if self.policy == CanvasPolicy::StrictRetainedSide {
@@ -101,7 +114,7 @@ impl DinghyCanvas {
                 _ => trim.canvas,
             };
         }
-        (motor_angle, trim.canvas)
+        (trim.angle_rad, motor_angle, trim.canvas)
     }
 }
 

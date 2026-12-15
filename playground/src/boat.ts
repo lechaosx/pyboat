@@ -5,6 +5,8 @@ import {
   playground_lantern_layout,
 } from "browser/playground";
 
+import { canvasPolicies } from "./canvas-policies.ts";
+
 export const lanternLayoutEntries: GPUBindGroupLayoutEntry[] = [
   { binding: 17, visibility: 2, buffer: { type: "read-only-storage" } },
   { binding: 18, visibility: 2, texture: { sampleType: "depth" } },
@@ -54,14 +56,9 @@ export class DrivingBoat {
         <option value="-90">Beam reach (starboard wind)</option>
         <option value="180">Headwind</option>
       </select></label>
-      <label for="boat-sailor">Sailor <select id="boat-sailor" aria-describedby="boat-policy-help">
-        <option value="angle-canvas">Angle then canvas</option>
-        <option value="strict">Strict canvas cap</option>
-        <option value="tapered">Tapered canvas cap</option>
-        <option value="strict-hold-side">Strict cap + hold side</option>
-        <option value="strict-retained-side">Strict cap + retained side</option>
-      </select></label>
+      <label for="boat-sailor">Sailor <select id="boat-sailor" aria-describedby="boat-policy-help"></select></label>
       <p id="boat-policy-help"></p>
+      <p><a href="./controller-lab/">Compare sailors in the Controller Lab</a></p>
       <label><input id="boat-follow" type="checkbox" checked> Follow boat / drive with pointer</label>
       <p>W/S power · A/D turn · gamepad or drag to steer toward a world direction. Disable follow to pan.</p>
       <p>Driving uses real time; pause remains available.</p>
@@ -70,6 +67,7 @@ export class DrivingBoat {
     this.readout = this.element.querySelector<HTMLElement>("#boat-readout")!;
     this.message = this.element.querySelector<HTMLElement>("#boat-message")!;
     this.sailor = this.element.querySelector<HTMLSelectElement>("#boat-sailor")!;
+    this.sailor.append(...Object.entries(canvasPolicies).map(([id, { label }]) => new Option(label, id)));
     this.heading = this.element.querySelector<HTMLSelectElement>("#boat-heading")!;
     this.policyHelp = this.element.querySelector<HTMLElement>("#boat-policy-help")!;
     this.restart = this.element.querySelector<HTMLButtonElement>("#boat-restart")!;
@@ -138,13 +136,7 @@ export class DrivingBoat {
   private applyCanvasPolicy(): void {
     const policy = this.sailor.value;
     this.driver?.set_canvas_policy(policy);
-    this.policyHelp.textContent = {
-      "angle-canvas": "Changes sail angle first and gathers canvas when angle alone cannot give the requested drive.",
-      strict: "Gathers canvas to reserve enough torque to move or hold the loaded boom.",
-      tapered: "Gathers progressively as the sailor pushes harder against the loaded boom.",
-      "strict-hold-side": "Keeps the boom on its current side while backing close to headwind when that side can still drive astern.",
-      "strict-retained-side": "Keeps the chosen side while backing. Switches when only the other side can drive astern.",
-    }[policy]!;
+    this.policyHelp.textContent = canvasPolicies[policy]!.description;
   }
   private spawn(world: BoatWorld, center: [number, number], heading: number, paused: boolean): void {
     try {

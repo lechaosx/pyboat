@@ -45,7 +45,9 @@ the world and tuning its appearance; it needs no backend.
 relative to the wind and compare the sail-canvas experiments with keyboard,
 gamepad, or a draggable pointer stick. Repeat start restores the starting
 course, position, and weather clock. Driving uses real time or pause. Removing
-the boat restores the clock controls.
+the boat restores the clock controls. Open the Controller Lab at
+`/playground/controller-lab/` from “Drive a boat” to compare the same sailors
+with fixed-pose maps and held-input replays.
 
 For GitHub Pages and backend deployment, follow the
 [hosting setup](crates/server/README.md#hosting).
