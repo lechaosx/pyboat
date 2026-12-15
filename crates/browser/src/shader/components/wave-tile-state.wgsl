@@ -25,7 +25,7 @@ struct WaveTileLayer {
 struct WaveTileUniforms {
     layers: array<WaveTileLayer, WAVE_TILE_LAYERS>,
     // Seconds into the clock's loop, the loop's period, the sea-level pixel
-    // footprint, then padding.
+    // footprint, then the sustained wind's speed at the view centre.
     clock: vec4<f32>,
     // The wind's direction at the view centre, then the wavenumber of the
     // spectrum's peak, then the alignment of `wave_tile_spreading` beyond

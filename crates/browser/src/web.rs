@@ -35,19 +35,20 @@ use wgpu::CurrentSurfaceTexture;
 use crate::frame_queue::FrameQueue;
 use crate::{
     AdaptationClock, AdaptingField, BAKED_SURFACE_SHADER, BakedSurface, BakedSurfaceFrame,
-    BakedSurfacePass, BakedSurfaceResize, BakedSurfaceTextures, BoatScene, BoatSprites,
-    ClothPresentation, DEFAULT_VIEW_HEIGHT_M, DroneCamera, ENVIRONMENT_FIELD_LAYERS,
-    ENVIRONMENT_FIELD_SHADER, ENVIRONMENT_FIELD_TEXTURE_TEXELS, FieldGridHistory, FieldGridTuning,
-    FieldGrids, FramePacer, GraphicsSettings, LANDFORM_HORIZON_LAYER, LANDFORM_HORIZON_SHADER,
-    MAX_SERVER_MESSAGE_BYTES, MultiplayerClient, OCCLUDER_FIELD_LAYERS, OCCLUDER_FIELD_SHADER,
-    OCCLUDER_FIELD_TEXELS, OCCLUDER_FIELD_TEXTURE_LAYERS, OCEAN_WAVE_BAND_ROTATION_ROWS,
-    ResolutionController, SCENE_SHADER, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, TerrainCache,
-    TerrainCachePass, TerrainDepth, UpscaleTargets, Upscaler, ViewCloudMotion, WAVE_GRID_LAYER,
-    WaveTiles, append_reliable_server_message_chunk, baked_surface_sizes,
-    bounded_canvas_dimensions, cloud_noise_time_uniforms, disconnect_and_clear_pending_snapshot,
-    field_grids, gameplay_view_height_m, noise_time_uniform, ocean_wave_uniforms,
-    queue_latest_snapshot, requeue_failed_viewport, sample_view_cloud_state, sample_world_geometry,
-    scale_bar, scene_render_size, seasonal_phase_factors, surface_height_texture, view_width_m,
+    BakedSurfacePass, BakedSurfaceResize, BakedSurfaceTextures, BedLightInput, BedLightMap,
+    BedLightPass, BoatScene, BoatSprites, ClothPresentation, DEFAULT_VIEW_HEIGHT_M, DroneCamera,
+    ENVIRONMENT_FIELD_LAYERS, ENVIRONMENT_FIELD_SHADER, ENVIRONMENT_FIELD_TEXTURE_TEXELS,
+    FieldGridHistory, FieldGridTuning, FieldGrids, FramePacer, GraphicsSettings,
+    LANDFORM_HORIZON_LAYER, LANDFORM_HORIZON_SHADER, MAX_SERVER_MESSAGE_BYTES, MultiplayerClient,
+    OCCLUDER_FIELD_LAYERS, OCCLUDER_FIELD_SHADER, OCCLUDER_FIELD_TEXELS,
+    OCCLUDER_FIELD_TEXTURE_LAYERS, OCEAN_WAVE_BAND_ROTATION_ROWS, ResolutionController,
+    SCENE_SHADER, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, TerrainCache, TerrainCachePass,
+    TerrainDepth, UpscaleTargets, Upscaler, ViewCloudMotion, WAVE_GRID_LAYER, WaveTiles,
+    append_reliable_server_message_chunk, baked_surface_sizes, bounded_canvas_dimensions,
+    cloud_noise_time_uniforms, disconnect_and_clear_pending_snapshot, field_grids,
+    gameplay_view_height_m, noise_time_uniform, ocean_wave_uniforms, queue_latest_snapshot,
+    requeue_failed_viewport, sample_view_cloud_state, sample_world_geometry, scale_bar,
+    scene_render_size, seasonal_phase_factors, surface_height_texture, view_width_m,
     viewport_interest_radius_m, visual_pixel_footprint_m, wave_tile_uniforms,
     webtransport_server_url, zoom_view_height_m,
 };
@@ -260,6 +261,20 @@ pub fn terrain_depth_shader_source() -> String {
 #[wasm_bindgen]
 pub fn playground_direct_terrain_depth_shader_source() -> String {
     crate::PLAYGROUND_DIRECT_TERRAIN_DEPTH_SHADER.to_owned()
+}
+
+#[cfg(feature = "playground")]
+#[wasm_bindgen]
+pub fn bed_light_map_shader_source() -> String {
+    crate::BED_LIGHT_MAP_SHADER.to_owned()
+}
+
+#[cfg(feature = "playground")]
+#[wasm_bindgen]
+pub fn graphics_quality_draws_caustics(quality: &str) -> Result<bool, JsValue> {
+    crate::GraphicsQuality::parse(quality)
+        .map(crate::GraphicsQuality::draws_caustics)
+        .ok_or_else(|| JsValue::from_str("unknown graphics quality"))
 }
 
 #[cfg(feature = "playground")]
@@ -1602,6 +1617,9 @@ struct Renderer {
     wave_tiles: WaveTiles,
     terrain_depth: TerrainDepth,
     terrain_depth_input: wgpu::BindGroup,
+    bed_light: BedLightPass,
+    bed_light_map: BedLightMap,
+    bed_light_input: BedLightInput,
     terrain_cache_pass: TerrainCachePass,
     terrain_cache: TerrainCache,
     baked_surface_pass: BakedSurfacePass,
@@ -1645,10 +1663,12 @@ fn scene_bind_group(
     baked_surface_pass: &BakedSurfacePass,
     adapting_field: &AdaptingField,
     terrain_depth: &TerrainDepth,
+    bed_light_map: &BedLightMap,
     boat_shadows: &crate::BoatShadowMaps,
     wave_tiles: &WaveTiles,
 ) -> wgpu::BindGroup {
     let baked = baked_surface_pass.textures();
+    let [bed_light_map, bed_light_sampler, bed_light_draws] = bed_light_map.scene_entries();
     let [wave_tile_texture, wave_tile_sampler, wave_tile_uniforms] = wave_tiles.scene_entries();
     let [
         boat_shadow_maps,
@@ -1713,8 +1733,56 @@ fn scene_bind_group(
             wave_tile_texture,
             wave_tile_sampler,
             wave_tile_uniforms,
+            bed_light_map,
+            bed_light_sampler,
+            bed_light_draws,
         ],
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bed_light_input(
+    device: &wgpu::Device,
+    pass: &BedLightPass,
+    map: &BedLightMap,
+    uniform_buffer: &wgpu::Buffer,
+    environment_fields: &EnvironmentFields,
+    occluder_fields: &OccluderFields,
+    baked_surface_pass: &BakedSurfacePass,
+    wave_tiles: &WaveTiles,
+) -> BedLightInput {
+    let [wave_tile_texture, wave_tile_sampler, wave_tile_uniforms] = wave_tiles.scene_entries();
+    pass.input(
+        device,
+        map,
+        &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform_buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&environment_fields.view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(&occluder_fields.view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::Sampler(&occluder_fields.sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(
+                    &baked_surface_pass.textures().height_view,
+                ),
+            },
+            wave_tile_texture,
+            wave_tile_sampler,
+            wave_tile_uniforms,
+        ],
+    )
 }
 
 /// Bake textures whose allocation is not yet known to have succeeded; the
@@ -1977,6 +2045,9 @@ impl Renderer {
                 WaveTiles::SCENE_LAYOUT_ENTRIES[0],
                 WaveTiles::SCENE_LAYOUT_ENTRIES[1],
                 WaveTiles::SCENE_LAYOUT_ENTRIES[2],
+                BedLightMap::SCENE_LAYOUT_ENTRIES[0],
+                BedLightMap::SCENE_LAYOUT_ENTRIES[1],
+                BedLightMap::SCENE_LAYOUT_ENTRIES[2],
             ],
         });
         report_loading(progress, "Building ocean and lighting shaders").await?;
@@ -2077,6 +2148,22 @@ impl Renderer {
         let terrain_depth_input =
             terrain_depth.input_bind_group(&device, &uniform_buffer, Some(&occluder_fields.view));
         let wave_tiles = WaveTiles::new(&device, &bind_group_layout);
+        let bed_light = BedLightPass::new(&device, &[]);
+        let bed_light_map = BedLightMap::new(
+            &device,
+            &bed_light,
+            scene_render_size(width, height, graphics.render_scale),
+        );
+        let bed_light_input = bed_light_input(
+            &device,
+            &bed_light,
+            &bed_light_map,
+            &uniform_buffer,
+            &environment_fields,
+            &occluder_fields,
+            &baked_surface_pass,
+            &wave_tiles,
+        );
         let scene_bind_group = scene_bind_group(
             &device,
             &scene_layout,
@@ -2087,6 +2174,7 @@ impl Renderer {
             &baked_surface_pass,
             &adapting_field,
             &terrain_depth,
+            &bed_light_map,
             &boat_sprites.shadows,
             &wave_tiles,
         );
@@ -2123,6 +2211,9 @@ impl Renderer {
             wave_tiles,
             terrain_depth,
             terrain_depth_input,
+            bed_light,
+            bed_light_map,
+            bed_light_input,
             terrain_cache_pass,
             terrain_cache: TerrainCache::default(),
             baked_surface: BakedSurface::new(baked_surface_pass.textures().sizes()),
@@ -2298,7 +2389,12 @@ impl Renderer {
         let terrain_vertex_count = if valid_world { 6 } else { 0 };
         let output_size = (self.config.width, self.config.height);
         let scene_size = scene_render_size(output_size.0, output_size.1, self.render_scale);
-        if self.terrain_depth.resize(&self.device, scene_size) {
+        let mut resized = self.terrain_depth.resize(&self.device, scene_size);
+        if self.bed_light_map.scene_size() != scene_size {
+            self.bed_light_map = BedLightMap::new(&self.device, &self.bed_light, scene_size);
+            resized = true;
+        }
+        if resized {
             self.rebuild_scene_bind_group();
         }
         let upscaled = scene_size != output_size && terrain_vertex_count > 0;
@@ -2481,6 +2577,12 @@ impl Renderer {
         if terrain_vertex_count > 0 {
             self.terrain_depth
                 .encode(&mut encoder, &self.terrain_depth_input, &field_grids, None);
+            self.bed_light.encode(
+                &mut encoder,
+                &self.bed_light_map,
+                &self.bed_light_input,
+                self.graphics.quality.draws_caustics(),
+            );
         }
         if valid_world {
             self.adapting_field
@@ -2785,7 +2887,18 @@ impl Renderer {
             &self.baked_surface_pass,
             &self.adapting_field,
             &self.terrain_depth,
+            &self.bed_light_map,
             &self.boat_sprites.shadows,
+            &self.wave_tiles,
+        );
+        self.bed_light_input = bed_light_input(
+            &self.device,
+            &self.bed_light,
+            &self.bed_light_map,
+            &self.uniform_buffer,
+            &self.environment_fields,
+            &self.occluder_fields,
+            &self.baked_surface_pass,
             &self.wave_tiles,
         );
     }

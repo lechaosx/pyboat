@@ -1002,16 +1002,18 @@ fn bed_unseen_depth_m(inherent: InherentOptics) -> f32 {
             ),
         );
     }
-    return optics_bed_unseen_depth_m(optics);
+    return optics_bed_unseen_depth_m(optics, 0.0);
 }
 
-// As `bed_unseen_depth_m`, for water of `optics`.
-fn optics_bed_unseen_depth_m(optics: WaterOptics) -> f32 {
+// As `bed_unseen_depth_m`, for water of `optics`, where the light also loses
+// `loss_per_m` on its way down.
+fn optics_bed_unseen_depth_m(optics: WaterOptics, loss_per_m: f32) -> f32 {
     let u = optics.backscattered;
     let depth = max(
-        -log(vec4<f32>(0.01 * PI) * deep_water_reflectance(u.low)) / (2.0 * optics.attenuation.low),
+        -log(vec4<f32>(0.01 * PI) * deep_water_reflectance(u.low))
+            / (2.0 * optics.attenuation.low + loss_per_m),
         -log(vec4<f32>(0.01 * PI) * deep_water_reflectance(u.high))
-            / (2.0 * optics.attenuation.high),
+            / (2.0 * optics.attenuation.high + loss_per_m),
     );
     return max(max(depth.x, depth.y), max(depth.z, depth.w));
 }

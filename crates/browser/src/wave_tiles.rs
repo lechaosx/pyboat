@@ -25,7 +25,8 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 const LONGEST_OCTAVE_M: f64 = 18.0;
 /// A layer's tile holds this many of its longer octave's wavelengths, so its
 /// shorter octave's shortest waves span 11 texels, where bilinear
-/// interpolation loses at most 5% of their slope variance on average.
+/// interpolation loses at most 5% of their slope variance on average. Keep
+/// synchronized with the layer wavenumber in bed-light-map-entry.wgsl.
 const TILE_WAVELENGTHS: f64 = 16.0;
 /// The shortest gravity wave, as `GRAVITY_CAPILLARY_WAVELENGTH_M`.
 const SHORTEST_GRAVITY_WAVE_M: f64 = 0.017;
@@ -367,7 +368,7 @@ pub fn wave_tile_uniforms(
             loop_seconds as f32,
             LOOP_SECONDS as f32,
             pixel_footprint_m,
-            0.0,
+            speed as f32,
         ],
         sea: [
             direction[0] as f32,

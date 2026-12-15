@@ -109,6 +109,9 @@ See [README.md](README.md) for what is playable now and
   clear water it falls on the bed where refracted light places it, beside the
   boat by the water's depth, and moves with the waves; in turbid water it
   fades into the water near the hull.
+- **[Explicit]** In clear water at the highest graphics quality, sunlight the
+  waves focus plays over the bed as moving caustics, and the shadows of boats
+  and kelp on the bed sway and break up within that light.
 - **[Explicit]** Water changes continuously with depth and distinctly at the
   moving shoreline. Tinted shallow water reveals bottom relief, reefs, and
   the ripples waves leave in sand;
