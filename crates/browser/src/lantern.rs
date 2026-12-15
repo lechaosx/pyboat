@@ -102,111 +102,6 @@ pub(crate) fn lantern_projection(position_m: Vec3, face: usize) -> Mat4 {
     Mat4::from_cols(row(right), row(up), z, w).transpose()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_lantern_footing_touches_the_fore_thwart() {
-        let scene = crate::boat_scene(
-            game::dinghy_parameters(),
-            simulation::BoatMotion {
-                position_m: Default::default(),
-                velocity_m_s: Default::default(),
-                angle_rad: 0.0,
-                angular_velocity_rad_s: 0.0,
-                sail_angle_rad: 0.0,
-                sail_angular_velocity_rad_s: 0.0,
-                rudder_angle_rad: 0.0,
-                rudder_angular_velocity_rad_s: 0.0,
-            },
-        );
-        let hull = crate::hull_sprite_mesh(&scene);
-        let fixture = lantern_mesh(&scene, 1.0, [0.0; 3]);
-        let footing_m = fixture
-            .iter()
-            .map(|v| v.height_m)
-            .min_by(f32::total_cmp)
-            .unwrap();
-        for foot in fixture.iter().filter(|v| v.height_m == footing_m) {
-            assert!(
-                hull.chunks_exact(3).any(|triangle| {
-                    if triangle
-                        .iter()
-                        .any(|v| v.height_m != footing_m || v.position_m.x <= 0.0)
-                    {
-                        return false;
-                    }
-                    let [a, b, c] = [triangle[0], triangle[1], triangle[2]].map(|v| v.position_m);
-                    let p = foot.position_m;
-                    let sides = [(a, b), (b, c), (c, a)].map(|(a, b)| (b - a).perp_dot(p - a));
-                    sides.iter().all(|&s| s >= 0.0) || sides.iter().all(|&s| s <= 0.0)
-                }),
-                "footing vertex {foot:?} does not meet the fore thwart"
-            );
-        }
-    }
-
-    #[test]
-    fn flicker_is_continuous_independent_and_stable_after_long_world_times() {
-        let start = 1e9;
-        let a = lantern_flicker(start, 1);
-        let b = lantern_flicker(start + 0.01, 1);
-        let other = lantern_flicker(start, 2);
-        assert_ne!(a, b);
-        assert_ne!(a, other);
-        assert_eq!(a, lantern_flicker(start, 1));
-        let before_boundary = lantern_flicker(start + 0.5 - 1e-7, 1);
-        let after_boundary = lantern_flicker(start + 0.5 + 1e-7, 1);
-        assert!((before_boundary.0 - after_boundary.0).abs() < 1e-6);
-        for i in 0..1000 {
-            let (power, movement) = lantern_flicker(start + f64::from(i) * 0.01, 1);
-            assert!(power.is_finite() && power > 0.0);
-            assert!(
-                movement
-                    .into_iter()
-                    .all(|distance| distance.abs() < LANTERN_RADIUS_M)
-            );
-        }
-        let mean = (0..10000)
-            .map(|i| lantern_flicker(start + f64::from(i) * 0.01, 1).0)
-            .sum::<f32>()
-            / 10000.0;
-        assert!((mean - 1.0).abs() < 0.03, "mean {mean}");
-    }
-
-    #[test]
-    fn the_lantern_lights_as_the_sun_sets_without_changing_its_night_output() {
-        let world = WorldGeometry::default();
-        assert_eq!(lantern_intensity_cd(world, 0.1), 0.0);
-        assert_eq!(lantern_intensity_cd(world, -0.1), 1.0);
-        assert_eq!(lantern_intensity_cd(world, -1.0), 1.0);
-        assert!((lantern_intensity_cd(world, 0.0) - 0.5).abs() < 1e-5);
-    }
-
-    #[test]
-    fn point_shadows_cover_receivers_above_below_and_around_a_low_lantern() {
-        use rapier2d_f64::glamx::Vec3;
-        let lamp = Vec3::new(2.0, -1.0, 0.8);
-        for (face, direction) in [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z]
-            .into_iter()
-            .enumerate()
-        {
-            let projection = lantern_projection(lamp, face);
-            let near = projection.project_point3(lamp + direction);
-            let far = projection.project_point3(lamp + 2.0 * direction);
-            assert!(
-                near.x.abs() < 1e-5 && near.y.abs() < 1e-5,
-                "face {face}: {near:?}"
-            );
-            assert!(
-                near.z > 0.0 && near.z < far.z && far.z < 1.0,
-                "face {face}: {near:?} {far:?}"
-            );
-        }
-    }
-}
-
 pub(crate) fn lantern_mesh(
     scene: &BoatScene,
     intensity_cd: f32,
@@ -301,4 +196,109 @@ pub(crate) fn lantern_mesh(
         });
     }
     vertices
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_lantern_footing_touches_the_fore_thwart() {
+        let scene = crate::boat_scene(
+            game::dinghy_parameters(),
+            simulation::BoatMotion {
+                position_m: Default::default(),
+                velocity_m_s: Default::default(),
+                angle_rad: 0.0,
+                angular_velocity_rad_s: 0.0,
+                sail_angle_rad: 0.0,
+                sail_angular_velocity_rad_s: 0.0,
+                rudder_angle_rad: 0.0,
+                rudder_angular_velocity_rad_s: 0.0,
+            },
+        );
+        let hull = crate::hull_sprite_mesh(&scene);
+        let fixture = lantern_mesh(&scene, 1.0, [0.0; 3]);
+        let footing_m = fixture
+            .iter()
+            .map(|v| v.height_m)
+            .min_by(f32::total_cmp)
+            .unwrap();
+        for foot in fixture.iter().filter(|v| v.height_m == footing_m) {
+            assert!(
+                hull.as_chunks::<3>().0.iter().any(|triangle| {
+                    if triangle
+                        .iter()
+                        .any(|v| v.height_m != footing_m || v.position_m.x <= 0.0)
+                    {
+                        return false;
+                    }
+                    let [a, b, c] = [triangle[0], triangle[1], triangle[2]].map(|v| v.position_m);
+                    let p = foot.position_m;
+                    let sides = [(a, b), (b, c), (c, a)].map(|(a, b)| (b - a).perp_dot(p - a));
+                    sides.iter().all(|&s| s >= 0.0) || sides.iter().all(|&s| s <= 0.0)
+                }),
+                "footing vertex {foot:?} does not meet the fore thwart"
+            );
+        }
+    }
+
+    #[test]
+    fn flicker_is_continuous_independent_and_stable_after_long_world_times() {
+        let start = 1e9;
+        let a = lantern_flicker(start, 1);
+        let b = lantern_flicker(start + 0.01, 1);
+        let other = lantern_flicker(start, 2);
+        assert_ne!(a, b);
+        assert_ne!(a, other);
+        assert_eq!(a, lantern_flicker(start, 1));
+        let before_boundary = lantern_flicker(start + 0.5 - 1e-7, 1);
+        let after_boundary = lantern_flicker(start + 0.5 + 1e-7, 1);
+        assert!((before_boundary.0 - after_boundary.0).abs() < 1e-6);
+        for i in 0..1000 {
+            let (power, movement) = lantern_flicker(start + f64::from(i) * 0.01, 1);
+            assert!(power.is_finite() && power > 0.0);
+            assert!(
+                movement
+                    .into_iter()
+                    .all(|distance| distance.abs() < LANTERN_RADIUS_M)
+            );
+        }
+        let mean = (0..10000)
+            .map(|i| lantern_flicker(start + f64::from(i) * 0.01, 1).0)
+            .sum::<f32>()
+            / 10000.0;
+        assert!((mean - 1.0).abs() < 0.03, "mean {mean}");
+    }
+
+    #[test]
+    fn the_lantern_lights_as_the_sun_sets_without_changing_its_night_output() {
+        let world = WorldGeometry::default();
+        assert_eq!(lantern_intensity_cd(world, 0.1), 0.0);
+        assert_eq!(lantern_intensity_cd(world, -0.1), 1.0);
+        assert_eq!(lantern_intensity_cd(world, -1.0), 1.0);
+        assert!((lantern_intensity_cd(world, 0.0) - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn point_shadows_cover_receivers_above_below_and_around_a_low_lantern() {
+        use rapier2d_f64::glamx::Vec3;
+        let lamp = Vec3::new(2.0, -1.0, 0.8);
+        for (face, direction) in [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z]
+            .into_iter()
+            .enumerate()
+        {
+            let projection = lantern_projection(lamp, face);
+            let near = projection.project_point3(lamp + direction);
+            let far = projection.project_point3(lamp + 2.0 * direction);
+            assert!(
+                near.x.abs() < 1e-5 && near.y.abs() < 1e-5,
+                "face {face}: {near:?}"
+            );
+            assert!(
+                near.z > 0.0 && near.z < far.z && far.z < 1.0,
+                "face {face}: {near:?} {far:?}"
+            );
+        }
+    }
 }

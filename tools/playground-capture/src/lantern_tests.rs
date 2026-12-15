@@ -75,7 +75,9 @@ fn lantern_illumination_obeys_candela_inverse_square_and_incidence() {
     let image = read_texture(&device, &queue, encoder, &output).unwrap();
     for (pixel, lux) in
         image
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .zip([1.0_f32, 0.25, 1.0 / 9.0, 0.5_f32.sqrt(), 0.0, 0.5])
     {
         let expected = 0.25 * lux;
@@ -196,7 +198,12 @@ fn low_lantern_shadows_cover_caps_cage_seams_and_far_receivers() {
         pass.draw(0..3, 0..1);
     }
     let image = read_texture(&device, &queue, encoder, &output).unwrap();
-    let visibility: Vec<_> = image.chunks_exact(4).map(|pixel| pixel[0]).collect();
+    let visibility: Vec<_> = image
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|pixel| pixel[0])
+        .collect();
     assert_eq!(
         &visibility[..2],
         &[0, 0],
