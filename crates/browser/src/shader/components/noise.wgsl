@@ -1055,12 +1055,12 @@ fn material_micro_relief_unresolved_slope(initial_wavelength_m: f32) -> f32 {
     return sqrt(material_fractal_unresolved_slope_variance(
         initial_wavelength_m,
         6u,
-        MATERIAL_MICRO_OCTAVES,
+        material_micro_octaves,
     ));
 }
 
 // The metre-scale micro-relief material field, of which a graphics tier
-// evaluates the first `MATERIAL_MICRO_OCTAVES` octaves.
+// evaluates the first `material_micro_octaves` octaves.
 fn material_micro_relief_sample(
     position_m: vec2<f32>,
     initial_wavelength_m: f32,
@@ -1070,7 +1070,7 @@ fn material_micro_relief_sample(
         position_m,
         initial_wavelength_m,
         6u,
-        MATERIAL_MICRO_OCTAVES,
+        material_micro_octaves,
     );
 }
 

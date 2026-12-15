@@ -43,6 +43,7 @@ fn initialize_playground_base(input: VertexOutput) -> VertexOutput {
     visual_pixel_footprint_m = scene.world_phases_and_pixel_footprint_m.w * hit_scale;
     tuning = playground_scene_tuning();
     landscape_visibility = playground.landscape_visibility;
+    material_micro_octaves = scene.material_micro_octaves;
     var periodic_input = input;
     periodic_input.world_position_m = canonical_world_position(
         scene.camera_and_view_m.xy + view_offset_m * hit_scale,

@@ -294,10 +294,8 @@ struct ModeRenderer {
     device: wgpu::Device,
     vision: VisionPass,
     vision_targets: RefCell<Option<VisionTargets>>,
-    /// Indexed by `GraphicsQuality`.
-    pipelines: [wgpu::RenderPipeline; 3],
-    /// Indexed by `GraphicsQuality`.
-    illumination_pipelines: [wgpu::RenderPipeline; 3],
+    pipeline: wgpu::RenderPipeline,
+    illumination_pipeline: wgpu::RenderPipeline,
     adapting_field: AdaptingField,
     wave_tiles: WaveTiles,
     /// One per bake size, as the game sizes its bake for the scene.
@@ -373,15 +371,9 @@ impl ModeRenderer {
             bind_group_layouts: &[Some(&fields[0].1.scene_layout), Some(unused_layout)],
             immediate_size: 0,
         });
-        let pipeline = |quality: GraphicsQuality,
-                        entry_point: &str,
-                        targets: &[Option<wgpu::ColorTargetState>]| {
-            let scene_constants = [
-                constants(scene_source),
-                quality.scene_constants(),
-                &[("VISION_INTERMEDIATE", 1.0)],
-            ]
-            .concat();
+        let pipeline = |entry_point: &str, targets: &[Option<wgpu::ColorTargetState>]| {
+            let scene_constants =
+                [constants(scene_source), &[("VISION_INTERMEDIATE", 1.0)]].concat();
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("bench production scene pipeline"),
                 layout: Some(&layout),
@@ -411,33 +403,22 @@ impl ModeRenderer {
                 cache: None,
             })
         };
-        let qualities = [
-            GraphicsQuality::Low,
-            GraphicsQuality::Medium,
-            GraphicsQuality::High,
-        ];
         Ok(Self {
             device: device.clone(),
             vision: VisionPass::new(device, wgpu::TextureFormat::Rgba8Unorm),
             vision_targets: RefCell::new(None),
-            pipelines: qualities.map(|quality| {
-                pipeline(
-                    quality,
-                    "fragment_vision",
-                    &[
-                        Some(VISION_COLOR_FORMAT.into()),
-                        Some(SURFACE_HEIGHT_FORMAT.into()),
-                        Some(VISION_LUMINANCE_FORMAT.into()),
-                    ],
-                )
-            }),
-            illumination_pipelines: qualities.map(|quality| {
-                pipeline(
-                    quality,
-                    "fragment_illumination",
-                    &[Some(AdaptingField::illumination_target())],
-                )
-            }),
+            pipeline: pipeline(
+                "fragment_vision",
+                &[
+                    Some(VISION_COLOR_FORMAT.into()),
+                    Some(SURFACE_HEIGHT_FORMAT.into()),
+                    Some(VISION_LUMINANCE_FORMAT.into()),
+                ],
+            ),
+            illumination_pipeline: pipeline(
+                "fragment_illumination",
+                &[Some(AdaptingField::illumination_target())],
+            ),
             adapting_field: AdaptingField::new(device, scene_layout),
             wave_tiles: WaveTiles::new(device, scene_layout),
             surfaces: RefCell::new((
@@ -616,7 +597,7 @@ impl ModeRenderer {
         );
         self.adapting_field
             .encode(encoder, bindings.scene, None, |pass| {
-                pass.set_pipeline(&self.illumination_pipelines[bindings.quality as usize]);
+                pass.set_pipeline(&self.illumination_pipeline);
                 pass.set_bind_group(0, &bindings.fields.scene, &[]);
                 pass.set_bind_group(1, bindings.unused, &[]);
                 pass.set_vertex_buffer(0, bindings.vertices.slice(..));
@@ -677,7 +658,7 @@ impl ModeRenderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.pipelines[bindings.quality as usize]);
+        pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &bindings.fields.scene, &[]);
         pass.set_bind_group(1, bindings.unused, &[]);
         pass.set_vertex_buffer(0, bindings.vertices.slice(..));

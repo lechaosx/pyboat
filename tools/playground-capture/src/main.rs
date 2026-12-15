@@ -141,7 +141,8 @@ struct SceneUniforms {
     match_seed: [u32; 2],
     world_size_m: [f32; 2],
     inverse_world_size_m: [f32; 2],
-    css_view_height_px_and_padding: [f32; 2],
+    css_view_height_px: f32,
+    material_micro_octaves: u32,
     world_phases_and_pixel_footprint_m: [f32; 4],
     pressure_noise_times: [[u32; 4]; 4],
     ocean_current_noise_time: [u32; 4],
@@ -1576,9 +1577,6 @@ fn parse_diagnostic(value: &str) -> Result<ShaderSelection, String> {
                     ("LIGHTING_MODEL_SUN_DEGREES", sun_degrees),
                 ],
             );
-            selection
-                .constants
-                .extend_from_slice(quality.scene_constants());
             selection.quality = Some(quality);
             selection
         }
@@ -1591,9 +1589,6 @@ fn parse_diagnostic(value: &str) -> Result<ShaderSelection, String> {
                 "lighting_model_regressions",
                 &[("LIGHTING_MODEL_REGRESSION_OUTPUT", 35.0)],
             );
-            selection
-                .constants
-                .extend_from_slice(quality.scene_constants());
             selection.quality = Some(quality);
             selection
         }
@@ -2327,11 +2322,10 @@ async fn render(options: &Options) -> Result<(), String> {
         && options.diagnostic.id != "scene_neutral"
         && !visibility_inspection(options);
     let mut constants = if production {
-        options.quality.scene_constants().to_vec()
+        Vec::new()
     } else if options.diagnostic.module.is_none() {
         [
             options.diagnostic.constants.as_slice(),
-            options.quality.scene_constants(),
             &[(
                 "LEGACY_SHADOW_LOOK",
                 f64::from(u8::from(options.legacy_shadow_look)),
@@ -3427,7 +3421,12 @@ fn scene_uniforms(
             options.world_width_m.recip(),
             options.world_height_m.recip(),
         ],
-        css_view_height_px_and_padding: [options.height as f32, 0.0],
+        css_view_height_px: options.height as f32,
+        material_micro_octaves: options
+            .diagnostic
+            .quality
+            .unwrap_or(options.quality)
+            .material_micro_octaves(),
         world_phases_and_pixel_footprint_m: [
             conditions.day_phase,
             conditions.season_phase,

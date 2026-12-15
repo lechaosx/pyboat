@@ -427,7 +427,7 @@ fn reduced_acuity_keeps_a_small_light_centered_as_it_moves() {
     let field = browser::AdaptingField::new(&device, &super::uniform_layout(&device, "eye probe"));
     let mut scene = super::SceneUniforms::zeroed();
     scene.camera_and_view_m = [0., 0., 15., 15.];
-    scene.css_view_height_px_and_padding[0] = 128.;
+    scene.css_view_height_px = 128.;
     scene.exposure_and_output[1] = 1.;
     let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: None,
@@ -772,7 +772,7 @@ fn sdr_output_resolves_levels_between_codes_and_keeps_black_and_white() {
     let targets = vision.targets(&device, size, size);
     let field = browser::AdaptingField::new(&device, &super::uniform_layout(&device, "sdr levels"));
     let mut scene = super::SceneUniforms::zeroed();
-    scene.css_view_height_px_and_padding[0] = 64.;
+    scene.css_view_height_px = 64.;
     scene.exposure_and_output[1] = 1.;
     let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: None,

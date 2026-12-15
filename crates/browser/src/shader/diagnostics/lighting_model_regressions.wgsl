@@ -89,7 +89,7 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
         // The displayed light of the vision colour along a horizontal ramp
         // from 1/64 to 64 diffuse whites, in a view adapted to daylight, at a
         // quarter scale so an HDR peak of 4 fits the 8-bit image.
-        let css_view_width_px = scene.css_view_height_px_and_padding.x
+        let css_view_width_px = scene.css_view_height_px
             * scene.camera_and_view_m.z / scene.camera_and_view_m.w;
         let level = exp2(mix(-6.0, 6.0, input.css_position_px.x / css_view_width_px));
         let color = vec3<f32>(LIGHTING_MODEL_VISION_RED, LIGHTING_MODEL_VISION_GREEN, LIGHTING_MODEL_VISION_BLUE);
@@ -99,7 +99,7 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
         // The displayed light of the vision colour along a horizontal ramp
         // from 1/128 to 4 times the light of an eye settled to
         // LIGHTING_MODEL_ADAPTING_LIGHT.
-        let css_view_width_px = scene.css_view_height_px_and_padding.x
+        let css_view_width_px = scene.css_view_height_px
             * scene.camera_and_view_m.z / scene.camera_and_view_m.w;
         let level = exp2(mix(-7.0, 2.0, input.css_position_px.x / css_view_width_px));
         let color = vec3<f32>(LIGHTING_MODEL_VISION_RED, LIGHTING_MODEL_VISION_GREEN, LIGHTING_MODEL_VISION_BLUE);
@@ -120,7 +120,7 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
         // two-thousandths. Under a full storm deck (28), red is its diffuse
         // light, in hundredths of a zenith Sun's clear-sky light, and green the
         // Sun's beam share of its clear-sky light on level ground.
-        let css_view_width_px = scene.css_view_height_px_and_padding.x
+        let css_view_width_px = scene.css_view_height_px
             * scene.camera_and_view_m.z / scene.camera_and_view_m.w;
         let depression = radians(mix(-0.5, 2.5, input.css_position_px.x / css_view_width_px));
         sun_light_direction = vec3<f32>(cos(depression), 0.0, -sin(depression));
@@ -159,7 +159,7 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
         // horizontal on the left to 6 degrees below it on the right. The
         // colour is the clear sky's light on level ground at half its unit
         // luminance.
-        let css_view_width_px = scene.css_view_height_px_and_padding.x
+        let css_view_width_px = scene.css_view_height_px
             * scene.camera_and_view_m.z / scene.camera_and_view_m.w;
         let height = radians(mix(1.0, -6.0, input.css_position_px.x / css_view_width_px));
         sun_light_direction = vec3<f32>(cos(height), 0.0, sin(height));
