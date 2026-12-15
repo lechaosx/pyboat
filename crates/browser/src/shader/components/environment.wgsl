@@ -453,12 +453,12 @@ fn pressure_hpa_per_potential_m2_s(latitude_degrees: f32) -> f32 {
 }
 
 fn wind_from_pressure_gradient(
-    pressure_gradient_hpa_per_m: vec2<f32>,
+    pressure_potential_gradient_hpa_per_m: vec2<f32>,
     latitude_degrees: f32,
 ) -> vec2<f32> {
     let turning = cross_isobar_turning(radians(latitude_degrees));
-    return 6000.0 * (turning.y * rotate_left(pressure_gradient_hpa_per_m)
-        - turning.x * pressure_gradient_hpa_per_m);
+    return 6000.0 * (turning.y * rotate_left(pressure_potential_gradient_hpa_per_m)
+        - turning.x * pressure_potential_gradient_hpa_per_m);
 }
 
 // The cosine and sine of the angle by which the wind turns right from

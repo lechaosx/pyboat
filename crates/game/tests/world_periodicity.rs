@@ -78,13 +78,13 @@ fn assert_vector_close(left: Vector, right: Vector, tolerance: f32) {
 fn assert_primary_close(left: AtmospherePrimary, right: AtmospherePrimary) {
     assert_close(left.pressure_hpa, right.pressure_hpa, 1.0e-5);
     assert_vector_close(
-        left.pressure_gradient_hpa_per_m,
-        right.pressure_gradient_hpa_per_m,
+        left.pressure_potential_gradient_hpa_per_m,
+        right.pressure_potential_gradient_hpa_per_m,
         1.0e-6,
     );
     assert_vector_close(
-        left.synoptic_pressure_gradient_hpa_per_m,
-        right.synoptic_pressure_gradient_hpa_per_m,
+        left.synoptic_pressure_potential_gradient_hpa_per_m,
+        right.synoptic_pressure_potential_gradient_hpa_per_m,
         1.0e-6,
     );
     assert_close(
@@ -117,13 +117,13 @@ fn assert_primary_seam_close(
         12.0 * pressure_hpa_per_potential_m2_s(latitude_degrees),
     );
     assert_vector_close(
-        left.pressure_gradient_hpa_per_m,
-        right.pressure_gradient_hpa_per_m,
+        left.pressure_potential_gradient_hpa_per_m,
+        right.pressure_potential_gradient_hpa_per_m,
         5.0e-5,
     );
     assert_vector_close(
-        left.synoptic_pressure_gradient_hpa_per_m,
-        right.synoptic_pressure_gradient_hpa_per_m,
+        left.synoptic_pressure_potential_gradient_hpa_per_m,
+        right.synoptic_pressure_potential_gradient_hpa_per_m,
         5.0e-5,
     );
     assert_close(
@@ -416,8 +416,8 @@ fn periodic_fields_remain_finite_and_repeating_at_the_largest_tick() {
 
     assert_primary_close(primary, repeated_primary);
     assert!(primary.pressure_hpa.is_finite());
-    assert!(primary.pressure_gradient_hpa_per_m.x.is_finite());
-    assert!(primary.pressure_gradient_hpa_per_m.y.is_finite());
+    assert!(primary.pressure_potential_gradient_hpa_per_m.x.is_finite());
+    assert!(primary.pressure_potential_gradient_hpa_per_m.y.is_finite());
     assert!(primary.surface_air_temperature_anomaly_c.is_finite());
     assert!(primary.air_temperature_500_hpa_c.is_finite());
     assert!(primary.local_temperature_gradient_c_per_m.x.is_finite());
