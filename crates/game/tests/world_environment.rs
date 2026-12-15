@@ -540,8 +540,8 @@ fn weather_changes_by_its_usual_amount_over_each_late_tick() {
             let mut change = [0.0_f32; 3];
             for (before, after) in previous.iter().zip(&current) {
                 change[0] += (after.surface_gust_signal - before.surface_gust_signal).abs();
-                change[1] += (after.pressure_gradient_hpa_per_m
-                    - before.pressure_gradient_hpa_per_m)
+                change[1] += (after.pressure_potential_gradient_hpa_per_m
+                    - before.pressure_potential_gradient_hpa_per_m)
                     .length();
                 change[2] += (after.water_vapor_g_kg - before.water_vapor_g_kg).abs();
             }

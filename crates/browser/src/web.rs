@@ -754,10 +754,14 @@ pub fn sample_playground_environment(
         )
         .diurnal_temperature_range_c,
         pressure_hpa: primary.pressure_hpa,
-        pressure_gradient_x_hpa_per_m: primary.pressure_gradient_hpa_per_m.x,
-        pressure_gradient_y_hpa_per_m: primary.pressure_gradient_hpa_per_m.y,
-        synoptic_pressure_gradient_x_hpa_per_m: primary.synoptic_pressure_gradient_hpa_per_m.x,
-        synoptic_pressure_gradient_y_hpa_per_m: primary.synoptic_pressure_gradient_hpa_per_m.y,
+        pressure_gradient_x_hpa_per_m: primary.pressure_potential_gradient_hpa_per_m.x,
+        pressure_gradient_y_hpa_per_m: primary.pressure_potential_gradient_hpa_per_m.y,
+        synoptic_pressure_gradient_x_hpa_per_m: primary
+            .synoptic_pressure_potential_gradient_hpa_per_m
+            .x,
+        synoptic_pressure_gradient_y_hpa_per_m: primary
+            .synoptic_pressure_potential_gradient_hpa_per_m
+            .y,
         surface_air_temperature_anomaly_c: primary.surface_air_temperature_anomaly_c,
         air_temperature_500_hpa_c: primary.air_temperature_500_hpa_c,
         temperature_gradient_x_c_per_m: primary.local_temperature_gradient_c_per_m.x,

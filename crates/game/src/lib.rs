@@ -369,8 +369,8 @@ pub struct AtmospherePrimary {
     /// The resolved wind's pressure gradient, the pressure potential's on a
     /// fixed scale, as is the synoptic gradient below. `pressure_hpa`'s own
     /// gradient differs, growing with latitude.
-    pub pressure_gradient_hpa_per_m: Vector,
-    pub synoptic_pressure_gradient_hpa_per_m: Vector,
+    pub pressure_potential_gradient_hpa_per_m: Vector,
+    pub synoptic_pressure_potential_gradient_hpa_per_m: Vector,
     pub surface_gust_signal: f32,
     pub surface_air_temperature_anomaly_c: f32,
     pub air_temperature_500_hpa_c: f32,
@@ -391,7 +391,7 @@ pub struct AtmospherePrimary {
 /// alone, as `AtmospherePrimary` gives the whole resolved wind's.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ClimatePressureBand {
-    pub pressure_gradient_hpa_per_m: Vector,
+    pub pressure_potential_gradient_hpa_per_m: Vector,
     pub surface_wind_convergence_per_s: f32,
     pub surface_wind_strain_per_s: f32,
 }
@@ -2509,7 +2509,7 @@ fn world_environment_and_hull_fit(
     // Compromise: bays and island lees take the open sea's waves until fetch
     // limits them.
     let wave_forcing_wind_velocity_m_s = wind_from_pressure_gradient(
-        weather.primary.pressure_gradient_hpa_per_m,
+        weather.primary.pressure_potential_gradient_hpa_per_m,
         celestial.geographic_latitude_degrees,
     );
     let water_depth_m = (water_height_m - solid_surface_elevation_m).max(0.0);
@@ -2625,8 +2625,8 @@ fn procedural_current_velocity_m_s(query: OceanQuery) -> Vector {
                 basin_squared * gyre.value as f32 * hemisphere_gradient_y_per_m,
             ));
     let pressure_potential_m2_s = query.pressure_potential_m2_s;
-    let pressure_gradient_m_s =
-        query.weather.primary.pressure_gradient_hpa_per_m * PRESSURE_WIND_SCALE_M_S_PER_HPA_PER_M;
+    let pressure_gradient_m_s = query.weather.primary.pressure_potential_gradient_hpa_per_m
+        * PRESSURE_WIND_SCALE_M_S_PER_HPA_PER_M;
     let pressure_envelope = basin_squared * hemisphere;
     let pressure_envelope_gradient = hemisphere * basin_squared_gradient
         + Vector::new(0.0, basin_squared * hemisphere_gradient_y_per_m);
@@ -2912,8 +2912,9 @@ fn procedural_atmosphere_primary_with_conditions(
     let pressure_hpa_per_potential = pressure_hpa_per_potential_m2_s(latitude_degrees);
     let primary = AtmospherePrimary {
         pressure_hpa: 1013.25 + pressure.potential_m2_s as f32 * pressure_hpa_per_potential,
-        pressure_gradient_hpa_per_m: pressure.gradient_m_s / PRESSURE_WIND_SCALE_M_S_PER_HPA_PER_M,
-        synoptic_pressure_gradient_hpa_per_m: pressure.synoptic_gradient_m_s
+        pressure_potential_gradient_hpa_per_m: pressure.gradient_m_s
+            / PRESSURE_WIND_SCALE_M_S_PER_HPA_PER_M,
+        synoptic_pressure_potential_gradient_hpa_per_m: pressure.synoptic_gradient_m_s
             / PRESSURE_WIND_SCALE_M_S_PER_HPA_PER_M,
         surface_gust_signal: pressure.surface_gust_signal,
         surface_air_temperature_anomaly_c,
@@ -2929,7 +2930,7 @@ fn procedural_atmosphere_primary_with_conditions(
             position_m,
         ),
         climate_band: ClimatePressureBand {
-            pressure_gradient_hpa_per_m: pressure.climate_gradient_m_s
+            pressure_potential_gradient_hpa_per_m: pressure.climate_gradient_m_s
                 / PRESSURE_WIND_SCALE_M_S_PER_HPA_PER_M,
             surface_wind_convergence_per_s: climate_wind_gradient.convergence_per_s,
             surface_wind_strain_per_s: climate_wind_gradient.strain_per_s,
@@ -3052,12 +3053,12 @@ pub fn derive_weather(
         )
         .0;
     let resolved_surface_wind_m_s = wind_from_pressure_gradient(
-        primary.pressure_gradient_hpa_per_m,
+        primary.pressure_potential_gradient_hpa_per_m,
         conditions.geographic_latitude_degrees,
     );
     let upper_pressure_wind_m_s = UPPER_WIND_SCALE
         * wind_from_pressure_gradient(
-            primary.synoptic_pressure_gradient_hpa_per_m,
+            primary.synoptic_pressure_potential_gradient_hpa_per_m,
             conditions.geographic_latitude_degrees,
         );
     let thermal_wind_m_s = THERMAL_WIND_SCALE_M2_S_C
@@ -3083,7 +3084,7 @@ pub fn derive_weather(
     let gradient_lift = smoothstep_range(
         0.0002,
         0.0015,
-        f64::from(primary.pressure_gradient_hpa_per_m.length()),
+        f64::from(primary.pressure_potential_gradient_hpa_per_m.length()),
     ) as f32;
     let frontal_lift = smoothstep_range(
         0.00005,
@@ -3243,7 +3244,7 @@ pub fn derive_weather(
     let climate_band = primary.climate_band;
     let (_, _, deck_lifted_m) = lift_surface_air(
         wind_from_pressure_gradient(
-            climate_band.pressure_gradient_hpa_per_m,
+            climate_band.pressure_potential_gradient_hpa_per_m,
             conditions.geographic_latitude_degrees,
         ),
         climate_band.surface_wind_convergence_per_s,
@@ -3322,16 +3323,16 @@ fn sample_surface_air_temperature_anomaly_c(
 }
 
 fn wind_from_pressure_gradient(
-    pressure_gradient_hpa_per_m: Vector,
+    pressure_potential_gradient_hpa_per_m: Vector,
     latitude_degrees: f32,
 ) -> Vector {
     let (cosine, sine, _) = cross_isobar_turning(latitude_degrees.to_radians());
     PRESSURE_WIND_SCALE_M_S_PER_HPA_PER_M
-        * (-cosine * pressure_gradient_hpa_per_m
+        * (-cosine * pressure_potential_gradient_hpa_per_m
             + sine
                 * Vector::new(
-                    -pressure_gradient_hpa_per_m.y,
-                    pressure_gradient_hpa_per_m.x,
+                    -pressure_potential_gradient_hpa_per_m.y,
+                    pressure_potential_gradient_hpa_per_m.x,
                 ))
 }
 

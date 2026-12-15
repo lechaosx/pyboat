@@ -227,8 +227,8 @@ fn procedural_wind_is_spatially_and_temporally_coherent() {
 fn significant_gusts_require_mean_wind_or_moist_convection() {
     let primary = AtmospherePrimary {
         pressure_hpa: 1018.0,
-        pressure_gradient_hpa_per_m: Vector::ZERO,
-        synoptic_pressure_gradient_hpa_per_m: Vector::ZERO,
+        pressure_potential_gradient_hpa_per_m: Vector::ZERO,
+        synoptic_pressure_potential_gradient_hpa_per_m: Vector::ZERO,
         surface_gust_signal: 1.0,
         surface_air_temperature_anomaly_c: 0.0,
         air_temperature_500_hpa_c: -4.0,
@@ -253,8 +253,8 @@ fn significant_gusts_require_mean_wind_or_moist_convection() {
 fn mechanical_gusts_follow_and_scale_with_mean_surface_wind() {
     let weak = AtmospherePrimary {
         pressure_hpa: 1013.0,
-        pressure_gradient_hpa_per_m: Vector::new(0.0005, 0.0),
-        synoptic_pressure_gradient_hpa_per_m: Vector::new(0.0005, 0.0),
+        pressure_potential_gradient_hpa_per_m: Vector::new(0.0005, 0.0),
+        synoptic_pressure_potential_gradient_hpa_per_m: Vector::new(0.0005, 0.0),
         surface_gust_signal: 1.0,
         surface_air_temperature_anomaly_c: 0.0,
         air_temperature_500_hpa_c: -4.0,
@@ -266,8 +266,9 @@ fn mechanical_gusts_follow_and_scale_with_mean_surface_wind() {
         climate_band: Default::default(),
     };
     let strong = AtmospherePrimary {
-        pressure_gradient_hpa_per_m: 2.0 * weak.pressure_gradient_hpa_per_m,
-        synoptic_pressure_gradient_hpa_per_m: 2.0 * weak.synoptic_pressure_gradient_hpa_per_m,
+        pressure_potential_gradient_hpa_per_m: 2.0 * weak.pressure_potential_gradient_hpa_per_m,
+        synoptic_pressure_potential_gradient_hpa_per_m: 2.0
+            * weak.synoptic_pressure_potential_gradient_hpa_per_m,
         ..weak
     };
     let without_pulse = |primary: AtmospherePrimary| AtmospherePrimary {
@@ -292,8 +293,8 @@ fn moist_convection_mixes_faster_upper_wind_into_surface_gusts() {
     // condensation level and the same air without that ascent does not.
     let unlifted = AtmospherePrimary {
         pressure_hpa: 995.0,
-        pressure_gradient_hpa_per_m: Vector::new(0.0005, 0.0),
-        synoptic_pressure_gradient_hpa_per_m: Vector::new(0.0, -0.0015),
+        pressure_potential_gradient_hpa_per_m: Vector::new(0.0005, 0.0),
+        synoptic_pressure_potential_gradient_hpa_per_m: Vector::new(0.0, -0.0015),
         surface_gust_signal: 1.0,
         surface_air_temperature_anomaly_c: 0.0,
         air_temperature_500_hpa_c: -30.0,
@@ -337,8 +338,8 @@ fn convective_gusts_change_continuously_through_freezing() {
     // under a faster upper wind.
     let primary = AtmospherePrimary {
         pressure_hpa: 995.0,
-        pressure_gradient_hpa_per_m: Vector::new(0.0005, 0.0),
-        synoptic_pressure_gradient_hpa_per_m: Vector::new(0.0, -0.0015),
+        pressure_potential_gradient_hpa_per_m: Vector::new(0.0005, 0.0),
+        synoptic_pressure_potential_gradient_hpa_per_m: Vector::new(0.0, -0.0015),
         surface_gust_signal: 1.0,
         surface_air_temperature_anomaly_c: 0.0,
         air_temperature_500_hpa_c: -40.0,
@@ -930,8 +931,8 @@ fn rain_rate_stays_within_the_fitted_quantiles() {
 fn pressure_gradient_drives_nearly_isobaric_surface_wind() {
     let primary = AtmospherePrimary {
         pressure_hpa: 1000.0,
-        pressure_gradient_hpa_per_m: Vector::new(0.001, 0.0),
-        synoptic_pressure_gradient_hpa_per_m: Vector::new(0.001, 0.0),
+        pressure_potential_gradient_hpa_per_m: Vector::new(0.001, 0.0),
+        synoptic_pressure_potential_gradient_hpa_per_m: Vector::new(0.001, 0.0),
         surface_gust_signal: 0.0,
         surface_air_temperature_anomaly_c: 0.0,
         air_temperature_500_hpa_c: -15.0,
@@ -960,8 +961,8 @@ fn pressure_gradient_drives_nearly_isobaric_surface_wind() {
 fn coriolis_reverses_pressure_driven_circulation_between_hemispheres() {
     let primary = AtmospherePrimary {
         pressure_hpa: 1000.0,
-        pressure_gradient_hpa_per_m: Vector::new(0.001, 0.0),
-        synoptic_pressure_gradient_hpa_per_m: Vector::new(0.001, 0.0),
+        pressure_potential_gradient_hpa_per_m: Vector::new(0.001, 0.0),
+        synoptic_pressure_potential_gradient_hpa_per_m: Vector::new(0.001, 0.0),
         surface_gust_signal: 0.0,
         surface_air_temperature_anomaly_c: 0.0,
         air_temperature_500_hpa_c: -15.0,
@@ -1009,8 +1010,8 @@ fn coriolis_reverses_pressure_driven_circulation_between_hemispheres() {
 fn pressure_driven_turning_weakens_continuously_from_the_equator_to_the_poles() {
     let primary = AtmospherePrimary {
         pressure_hpa: 1000.0,
-        pressure_gradient_hpa_per_m: Vector::new(0.001, 0.0),
-        synoptic_pressure_gradient_hpa_per_m: Vector::new(0.001, 0.0),
+        pressure_potential_gradient_hpa_per_m: Vector::new(0.001, 0.0),
+        synoptic_pressure_potential_gradient_hpa_per_m: Vector::new(0.001, 0.0),
         surface_gust_signal: 0.0,
         surface_air_temperature_anomaly_c: 0.0,
         air_temperature_500_hpa_c: -15.0,
@@ -1058,8 +1059,8 @@ fn pressure_driven_turning_weakens_continuously_from_the_equator_to_the_poles() 
 fn horizontal_temperature_gradient_produces_vertical_wind_shear() {
     let calm_aloft = AtmospherePrimary {
         pressure_hpa: 1000.0,
-        pressure_gradient_hpa_per_m: Vector::new(0.0008, 0.0),
-        synoptic_pressure_gradient_hpa_per_m: Vector::new(0.0008, 0.0),
+        pressure_potential_gradient_hpa_per_m: Vector::new(0.0008, 0.0),
+        synoptic_pressure_potential_gradient_hpa_per_m: Vector::new(0.0008, 0.0),
         surface_gust_signal: 0.0,
         surface_air_temperature_anomaly_c: 0.0,
         air_temperature_500_hpa_c: -15.0,
@@ -1096,8 +1097,8 @@ fn horizontal_temperature_gradient_produces_vertical_wind_shear() {
 fn moisture_increases_humidity_clouds_and_rain_without_overriding_the_result() {
     let dry = AtmospherePrimary {
         pressure_hpa: 990.0,
-        pressure_gradient_hpa_per_m: Vector::new(0.0012, 0.0),
-        synoptic_pressure_gradient_hpa_per_m: Vector::new(0.001, 0.0),
+        pressure_potential_gradient_hpa_per_m: Vector::new(0.0012, 0.0),
+        synoptic_pressure_potential_gradient_hpa_per_m: Vector::new(0.001, 0.0),
         surface_gust_signal: 0.0,
         surface_air_temperature_anomaly_c: 0.0,
         air_temperature_500_hpa_c: -20.0,
@@ -1137,8 +1138,8 @@ fn low_cloud_weather_at(
     let primary = if forced {
         AtmospherePrimary {
             pressure_hpa: 985.0,
-            pressure_gradient_hpa_per_m: Vector::new(0.002, 0.0),
-            synoptic_pressure_gradient_hpa_per_m: Vector::new(0.001, 0.0),
+            pressure_potential_gradient_hpa_per_m: Vector::new(0.002, 0.0),
+            synoptic_pressure_potential_gradient_hpa_per_m: Vector::new(0.001, 0.0),
             surface_gust_signal: 0.0,
             surface_air_temperature_anomaly_c: 0.0,
             air_temperature_500_hpa_c: -15.0,
@@ -1152,8 +1153,8 @@ fn low_cloud_weather_at(
     } else {
         AtmospherePrimary {
             pressure_hpa: 1020.0,
-            pressure_gradient_hpa_per_m: Vector::ZERO,
-            synoptic_pressure_gradient_hpa_per_m: Vector::ZERO,
+            pressure_potential_gradient_hpa_per_m: Vector::ZERO,
+            synoptic_pressure_potential_gradient_hpa_per_m: Vector::ZERO,
             surface_gust_signal: 0.0,
             surface_air_temperature_anomaly_c: 0.0,
             air_temperature_500_hpa_c: -15.0,
@@ -1345,8 +1346,8 @@ fn the_deck_forms_where_the_climate_band_lifts_air_past_its_condensation_level()
         let weather = derive_weather_at_surface_temperature(
             AtmospherePrimary {
                 pressure_hpa: 1020.0,
-                pressure_gradient_hpa_per_m: Vector::ZERO,
-                synoptic_pressure_gradient_hpa_per_m: Vector::ZERO,
+                pressure_potential_gradient_hpa_per_m: Vector::ZERO,
+                synoptic_pressure_potential_gradient_hpa_per_m: Vector::ZERO,
                 surface_gust_signal: 0.0,
                 surface_air_temperature_anomaly_c: 0.0,
                 air_temperature_500_hpa_c: surface_air_temperature_c - 30.0,
@@ -1356,7 +1357,7 @@ fn the_deck_forms_where_the_climate_band_lifts_air_past_its_condensation_level()
                 surface_wind_strain_per_s: 0.0,
                 climate_air_temperature_gradient_c_per_m: Vector::ZERO,
                 climate_band: ClimatePressureBand {
-                    pressure_gradient_hpa_per_m: Vector::ZERO,
+                    pressure_potential_gradient_hpa_per_m: Vector::ZERO,
                     surface_wind_convergence_per_s: climate_convergence_per_s,
                     surface_wind_strain_per_s: 0.0,
                 },
@@ -1386,8 +1387,8 @@ fn warm_advection_lifts_surface_air_and_cold_advection_lowers_it() {
         derive_weather_at_surface_temperature(
             AtmospherePrimary {
                 pressure_hpa: 1010.0,
-                pressure_gradient_hpa_per_m: Vector::new(0.001, 0.0),
-                synoptic_pressure_gradient_hpa_per_m: Vector::new(0.001, 0.0),
+                pressure_potential_gradient_hpa_per_m: Vector::new(0.001, 0.0),
+                synoptic_pressure_potential_gradient_hpa_per_m: Vector::new(0.001, 0.0),
                 surface_gust_signal: 0.0,
                 surface_air_temperature_anomaly_c: 0.0,
                 air_temperature_500_hpa_c: -15.0,
@@ -1430,8 +1431,8 @@ fn saturated_air_advancing_toward_colder_air_rises_past_the_boundary_layer() {
     let saturated_g_kg = surface_saturation_g_kg();
     let primary = AtmospherePrimary {
         pressure_hpa: 1010.0,
-        pressure_gradient_hpa_per_m: Vector::new(0.001, 0.0),
-        synoptic_pressure_gradient_hpa_per_m: Vector::new(0.001, 0.0),
+        pressure_potential_gradient_hpa_per_m: Vector::new(0.001, 0.0),
+        synoptic_pressure_potential_gradient_hpa_per_m: Vector::new(0.001, 0.0),
         surface_gust_signal: 0.0,
         surface_air_temperature_anomaly_c: 0.0,
         air_temperature_500_hpa_c: -15.0,
@@ -1495,8 +1496,8 @@ fn weak_convergence_lifts_surface_air_less_than_strong_convergence() {
         derive_weather_at_surface_temperature(
             AtmospherePrimary {
                 pressure_hpa: 1010.0,
-                pressure_gradient_hpa_per_m: Vector::ZERO,
-                synoptic_pressure_gradient_hpa_per_m: Vector::ZERO,
+                pressure_potential_gradient_hpa_per_m: Vector::ZERO,
+                synoptic_pressure_potential_gradient_hpa_per_m: Vector::ZERO,
                 surface_gust_signal: 0.0,
                 surface_air_temperature_anomaly_c: 0.0,
                 air_temperature_500_hpa_c: -15.0,
@@ -1540,7 +1541,7 @@ fn low_pressure_centres_lift_most_of_the_boundary_layer_and_more_than_their_surr
             );
             for _ in 0..200 {
                 let gradient = procedural_atmosphere_primary(seed, tick, position_m)
-                    .pressure_gradient_hpa_per_m;
+                    .pressure_potential_gradient_hpa_per_m;
                 position_m -= 2.0e5 * gradient;
             }
             let centre = procedural_weather(seed, tick, position_m);
@@ -1735,8 +1736,8 @@ fn surface_relative_humidity_takes_published_saturation_over_water_and_ice() {
     ] {
         let primary = AtmospherePrimary {
             pressure_hpa: 1013.25,
-            pressure_gradient_hpa_per_m: Vector::ZERO,
-            synoptic_pressure_gradient_hpa_per_m: Vector::ZERO,
+            pressure_potential_gradient_hpa_per_m: Vector::ZERO,
+            synoptic_pressure_potential_gradient_hpa_per_m: Vector::ZERO,
             surface_gust_signal: 0.0,
             surface_air_temperature_anomaly_c: 0.0,
             air_temperature_500_hpa_c: temperature_c - 30.0,
@@ -3553,8 +3554,8 @@ fn day_night_temperature_changes_precipitation() {
     };
     let primary = AtmospherePrimary {
         pressure_hpa: 990.0,
-        pressure_gradient_hpa_per_m: Vector::new(0.0015, 0.0),
-        synoptic_pressure_gradient_hpa_per_m: Vector::new(0.0005, 0.0),
+        pressure_potential_gradient_hpa_per_m: Vector::new(0.0015, 0.0),
+        synoptic_pressure_potential_gradient_hpa_per_m: Vector::new(0.0005, 0.0),
         surface_gust_signal: 0.0,
         surface_air_temperature_anomaly_c: 0.0,
         air_temperature_500_hpa_c: -30.0,
