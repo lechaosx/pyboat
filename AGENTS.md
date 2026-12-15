@@ -65,10 +65,12 @@
 - Extract shared code only when the functionality is semantically general and valuable on its own, not merely because two places currently look alike.
 - Account for the coupling introduced by shared code. Common components should represent stable concepts that are unlikely to change with any one caller.
 
-## Fix Models Physically
+## Fake Physics Faithfully
 
-- Fix physical-model defects by making the model more physical, simpler, or both. When neither works, flag the compromise instead of adding a correction term or tuned constant.
-- When proposing a more physical or a simpler model, state its positive and negative implications for realism, cost, and gameplay, so the owner can judge the trade.
+- Default to a fake that follows physics well enough to look and play right, for gameplay and weather physics as well as visuals, and most of all for visual-only effects. Find out, rather than assume, how realistic or simple each model must be: what players would notice, what gameplay needs, and what each option costs.
+- Record each fake's known shortcomings as compromises beside its code, even when the fake is good enough, so they are known if it later falls short.
+- When a model falls short, make it more physical, simpler, or both. When neither works, flag the compromise instead of adding a correction term or tuned constant.
+- When proposing a model or a change to one, state its positive and negative implications for realism, cost, and gameplay, so the owner can judge the trade.
 
 ## Test Observable Risk
 
