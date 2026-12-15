@@ -37,6 +37,7 @@ impl Fixture {
             browser::baked_surface_shader_source(),
             &[],
             baked_surface_sizes((32, 32), 1 << 20),
+            &[],
         );
         let options = Options {
             width: size.0,
@@ -70,6 +71,7 @@ impl Fixture {
         });
         let adaptation_field = AdaptingField::new(&device, &uniform_layout);
         let terrain = TerrainDepth::new(&device, size);
+        let bed_light = browser::BedLightMap::new(&device, &fields.bed_light, size);
         let wave_tiles = WaveTiles::new(&device, &uniform_layout);
         let wave_tile_uniforms = capture_wave_tile_uniforms(&options).unwrap();
         wave_tiles.write(&queue, &wave_tile_uniforms);
@@ -78,6 +80,7 @@ impl Fixture {
             &buffer,
             &adaptation_field,
             &terrain,
+            &bed_light,
             None,
             &wave_tiles,
         );

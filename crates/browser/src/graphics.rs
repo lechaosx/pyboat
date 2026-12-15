@@ -161,6 +161,12 @@ impl GraphicsQuality {
             Self::High => usize::MAX,
         }
     }
+
+    /// Whether the Sun's caustics light the bed; lower tiers light it with
+    /// level water's light.
+    pub fn draws_caustics(self) -> bool {
+        self == Self::High
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

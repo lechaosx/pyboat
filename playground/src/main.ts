@@ -46,6 +46,8 @@ import {
   upscale_shader_source,
   wave_tile_shader_source,
   wave_tile_texture_size,
+  playground_boat_shadow_coverage_shader_source,
+  graphics_quality_draws_caustics,
 } from "browser/playground";
 import {
   advanceFixedClock,
@@ -91,6 +93,7 @@ import {
 } from "./bench";
 import benchScenarios from "./bench-scenarios.json" with { type: "json" };
 import { BoatPass, DrivingBoat, lanternLayoutEntries, type BoatWorld } from "./boat";
+import { BedLight } from "./bed-light";
 import "./style.css";
 
 const bench = benchSettings(location.search);
@@ -1375,9 +1378,13 @@ const directTerrainDepthBindGroup = device.createBindGroup({
 });
 let terrainDepth: GPUTexture | undefined;
 let terrainDepthView: GPUTextureView | undefined;
-// Returns whether the depth was reallocated, so its readers need new bind groups.
+// The Sun's light on grid scenes' beds, which follows the scene size.
+const bedLight = new BedLight(device, playground_boat_shadow_coverage_shader_source());
+// Returns whether the depth or the bed-light map was reallocated, so their
+// readers need new bind groups.
 function sizeTerrainDepth(): boolean {
-  if (terrainDepth?.width === sceneSize[0] && terrainDepth?.height === sceneSize[1]) return false;
+  const bedLightResized = bedLight.resize(sceneSize);
+  if (terrainDepth?.width === sceneSize[0] && terrainDepth?.height === sceneSize[1]) return bedLightResized;
   terrainDepth?.destroy();
   terrainDepth = device.createTexture({
     size: [sceneSize[0]!, sceneSize[1]!],
@@ -2210,6 +2217,12 @@ function renderFrame(): Promise<void> {
   const [firstColumn, endColumn, firstRow, endRow] = landformQuads;
   depthPass.draw(6 * (endColumn! - firstColumn!), endRow! - firstRow!, 6 * firstColumn!, firstRow!);
   depthPass.end();
+  if (fields) {
+    bedLight.encode(
+      encoder,
+      graphics_quality_draws_caustics(graphicsQualities[Math.round(state.graphicsQuality)]!),
+    );
+  }
   const illumination = renderResources.illumination;
   if (illumination) {
     const illuminationPass = encoder.beginRenderPass({
@@ -2497,7 +2510,9 @@ function installScenePipelines(pipelines: ScenePipelines, fields: FieldPasses): 
     { binding: 8, resource: terrainDepthView! },
     ...boatPass.shadowEntries(),
     ...waveTiles.sceneEntries,
+    ...bedLight.sceneEntries(),
   ];
+  bedLight.bind(gridSceneEntries);
   const landformHorizonPipeline = pipelines.landformHorizon;
   sceneRenderResources = {
     pipeline: pipelines.scene,

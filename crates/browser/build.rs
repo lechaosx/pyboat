@@ -49,6 +49,7 @@ fn main() {
     let terrain_cache = read_component("src/shader/components/terrain-cache.wgsl");
     let direct_terrain_noise = read_component("src/shader/components/direct-terrain-noise.wgsl");
     let baked_surface = read_component("src/shader/components/baked-surface.wgsl");
+    let bed_light = read_component("src/shader/components/bed-light.wgsl");
     let direct_surface = read_component("src/shader/components/direct-surface.wgsl");
     let baked_surface_generate =
         read_component("src/shader/components/baked-surface-generate.wgsl");
@@ -59,6 +60,7 @@ fn main() {
         &occluder_fields,
         &terrain_cache,
         &baked_surface,
+        &bed_light,
         &occluder_inspection_disabled,
         &production_entry,
     ]);
@@ -79,6 +81,23 @@ fn main() {
         ]),
         &["vertex_terrain_depth"],
         "terrain-depth.wgsl",
+    );
+    write_shader(
+        &compose(&[
+            &production,
+            &read_component("src/shader/bed-light-map-entry.wgsl"),
+        ]),
+        &[
+            "bed_light_frame_constants",
+            "bed_light_classify",
+            "bed_light_list_bands",
+            "bed_light_finish_draws",
+            "vertex_bed_light_level",
+            "fragment_bed_light_level",
+            "vertex_bed_light_strip",
+            "fragment_bed_light_strip",
+        ],
+        "bed-light-map.wgsl",
     );
     write_shader(
         &compose(&[&production, &read_component("src/shader/boat-sprite.wgsl")]),
@@ -266,6 +285,7 @@ fn main() {
         &occluder_fields,
         &terrain_cache,
         &baked_surface,
+        &bed_light,
         &read_component("src/shader/components/playground-occluder-field-inspection.wgsl"),
         &playground_interface,
         &read_component("src/shader/playground-entry.wgsl"),

@@ -9,16 +9,16 @@ mod lantern_tests;
 
 use browser::{
     ADAPTING_FIELD_TEXELS, AdaptingField, BakedSurface, BakedSurfaceFrame, BakedSurfacePass,
-    BakedSurfaceSizes, BakedSurfaceTextures, BoatSprites, ClothMotion, DroneCamera,
-    ENVIRONMENT_FIELD_LAYERS, ENVIRONMENT_FIELD_TEXTURE_TEXELS, FieldGridHistory, FieldGridTuning,
-    FieldGrids, GraphicsQuality, LANDFORM_HORIZON_LAYER, OCCLUDER_FIELD_LAYERS,
-    OCCLUDER_FIELD_TEXELS, OCCLUDER_FIELD_TEXTURE_LAYERS, OCEAN_WAVE_BAND_ROTATION_ROWS,
-    SETTLED_ADAPTATION_SECONDS, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, TerrainCache,
-    TerrainCacheFrame, TerrainCachePass, TerrainDepth, WAVE_GRID_LAYER, WaveTileUniforms,
-    WaveTiles, baked_surface_sizes, boat_scene, cloud_noise_time_uniforms, exposure_target,
-    field_grids, noise_time_uniform, ocean_wave_uniforms, sample_view_cloud_state,
-    seasonal_phase_factors, surface_height_texture, view_orbital_displacement_m, view_width_m,
-    visual_pixel_footprint_m, wave_tile_uniforms,
+    BakedSurfaceSizes, BakedSurfaceTextures, BedLightInput, BedLightMap, BedLightPass, BoatSprites,
+    ClothMotion, DroneCamera, ENVIRONMENT_FIELD_LAYERS, ENVIRONMENT_FIELD_TEXTURE_TEXELS,
+    FieldGridHistory, FieldGridTuning, FieldGrids, GraphicsQuality, LANDFORM_HORIZON_LAYER,
+    OCCLUDER_FIELD_LAYERS, OCCLUDER_FIELD_TEXELS, OCCLUDER_FIELD_TEXTURE_LAYERS,
+    OCEAN_WAVE_BAND_ROTATION_ROWS, SETTLED_ADAPTATION_SECONDS, SURFACE_HEIGHT_CLEAR,
+    SURFACE_HEIGHT_FORMAT, TerrainCache, TerrainCacheFrame, TerrainCachePass, TerrainDepth,
+    WAVE_GRID_LAYER, WaveTileUniforms, WaveTiles, baked_surface_sizes, boat_scene,
+    cloud_noise_time_uniforms, exposure_target, field_grids, noise_time_uniform,
+    ocean_wave_uniforms, sample_view_cloud_state, seasonal_phase_factors, surface_height_texture,
+    view_orbital_displacement_m, view_width_m, visual_pixel_footprint_m, wave_tile_uniforms,
 };
 use bytemuck::{Pod, Zeroable};
 use game::{
@@ -110,6 +110,8 @@ struct Options {
     /// Receives the elevation each pixel's eye ray meets on the scene's
     /// terrain depth.
     terrain_elevations: Option<PathBuf>,
+    /// Receives the finest level of the Sun's bed-light map.
+    bed_light: Option<PathBuf>,
     /// The drone camera's height above mean sea level in place of the game's.
     camera_height_m: Option<f32>,
     /// A boat's x and y in metres and its heading in degrees from world x.
@@ -203,6 +205,7 @@ struct CaptureFields {
     landform_horizon_pipeline: wgpu::ComputePipeline,
     terrain_cache: TerrainCachePass,
     baked_surface: BakedSurfacePass,
+    bed_light: BedLightPass,
     environment_output: wgpu::BindGroup,
     occluder_output: wgpu::BindGroup,
     landform_horizon_output: wgpu::BindGroup,
@@ -213,6 +216,7 @@ struct CaptureFields {
 struct CaptureFieldBindings {
     scene: wgpu::BindGroup,
     terrain_depth_input: wgpu::BindGroup,
+    bed_light_input: BedLightInput,
     field_reading: wgpu::BindGroup,
     landform_horizon_input: wgpu::BindGroup,
     baked_surface_input: wgpu::BindGroup,
@@ -233,6 +237,7 @@ impl CaptureFields {
         baked_surface_shader_source: &str,
         baked_surface_constants: &[(&str, f64)],
         baked_surface_sizes: BakedSurfaceSizes,
+        bed_light_constants: &[(&str, f64)],
     ) -> Self {
         let uniform_entry = |visibility| wgpu::BindGroupLayoutEntry {
             binding: 0,
@@ -283,6 +288,9 @@ impl CaptureFields {
                 WaveTiles::SCENE_LAYOUT_ENTRIES[0],
                 WaveTiles::SCENE_LAYOUT_ENTRIES[1],
                 WaveTiles::SCENE_LAYOUT_ENTRIES[2],
+                BedLightMap::SCENE_LAYOUT_ENTRIES[0],
+                BedLightMap::SCENE_LAYOUT_ENTRIES[1],
+                BedLightMap::SCENE_LAYOUT_ENTRIES[2],
             ],
         });
         let field_reading_layout =
@@ -501,17 +509,20 @@ impl CaptureFields {
                 baked_surface_constants,
                 group_1_layout,
             ),
+            bed_light: BedLightPass::new(device, bed_light_constants),
             _textures: [environment_texture, occluder_texture],
             empty_boat_shadows: browser::BoatShadowMaps::new(device),
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn bindings(
         &self,
         device: &wgpu::Device,
         scene_buffer: &wgpu::Buffer,
         adapting_field: &AdaptingField,
         terrain_depth: &TerrainDepth,
+        bed_light: &BedLightMap,
         boat_shadows: Option<&browser::BoatShadowMaps>,
         wave_tiles: &WaveTiles,
     ) -> CaptureFieldBindings {
@@ -537,31 +548,50 @@ impl CaptureFields {
         ] = boat_shadows
             .unwrap_or(&self.empty_boat_shadows)
             .scene_entries();
+        let [bed_light_map, bed_light_sampler, bed_light_draws] = bed_light.scene_entries();
+        let [wave_tile_texture, wave_tile_sampler, wave_tile_uniforms] = wave_tiles.scene_entries();
+        let occluder_fields = wgpu::BindGroupEntry {
+            binding: 2,
+            resource: wgpu::BindingResource::TextureView(&self.occluder_view),
+        };
+        let occluder_sampler = wgpu::BindGroupEntry {
+            binding: 3,
+            resource: wgpu::BindingResource::Sampler(&self.sampler),
+        };
+        let baked_height = wgpu::BindGroupEntry {
+            binding: 5,
+            resource: wgpu::BindingResource::TextureView(&baked.height_view),
+        };
         CaptureFieldBindings {
+            bed_light_input: self.bed_light.input(
+                device,
+                bed_light,
+                &[
+                    uniforms.clone(),
+                    environment.clone(),
+                    occluder_fields.clone(),
+                    occluder_sampler.clone(),
+                    baked_height.clone(),
+                    wave_tile_texture.clone(),
+                    wave_tile_sampler.clone(),
+                    wave_tile_uniforms.clone(),
+                ],
+            ),
             scene: device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("scene uniforms and field grids"),
                 layout: &self.scene_layout,
                 entries: &[
                     uniforms.clone(),
                     environment.clone(),
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&self.occluder_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
+                    occluder_fields,
+                    occluder_sampler,
                     wgpu::BindGroupEntry {
                         binding: 4,
                         resource: wgpu::BindingResource::TextureView(
                             &self.terrain_cache.noise_view,
                         ),
                     },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::TextureView(&baked.height_view),
-                    },
+                    baked_height,
                     wgpu::BindGroupEntry {
                         binding: 6,
                         resource: wgpu::BindingResource::TextureView(&baked.color_view),
@@ -583,9 +613,12 @@ impl CaptureFields {
                     lantern_atlas,
                     lantern_cells,
                     lantern_sampler,
-                    wave_tiles.scene_entries()[0].clone(),
-                    wave_tiles.scene_entries()[1].clone(),
-                    wave_tiles.scene_entries()[2].clone(),
+                    wave_tile_texture,
+                    wave_tile_sampler,
+                    wave_tile_uniforms,
+                    bed_light_map,
+                    bed_light_sampler,
+                    bed_light_draws,
                 ],
             }),
             terrain_depth_input: terrain_depth.input_bind_group(
@@ -868,6 +901,7 @@ fn default_options() -> Options {
         bake_memory_bytes: browser::baked_surface_memory_bytes(false, None),
         output_peak: 1.0,
         terrain_elevations: None,
+        bed_light: None,
         camera_height_m: None,
         boat: None,
         extra_boats: Vec::new(),
@@ -1029,6 +1063,7 @@ fn parse_options() -> Result<Command, String> {
             "--terrain-elevations" => {
                 options.terrain_elevations = Some(value(&mut arguments)?.into())
             }
+            "--bed-light" => options.bed_light = Some(value(&mut arguments)?.into()),
             "--boat" => {
                 let boat = parse_f32x3(&value(&mut arguments)?, &argument)?;
                 if options.boat.is_some() {
@@ -2006,6 +2041,10 @@ fn print_help() {
            --terrain-elevations PATH  write the elevation each pixel's eye ray meets in the\n\
                                   scene's terrain depth, as little-endian f32 rows from the\n\
                                   top; grid scene compositions only\n\
+           --bed-light PATH       write the Sun's light on the bed per unit of level water's,\n\
+                                  from the finest level of the map over the view and a margin,\n\
+                                  as little-endian half-precision rows from the top; grid\n\
+                                  scene compositions only\n\
            --boat X,Y,HEADING     draw the game's boat at rest at X,Y metres, heading HEADING\n\
                                   degrees from world x; repeat for more boats; scene_production only\n\
            --lightning X,Y,Z,I   override flashes with one camera-relative flash whose light leaves\n\
@@ -2274,6 +2313,9 @@ async fn render(options: &Options) -> Result<(), String> {
     if !grid_scene && options.terrain_elevations.is_some() {
         return Err("--terrain-elevations applies only to grid scene compositions".to_owned());
     }
+    if !grid_scene && options.bed_light.is_some() {
+        return Err("--bed-light applies only to grid scene compositions".to_owned());
+    }
     let production = options.diagnostic.id == "scene_production";
     if !production && options.boat.is_some() {
         return Err("--boat applies only to scene_production".to_owned());
@@ -2337,6 +2379,7 @@ async fn render(options: &Options) -> Result<(), String> {
                 browser::baked_surface_shader_source(),
                 &[],
                 baked_surface_sizes((options.width, options.height), options.bake_memory_bytes),
+                &[],
             );
         }
         CaptureFields::new(
@@ -2357,6 +2400,7 @@ async fn render(options: &Options) -> Result<(), String> {
             browser::playground_baked_surface_shader_source(),
             &[],
             baked_surface_sizes((options.width, options.height), options.bake_memory_bytes),
+            &[],
         )
     });
     let scene_composition = options.diagnostic.module.is_none();
@@ -2518,6 +2562,9 @@ async fn render(options: &Options) -> Result<(), String> {
     } else {
         TerrainDepth::direct(&device, (options.width, options.height))
     };
+    let bed_light = fields.as_ref().map(|fields| {
+        BedLightMap::new(&device, &fields.bed_light, (options.width, options.height))
+    });
     let (rgba, adapting_field) = render_world(
         &device,
         &queue,
@@ -2528,10 +2575,21 @@ async fn render(options: &Options) -> Result<(), String> {
         &vertex_buffer,
         fields.as_ref(),
         &terrain_depth,
+        bed_light.as_ref(),
         &wave_tiles,
         adaptation.as_ref(),
         options,
     )?;
+    if let (Some(path), Some(bed_light)) = (&options.bed_light, &bed_light) {
+        let encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("bed light readback encoder"),
+        });
+        fs::write(
+            path,
+            read_texture(&device, &queue, encoder, bed_light.texture())?,
+        )
+        .map_err(|error| format!("failed to write {}: {error}", path.display()))?;
+    }
     if let Some(path) = &options.terrain_elevations {
         let encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("terrain depth readback encoder"),
@@ -2613,6 +2671,7 @@ fn render_world(
     vertex_buffer: &wgpu::Buffer,
     fields: Option<&CaptureFields>,
     terrain_depth: &TerrainDepth,
+    bed_light: Option<&BedLightMap>,
     wave_tiles: &WaveTiles,
     adaptation: Option<&CaptureAdaptation>,
     options: &Options,
@@ -2625,6 +2684,7 @@ fn render_world(
                 .expect("grid scenes adapt to their illumination")
                 .field,
             terrain_depth,
+            bed_light.expect("grid scenes light their beds"),
             None,
             wave_tiles,
         )
@@ -2734,6 +2794,12 @@ fn render_world(
                 None,
             );
             terrain_depth.encode(&mut encoder, &bindings.terrain_depth_input, &grids, None);
+            fields.bed_light.encode(
+                &mut encoder,
+                bed_light.expect("grid scenes light their beds"),
+                &bindings.bed_light_input,
+                options.quality.draws_caustics(),
+            );
             adaptation
                 .field
                 .encode(&mut encoder, &bind_group, None, |pass| {
@@ -2823,11 +2889,13 @@ fn render_world(
     wave_tiles.write(queue, &wave_tile_uniforms);
     let fragment_scene_bind_group = match fields {
         Some(fields) => {
+            let bed_light = bed_light.expect("grid scenes light their beds");
             let bindings = fields.bindings(
                 device,
                 &scene_buffer,
                 &adaptation.unwrap().field,
                 terrain_depth,
+                bed_light,
                 boat.as_ref().map(|b| &b.0.shadows),
                 wave_tiles,
             );
@@ -2849,6 +2917,12 @@ fn render_world(
                 None,
             );
             terrain_depth.encode(&mut encoder, &bindings.terrain_depth_input, &grids, None);
+            fields.bed_light.encode(
+                &mut encoder,
+                bed_light,
+                &bindings.bed_light_input,
+                options.quality.draws_caustics(),
+            );
             bindings.scene
         }
         None => {

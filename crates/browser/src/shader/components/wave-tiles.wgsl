@@ -115,3 +115,11 @@ fn wave_tile_resolved_octaves(layer: u32) -> vec2<f32> {
 fn wave_tile_wind_direction() -> vec2<f32> {
     return wave_tiles.sea.xy;
 }
+
+fn wave_tile_wind_speed_m_s() -> f32 {
+    return wave_tiles.clock.w;
+}
+
+fn wave_tile_length_m(layer: u32) -> f32 {
+    return wave_tiles.layers[layer].tile.x;
+}

@@ -13,11 +13,11 @@ use wgpu::util::DeviceExt;
 
 use browser::{
     AdaptingField, BAKED_SURFACE_LEVELS, BakedSurface, BakedSurfaceFrame, BakedSurfaceSizes,
-    BoatScene, BoatSprites, ClothPose, FieldGrids, GraphicsQuality, MINIMUM_RENDER_SCALE,
-    SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, TerrainCache, TerrainCacheFrame, TerrainDepth,
-    UpscaleTargets, Upscaler, VISION_COLOR_FORMAT, VISION_LUMINANCE_FORMAT, VisionPass,
-    VisionTargets, WaveTiles, baked_surface_sizes, scene_render_size, surface_height_texture,
-    visual_pixel_footprint_m,
+    BedLightMap, BoatScene, BoatSprites, ClothPose, FieldGrids, GraphicsQuality,
+    MINIMUM_RENDER_SCALE, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, TerrainCache,
+    TerrainCacheFrame, TerrainDepth, UpscaleTargets, Upscaler, VISION_COLOR_FORMAT,
+    VISION_LUMINANCE_FORMAT, VisionPass, VisionTargets, WaveTiles, baked_surface_sizes,
+    scene_render_size, surface_height_texture, visual_pixel_footprint_m,
 };
 
 use super::{
@@ -331,6 +331,7 @@ impl ModeRenderer {
         let occluder_source = browser::occluder_field_shader_source();
         let landform_horizon_source = browser::landform_horizon_shader_source();
         let baked_surface_source = browser::baked_surface_shader_source();
+        let bed_light_source = browser::bed_light_map_shader_source();
         let scene_source = browser::production_scene_shader_source();
         if evaluate_all_branches && !declares_override(scene_source) {
             return Err(
@@ -358,6 +359,7 @@ impl ModeRenderer {
                         baked_surface_source,
                         constants(baked_surface_source),
                         sizes,
+                        constants(bed_light_source),
                     ),
                 )
             })
@@ -606,6 +608,12 @@ impl ModeRenderer {
             bindings.field_grids,
             timestamps.map(|query_set| (query_set, 4)),
         );
+        fields.bed_light.encode(
+            encoder,
+            bindings.bed_light,
+            &bindings.fields.bed_light_input,
+            bindings.quality.draws_caustics(),
+        );
         self.adapting_field
             .encode(encoder, bindings.scene, None, |pass| {
                 pass.set_pipeline(&self.illumination_pipelines[bindings.quality as usize]);
@@ -818,6 +826,7 @@ struct FrameBindings<'a> {
     fields: &'a CaptureFieldBindings,
     field_grids: &'a FieldGrids,
     terrain_depth: &'a TerrainDepth,
+    bed_light: &'a BedLightMap,
     unused: &'a wgpu::BindGroup,
     vertices: &'a wgpu::Buffer,
     upscaler: &'a Upscaler,
@@ -840,6 +849,7 @@ struct ScenarioBindings {
     fields: [CaptureFieldBindings; 2],
     field_grids: FieldGrids,
     terrain_depth: TerrainDepth,
+    bed_light: BedLightMap,
     upscale: Option<UpscaleTargets>,
     surface_height: wgpu::TextureView,
     boats: Option<RefCell<Boats>>,
@@ -866,6 +876,7 @@ impl ScenarioBindings {
             fields: &self.fields[mode],
             field_grids: &self.field_grids,
             terrain_depth: &self.terrain_depth,
+            bed_light: &self.bed_light,
             unused,
             vertices,
             upscaler,
@@ -1040,6 +1051,11 @@ pub async fn run(options: &BenchOptions) -> Result<(), String> {
                 usage: wgpu::BufferUsages::UNIFORM,
             });
             let terrain_depth = TerrainDepth::new(&device, scene_size);
+            let bed_light = BedLightMap::new(
+                &device,
+                &renderers[0].fields(baked_surface_sizes).bed_light,
+                scene_size,
+            );
             let boats = (!scenario.boats.is_empty())
                 .then(|| {
                     Boats::new(
@@ -1071,12 +1087,14 @@ pub async fn run(options: &BenchOptions) -> Result<(), String> {
                         &buffer,
                         &renderer.adapting_field,
                         &terrain_depth,
+                        &bed_light,
                         boats.as_ref().map(|boats| &boats.sprites.shadows),
                         &renderer.wave_tiles,
                     )
                 }),
                 field_grids: capture_field_grids(&scenario_options)?,
                 terrain_depth,
+                bed_light,
                 options: scenario_options,
                 upscale: (scene_size != output_size).then(|| {
                     upscaler.targets(&device, scene_size, output_size, VISION_COLOR_FORMAT)
@@ -1486,6 +1504,7 @@ fn time_cold_start(
             &buffer,
             &renderer.adapting_field,
             bindings.terrain_depth,
+            bindings.bed_light,
             boats.as_ref().map(|boats| &boats.sprites.shadows),
             &renderer.wave_tiles,
         );
@@ -1555,6 +1574,11 @@ fn time_sequence(
     let surface_height =
         surface_height_texture(device, scene_size).create_view(&Default::default());
     let terrain_depth = TerrainDepth::new(device, scene_size);
+    let bed_light = BedLightMap::new(
+        device,
+        &renderer.fields(surface_sizes).bed_light,
+        scene_size,
+    );
     let mut terrain_cache = TerrainCache::default();
     let mut baked_surface = BakedSurface::new(surface_sizes);
     let mut frame = |view: &Scenario| -> Result<(FrameTimes, bool, f32), String> {
@@ -1582,6 +1606,7 @@ fn time_sequence(
             &buffer,
             &renderer.adapting_field,
             &terrain_depth,
+            &bed_light,
             None,
             &renderer.wave_tiles,
         );
@@ -1599,6 +1624,7 @@ fn time_sequence(
             fields: &fields,
             field_grids: &field_grids,
             terrain_depth: &terrain_depth,
+            bed_light: &bed_light,
             unused,
             vertices,
             upscaler,

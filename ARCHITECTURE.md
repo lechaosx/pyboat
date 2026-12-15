@@ -534,6 +534,20 @@ and verification details.
   no depth, so level ground keeps its brightness as the tide covers it.
 - **[Implicit]** The bed beneath water takes its relief light from the beams
   refracted through level water.
+- **[Implicit]** Sunlight reaches the bed through the drawn waves: each frame a
+  map of the view gathers every drawn facet's refracted beam where it meets
+  the bed, so the light focuses into caustics, spread by the slopes no pixel
+  draws and by the Sun's disc; only the share the particles leave within their
+  forward peak keeps them.
+- **[Implicit]** The map filters each drawn wave by the spread the undrawn
+  slopes give the beam at the bed, as a pixel's footprint filters the waves it
+  draws.
+- **[Implicit]** Moonlight lights the bed evenly: its caustics stay below what
+  the night eye sees.
+- **[Explicit]** Caustics light the bed only at the highest graphics quality
+  tier; lower tiers light it with level water's light.
+- **[Explicit]** The view meets the bed beneath the pixel, a compromise: the
+  drawn waves refract it, which wobbles rippled sand visibly.
 - **[Implicit]** A boat's shadow removes each beam's glint where it falls on
   the water's surface; the water's body takes the beam the bed and the column
   receive.
@@ -844,8 +858,8 @@ and verification details.
 - **[Implicit]** Boats and gameplay overlays draw at canvas backing
   resolution after the upscale.
 - **[Implicit]** A graphics quality tier sets override constants on the
-  scene pipeline, so lower tiers carry no runtime branches and changing tier
-  rebuilds that pipeline.
+  scene pipeline for its material detail, so changing tier rebuilds that
+  pipeline.
 - **[Implicit]** A graphics quality tier caps the short-wave tile layers each
   frame transforms and draws, so lower tiers skip the hidden layers'
   transforms too.
@@ -1074,7 +1088,8 @@ and verification details.
 | Whitecap coverage fit | Whether to adopt Holthuijsen et al.'s own whitecap and streak fits once their coefficients are available |
 | Rain damping | Whether rain damps short wind waves: laboratory measurements at high rain rates disagree on its dependence on rate, and field evidence is thin |
 | Land footprint | How the pixel footprint accounts for slope, and the baked-surface and terrain-cache levels for land height and slope: the levels follow the sea-level view, so land at height z seen from height H is sampled 1/(1 − z/H) more coarsely than its pixels. In lab views, land above about 260 m keeps about 0.6 of the finest texture that direct composition shows; the game's view is unaffected. Composing such pixels directly costs about 9 ns per pixel on the Radeon 780M, 10–20 ms for a view of raised land |
-| Underwater boat shadows | Whether a bed-light map of caustics, if one is built, should carry the bed's boat shadow, which would show caustic filaments at its edges in place of the facet's mottle |
+| Underwater boat shadows | Whether the bed-light map should carry the bed's boat shadow, which would show caustic filaments at its edges in place of the facet's mottle |
+| Bed wobble | Whether the view refracted through the drawn facet, visible on rippled sand (p95 ΔE 2–6 at 2–10 m), fits the frame budget: it cost 1.2–4.7 ms on views with a visible bed |
 | Current ripples | Whether tidal and coastal currents ripple sand where they outrun the waves' motion at the bed, as in tidal channels |
 | Sheltered shores | Whether rocky shores follow each coast's own wave exposure once waves have fetch: sheltered rock would trade barnacles for fucoids, and the lichen band would narrow |
 | Bed albedo | Whether sand beds need albedo texture, such as shell and heavy-mineral lag in ripple troughs or burrow mounds, which would keep its contrast inside a boat's shadow where relief shading fades |

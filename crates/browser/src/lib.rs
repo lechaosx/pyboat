@@ -69,6 +69,8 @@ use simulation::{
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 mod adapting_field;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
+mod bed_light;
+#[cfg(any(target_arch = "wasm32", feature = "playground"))]
 mod boat_shadows;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 mod boat_sprites;
@@ -78,6 +80,8 @@ mod lantern;
 mod lantern_maps;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 pub use adapting_field::{ADAPTING_FIELD_TEXELS, AdaptingField, ILLUMINATION_TEXELS};
+#[cfg(any(target_arch = "wasm32", feature = "playground"))]
+pub use bed_light::{BedLightInput, BedLightMap, BedLightPass};
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 pub use boat_shadows::{BoatShadowMaps, BoatShadowUniforms, boat_shadow_uniforms};
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
@@ -188,6 +192,9 @@ pub(crate) const SCENE_SHADER: &str =
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 pub(crate) const TERRAIN_DEPTH_SHADER: &str =
     include_str!(concat!(env!("OUT_DIR"), "/terrain-depth.wgsl"));
+#[cfg(any(target_arch = "wasm32", feature = "playground"))]
+pub(crate) const BED_LIGHT_MAP_SHADER: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/bed-light-map.wgsl"));
 #[cfg(feature = "playground")]
 pub(crate) const PLAYGROUND_DIRECT_TERRAIN_DEPTH_SHADER: &str = include_str!(concat!(
     env!("OUT_DIR"),
@@ -276,6 +283,11 @@ pub fn terrain_cache_shader_source() -> &'static str {
 #[cfg(feature = "playground")]
 pub fn baked_surface_shader_source() -> &'static str {
     BAKED_SURFACE_SHADER
+}
+
+#[cfg(feature = "playground")]
+pub fn bed_light_map_shader_source() -> &'static str {
+    BED_LIGHT_MAP_SHADER
 }
 
 #[cfg(feature = "playground")]

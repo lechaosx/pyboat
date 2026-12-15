@@ -529,9 +529,23 @@ const WATER_MOLECULAR_BACKSCATTERING_531: f32 = 0.5 * 0.00288 * pow(531.2 / 500.
 const OCEAN_PARTICLE_FORWARD_SCATTERING_531: f32 = (WATER_BACKSCATTERING.low.w - WATER_MOLECULAR_BACKSCATTERING_531)
     * (1.0 / (0.002 + 0.0075 * pow(531.2 / 550.0, -0.65)) - 1.0);
 
-// The share of the Sun's beam the boats leave on the bed `depth_m` beneath
-// `receiver_m` where `bed_shows`, then in the column above it toward
-// `view`, where the beam enters through the drawn `surface`.
+// The depth below the surface beyond which the bed's caustics add less than
+// 1% to clear seawater in every band: the bed's own share, as
+// `bed_unseen_depth_m` takes it, of the beam the particles leave within
+// their forward peak, which alone keeps its caustics. Compromise: the
+// caustics' contrast, a coefficient of variation of 0.4-0.5, stands at one,
+// which keeps the test conservative.
+fn caustics_unseen_depth_m() -> f32 {
+    return optics_bed_unseen_depth_m(
+        water_optics(SEAWATER_OPTICS),
+        (1.0 - PARTICLE_PEAK_SHARE) * OCEAN_PARTICLE_FORWARD_SCATTERING_531,
+    );
+}
+
+// The Sun's light on the bed `depth_m` beneath `receiver_m` where
+// `bed_shows`, per unit of level water's, as the boats leave it and the
+// drawn waves focus it, then the share the boats leave in the column above
+// it toward `view`, where the beam enters through the drawn `surface`.
 // Compromises: the pixel's own facet stands in for the one the beam entered
 // through, and the 531.2 nm band, nearest the eye's luminous peak, sets the
 // scattering and the column's attenuation for every band.
@@ -545,7 +559,10 @@ fn underwater_sun_boat_shadow(
     surface: TerrainSurface,
 ) -> vec2<f32> {
     var shadow = vec2<f32>(1.0);
-    if boat_shadow_frame.coverage.z > 0.0 || EVALUATE_ALL_BRANCHES {
+    let boats = boat_shadow_frame.coverage.z > 0.0;
+    let caustics = bed_shows && sun.z > 0.0 && depth_m < caustics_unseen_depth_m()
+        && bed_light_shows_caustics();
+    if boats || caustics || EVALUATE_ALL_BRANCHES {
         let n = WATER_REFRACTIVE_INDEX;
         // A facet turned away from the Sun takes none of its beam, which
         // reaches the bed beneath it through the level surface.
@@ -567,14 +584,14 @@ fn underwater_sun_boat_shadow(
             + max(inherent.backscattering.low.w - WATER_BACKSCATTERING.low.w, 0.0)
                 * (1.0 / PARTICLE_BACKSCATTERED_SHARE - 1.0);
         let uv = boat_sun_coverage_uv(receiver_m + vec3<f32>(depth_m * beam.xy / mu, 0.0), sun);
-        let covered = bed_shows && all(uv > vec2<f32>(0.0)) && all(uv < vec2<f32>(1.0));
+        let covered = boats && bed_shows && all(uv > vec2<f32>(0.0)) && all(uv < vec2<f32>(1.0));
+        let waves_m = waves * depth_m;
+        let path_m = depth_m / mu;
+        let wide = (1.0 - PARTICLE_PEAK_SHARE) * forward * path_m;
+        let kept = exp(-wide);
+        let sharp_variance = waves_m * waves_m
+            + PARTICLE_PEAK_SHARE * forward * PARTICLE_PEAK_ANGLE_SQUARED / 6.0 * path_m * path_m * path_m;
         if covered || EVALUATE_ALL_BRANCHES {
-            let waves_m = waves * depth_m;
-            let path_m = depth_m / mu;
-            let wide = (1.0 - PARTICLE_PEAK_SHARE) * forward * path_m;
-            let kept = exp(-wide);
-            let sharp_variance = waves_m * waves_m
-                + PARTICLE_PEAK_SHARE * forward * PARTICLE_PEAK_ANGLE_SQUARED / 6.0 * path_m * path_m * path_m;
             let wide_variance = PARTICLE_WIDE_ANGLE_SQUARED / 6.0 * path_m * path_m
                 * select(1.0, wide / (1.0 - kept), wide > 1e-4);
             shadow.x = select(shadow.x, mix(
@@ -583,45 +600,57 @@ fn underwater_sun_boat_shadow(
                 kept,
             ), covered);
         }
-        // The column returns the beam toward the view from depth z in
-        // proportion to e^(-kz), with k = (a + b_b)(1/μ_w + 1/μ_v) as
-        // `water_body_response` attenuates it. Light from depth z leaves
-        // along the refracted view z tan θ_v away from the surface point,
-        // and the beam reached there z tan θ_w from where it entered, so it
-        // entered `reach` z away. Each half of that weight, the nearer and
-        // the deeper, takes one read about its depths' mean: smeared along
-        // `reach` by their spread, and spread as the beam that kept to the
-        // forward peak is at that depth. Compromise: light scattered beyond
-        // the peak lights the column unshadowed.
-        let view_mu = water_refracted_cosine(view.z);
-        let k = (inherent.absorption.low.w + inherent.backscattering.low.w) * (1.0 / mu + 1.0 / view_mu);
-        let half_m = -log(0.5 + 0.5 * exp(-k * depth_m)) / k;
-        let reach = beam.xy / mu - view.xy / (n * view_mu);
-        let slant = length(reach);
-        let direction = select(vec2<f32>(1.0, 0.0), reach / slant, slant > 0.0);
-        for (var part = 0u; part < 2u; part++) {
-            // The mean and variance of depth over the half, weighted by
-            // e^(-kz); a half under 0.001 / k thick, at the waterline, takes
-            // that thickness, which keeps them finite.
-            let x = max(k * select(half_m, depth_m - half_m, part == 1u), 1e-3);
-            let tail = exp(-x);
-            let mean_m = select(0.0, half_m, part == 1u) + (1.0 - x * tail / (1.0 - tail)) / k;
-            let variance = max(1.0 - x * x * tail / ((1.0 - tail) * (1.0 - tail)), 0.0) / (k * k);
-            let waves_m = waves * mean_m;
-            let path_m = mean_m / mu;
-            let blur_m = sqrt(waves_m * waves_m
-                + PARTICLE_PEAK_SHARE * forward * PARTICLE_PEAK_ANGLE_SQUARED / 6.0 * path_m * path_m * path_m);
-            let uv = boat_sun_coverage_uv(receiver_m + vec3<f32>(mean_m * reach, 0.0), sun);
-            let inside = all(uv > vec2<f32>(0.0)) && all(uv < vec2<f32>(1.0));
-            if inside || EVALUATE_ALL_BRANCHES {
-                let lit = boat_sun_coverage_smeared(
-                    uv,
-                    direction,
-                    sqrt(variance * slant * slant + blur_m * blur_m),
-                    blur_m,
-                );
-                let kept = exp(-(1.0 - PARTICLE_PEAK_SHARE) * forward * path_m);
-                shadow.y -= select(0.0, 0.5 * kept * (1.0 - lit), inside);
+        if caustics || EVALUATE_ALL_BRANCHES {
+            // Only the beam the particles leave within their forward peak
+            // keeps its caustics, spread as that beam is and by the Sun's
+            // disc, 4.65 mrad in radius, which the water narrows by
+            // cos θ_a / (n cos θ_w) as it does the slopes; a uniform disc of
+            // radius r spreads it by r / 2 along each axis.
+            let disc_m = 0.5 * 0.00465 * sun.z / (n * mu) / (mu * mu) * depth_m;
+            let focused = bed_sunlight(receiver_m.xy, sqrt(sharp_variance + disc_m * disc_m));
+            shadow.x *= select(1.0, 1.0 + kept * (focused - 1.0), caustics);
+        }
+        if boats || EVALUATE_ALL_BRANCHES {
+            // The column returns the beam toward the view from depth z in
+            // proportion to e^(-kz), with k = (a + b_b)(1/μ_w + 1/μ_v) as
+            // `water_body_response` attenuates it. Light from depth z leaves
+            // along the refracted view z tan θ_v away from the surface point,
+            // and the beam reached there z tan θ_w from where it entered, so it
+            // entered `reach` z away. Each half of that weight, the nearer and
+            // the deeper, takes one read about its depths' mean: smeared along
+            // `reach` by their spread, and spread as the beam that kept to the
+            // forward peak is at that depth. Compromise: light scattered beyond
+            // the peak lights the column unshadowed.
+            let view_mu = water_refracted_cosine(view.z);
+            let k = (inherent.absorption.low.w + inherent.backscattering.low.w) * (1.0 / mu + 1.0 / view_mu);
+            let half_m = -log(0.5 + 0.5 * exp(-k * depth_m)) / k;
+            let reach = beam.xy / mu - view.xy / (n * view_mu);
+            let slant = length(reach);
+            let direction = select(vec2<f32>(1.0, 0.0), reach / slant, slant > 0.0);
+            for (var part = 0u; part < 2u; part++) {
+                // The mean and variance of depth over the half, weighted by
+                // e^(-kz); a half under 0.001 / k thick, at the waterline, takes
+                // that thickness, which keeps them finite.
+                let x = max(k * select(half_m, depth_m - half_m, part == 1u), 1e-3);
+                let tail = exp(-x);
+                let mean_m = select(0.0, half_m, part == 1u) + (1.0 - x * tail / (1.0 - tail)) / k;
+                let variance = max(1.0 - x * x * tail / ((1.0 - tail) * (1.0 - tail)), 0.0) / (k * k);
+                let waves_m = waves * mean_m;
+                let path_m = mean_m / mu;
+                let blur_m = sqrt(waves_m * waves_m
+                    + PARTICLE_PEAK_SHARE * forward * PARTICLE_PEAK_ANGLE_SQUARED / 6.0 * path_m * path_m * path_m);
+                let uv = boat_sun_coverage_uv(receiver_m + vec3<f32>(mean_m * reach, 0.0), sun);
+                let inside = all(uv > vec2<f32>(0.0)) && all(uv < vec2<f32>(1.0));
+                if inside || EVALUATE_ALL_BRANCHES {
+                    let lit = boat_sun_coverage_smeared(
+                        uv,
+                        direction,
+                        sqrt(variance * slant * slant + blur_m * blur_m),
+                        blur_m,
+                    );
+                    let kept = exp(-(1.0 - PARTICLE_PEAK_SHARE) * forward * path_m);
+                    shadow.y -= select(0.0, 0.5 * kept * (1.0 - lit), inside);
+                }
             }
         }
     }
