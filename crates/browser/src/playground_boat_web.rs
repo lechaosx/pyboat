@@ -1,8 +1,8 @@
 use crate::lantern_maps::{
     SHADOW_TEXELS, cell_bytes, face_projections, light_lists, projection_rows,
 };
+use crate::playground_boat::canvas_policy;
 use crate::{ClothMotion, PlaygroundBoat};
-use game::angle_canvas::CanvasPolicy;
 use rapier2d_f64::glamx::Vec2;
 use simulation::WorldGeometry;
 use wasm_bindgen::prelude::*;
@@ -60,14 +60,8 @@ impl PlaygroundBoatDriver {
         Ok(())
     }
     pub fn set_canvas_policy(&mut self, policy: &str) -> Result<(), JsValue> {
-        let policy = match policy {
-            "angle-canvas" => CanvasPolicy::AngleThenCanvas,
-            "strict" => CanvasPolicy::Strict,
-            "tapered" => CanvasPolicy::Tapered,
-            "strict-hold-side" => CanvasPolicy::StrictHoldSide,
-            "strict-retained-side" => CanvasPolicy::StrictRetainedSide,
-            _ => return Err(JsValue::from_str("Unknown canvas policy")),
-        };
+        let policy =
+            canvas_policy(policy).ok_or_else(|| JsValue::from_str("Unknown canvas policy"))?;
         self.boat.set_canvas_policy(policy);
         Ok(())
     }

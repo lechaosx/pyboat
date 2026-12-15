@@ -1,7 +1,7 @@
 #![cfg(feature = "playground")]
 use browser::PlaygroundBoat;
 use rapier2d_f64::prelude::Vector;
-use simulation::WorldGeometry;
+use simulation::{BoatMotion, Environment, SharedSimulation, WorldGeometry};
 
 #[test]
 fn world_rebase_preserves_physical_state() {
@@ -55,4 +55,40 @@ fn presentation_uses_nearest_longitude_image() {
         assert_eq!(lap.y, near.y);
     }
     assert_eq!(boat.motion(), motion);
+}
+
+#[test]
+fn fixed_pose_loads_mirror_beam_wind_about_the_hull() {
+    let parameters = game::dinghy_parameters();
+    let motion = BoatMotion {
+        position_m: Vector::ZERO,
+        velocity_m_s: Vector::ZERO,
+        angle_rad: 0.0,
+        angular_velocity_rad_s: 0.0,
+        sail_angle_rad: 0.0,
+        sail_angular_velocity_rad_s: 0.0,
+        rudder_angle_rad: 0.0,
+        rudder_angular_velocity_rad_s: 0.0,
+    };
+    let mut simulation = SharedSimulation::new();
+    simulation.add_boat(parameters, motion);
+    let mut sample = |wind| {
+        let environment = Environment {
+            true_wind_velocity_m_s: Vector::new(0.0, wind),
+            water_depth_m: f64::INFINITY,
+            ..Environment::default()
+        };
+        simulation.sample_playground_loads(motion, environment, parameters.sail_area_m2)
+    };
+    let [sail, total] = sample(10.0);
+    let [mirrored_sail, mirrored_total] = sample(-10.0);
+    assert!(sail[1] > 0.0 && sail[2] < 0.0, "{sail:?}");
+    // At rest in a beam wind, the triangular sail's center of pressure is a third of the boom aft of the mast.
+    let arm_m = parameters.mast_position_m.x - parameters.boom_length_m / 3.0;
+    assert!((sail[2] - arm_m * sail[1]).abs() < 1.0e-10, "{sail:?}");
+    assert_eq!(total, sail);
+    assert_eq!(mirrored_total, mirrored_sail);
+    assert!((mirrored_sail[0] - sail[0]).abs() < 1.0e-10);
+    assert!((mirrored_sail[1] + sail[1]).abs() < 1.0e-10);
+    assert!((mirrored_sail[2] + sail[2]).abs() < 1.0e-10);
 }
