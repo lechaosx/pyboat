@@ -1151,7 +1151,8 @@ struct WaterBodyResponse {
 // The body of water `depth_m` deep over a bed of linear `bed_albedo`, of
 // `inherent` optics, whose light on the bed per
 // unit of level ground's is `bed_light`, for diffuse light, then each beam,
-// and whose column takes `sun_column_light` of the Sun's beam.
+// whose column takes `sun_column_light` of the Sun's beam, and where the waves
+// focus the Sun's light on the bed by `sun_focus`.
 // Below the surface it reflects deep water's r∞ and the immersed bed's A/π
 // as Maritorena, Morel and Gentili (1994, Limnol. Oceanogr. 39) model shallow
 // water,
@@ -1182,6 +1183,7 @@ fn water_body_response(
     visibility: vec2<f32>,
     bed_light: vec3<f32>,
     sun_column_light: f32,
+    sun_focus: f32,
 ) -> WaterBodyResponse {
     // Seawater takes its optics from constants.
     let turbid = !is_seawater(inherent);
@@ -1246,13 +1248,12 @@ fn water_body_response(
         );
         // A light below the horizon passes none of its beam into the water.
         if (bed_shows && light_transmittance.y > 0.0) || EVALUATE_ALL_BRANCHES {
+            let downward_m = depth_m / water_refracted_cosine(light_z.x);
             body.sun = select(
                 body.sun,
-                light_transmittance.y * shallow_water_rgb(
-                    column,
-                    depth_m / water_refracted_cosine(light_z.x),
-                    bed_light.y,
-                    sun_column_light,
+                light_transmittance.y * (
+                    shallow_water_rgb(column, downward_m, bed_light.y, sun_column_light)
+                        + focused_bed_rgb(column, downward_m, (sun_focus - 1.0) * bed_light.y)
                 ),
                 bed_shows && light_transmittance.y > 0.0,
             );
@@ -1295,6 +1296,23 @@ fn shallow_water_rgb(water: ShallowWater, downward_m: f32, bed_light: f32, colum
         mix(column_light * water.deep.low, bed_light * water.bed.low, exp(-water.attenuation.low * path_m)),
         mix(column_light * water.deep.high, bed_light * water.bed.high, exp(-water.attenuation.high * path_m)),
     ));
+}
+
+// What the bed of shallow water adds to `shallow_water_rgb` where the waves
+// focus `excess` of level ground's light on it beyond its own. The light the
+// surface reflects back down reaches the bed diffusely, most of it reflected
+// totally to land over twice the depth away, across many caustics whose
+// focusing averages out, so the bed returns the light focused beyond level
+// water's directly, outside the surface's 1.7 r term. Compromise: over beds
+// shallower than about half the caustics' spacing that light crosses too few
+// of them to average out.
+fn focused_bed_rgb(water: ShallowWater, downward_m: f32, excess: f32) -> vec3<f32> {
+    let path_m = downward_m + water.upward_m;
+    let n = WATER_REFRACTIVE_INDEX;
+    return PI / (n * n) * (
+        WATER_BANDS_TO_RGB_LOW * (excess * water.bed.low * exp(-water.attenuation.low * path_m))
+            + WATER_BANDS_TO_RGB_HIGH * (excess * water.bed.high * exp(-water.attenuation.high * path_m))
+    );
 }
 
 // Ground under a film of water returns each light as `water_body_response`

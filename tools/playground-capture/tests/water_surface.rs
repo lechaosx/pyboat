@@ -968,6 +968,51 @@ fn a_low_sun_shows_less_of_the_bed() {
     );
 }
 
+/// Caustics move the Sun's light about the bed without adding any. Over a
+/// bed the waves focus by g, water's body returns level water's body and g - 1
+/// times the light the bed adds to it once: the light the surface reflects
+/// back down reaches the bed diffusely, across many caustics, where their
+/// focusing averages out. So the body stays finite however much they focus.
+/// The 5% bound holds the diagnostic's eight-bit resolution, which the
+/// extrapolation from no and level focus multiplies.
+#[test]
+fn water_body_returns_the_suns_light_focused_on_its_bed_once() {
+    let rgba = capture_rgba(
+        "focused",
+        &[
+            "--diagnostic",
+            "lighting_focused_water_body",
+            "--width",
+            "5",
+            "--height",
+            "1",
+        ],
+    );
+    let body: Vec<_> = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|pixel| {
+            [0, 1, 2].map(|channel| {
+                let encoded = srgb_channel_to_linear(pixel[channel]);
+                0.5 * encoded / (1.0 - encoded)
+            })
+        })
+        .collect();
+    let (unlit, level) = (body[0], body[1]);
+    for (focused, focus) in body[2..].iter().zip([2.0, 4.0, 8.0]) {
+        let once: [f64; 3] = std::array::from_fn(|channel| {
+            unlit[channel] + focus * (level[channel] - unlit[channel])
+        });
+        for (rendered, expected) in focused.iter().zip(once) {
+            assert!(
+                (rendered - expected).abs() <= 0.05 * expected + 0.002,
+                "focus {focus}: rendered {focused:?}, once {once:?}",
+            );
+        }
+    }
+}
+
 /// Sediment veils the bed.
 #[test]
 fn sediment_veils_the_bed() {

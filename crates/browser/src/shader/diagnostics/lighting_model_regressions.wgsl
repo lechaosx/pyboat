@@ -316,8 +316,29 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
             vec2<f32>(1.0),
             vec3<f32>(1.0),
             1.0,
+            1.0,
         ).sun;
         return vec4<f32>(body / (body + 0.05), 1.0);
+    }
+    if LIGHTING_MODEL_REGRESSION_OUTPUT == 62u {
+        // Water's body per unit of the Sun's light on level ground over bright
+        // sand 1 m beneath clear seawater, under a Sun 60° high seen from
+        // overhead, where the waves focus the Sun's light on the bed by 0, 1,
+        // 2, 4 and 8 in the columns, as b / (b + 0.5) in each channel.
+        var focus = array<f32, 5>(0.0, 1.0, 2.0, 4.0, 8.0);
+        let body = water_body_response(
+            linear_material_color(vec3<f32>(0.84, 0.76, 0.50)),
+            1.0,
+            SEAWATER_OPTICS,
+            1.0 - water_fresnel_reflectance(1.0),
+            1.0,
+            vec2<f32>(sin(radians(60.0)), -1.0),
+            vec2<f32>(1.0),
+            vec3<f32>(1.0),
+            1.0,
+            focus[min(u32(input.position.x), 4u)],
+        ).sun;
+        return vec4<f32>(body / (body + 0.5), 1.0);
     }
     if LIGHTING_MODEL_REGRESSION_OUTPUT == 40u || LIGHTING_MODEL_REGRESSION_OUTPUT == 41u {
         // Wet level ground under a Sun 50° and a Moon 30° high, seen from
@@ -360,6 +381,7 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
             light_z,
             vec2<f32>(1.0),
             vec3<f32>(1.0),
+            1.0,
             1.0,
         );
         var ratio = wet.clear_sky / body.diffuse;
@@ -884,6 +906,7 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
                     vec2<f32>(1.0, -1.0),
                     vec2<f32>(1.0),
                     vec3<f32>(1.0),
+                    1.0,
                     1.0,
                 ).sun;
                 luminance[bed_index] = dot(body, LUMINANCE_WEIGHTS);
