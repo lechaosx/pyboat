@@ -126,7 +126,7 @@ impl LanternMaps {
             return false;
         }
         let count = lights.len();
-        let columns = (count as u32 * 6).min(COLUMNS).max(1);
+        let columns = (count as u32 * 6).clamp(1, COLUMNS);
         let resized = count > self.capacity || self.atlas.texture().width() == 1;
         if resized {
             self.capacity = count.next_power_of_two();
@@ -245,7 +245,7 @@ fn source_position(light: &LanternSource) -> Vec3 {
 pub(crate) fn light_lists(lights: &[LanternSource], view_size: Vec2) -> (Vec<u8>, Vec<u32>) {
     let half_view = view_size * 0.5 + Vec2::splat(1.0);
     let cell_size = 2.0 * half_view / CELLS as f32;
-    let mut sources = Vec::with_capacity(32 + lights.len() * size_of::<LanternSource>());
+    let mut sources = Vec::with_capacity(32 + size_of_val(lights));
     sources.extend_from_slice(bytemuck::bytes_of(&[
         lights.len() as u32,
         0,
@@ -288,7 +288,7 @@ pub(crate) fn face_projections(light: &LanternSource) -> [Mat4; 6] {
 
 pub(crate) fn projection_rows(matrices: &[Mat4]) -> Vec<u8> {
     let mut rows = vec![0_u8; matrices.len() * 256];
-    for (row, matrix) in rows.chunks_exact_mut(256).zip(matrices) {
+    for (row, matrix) in rows.as_chunks_mut::<256>().0.iter_mut().zip(matrices) {
         row[..64].copy_from_slice(bytemuck::bytes_of(&matrix.to_cols_array_2d()));
     }
     rows
