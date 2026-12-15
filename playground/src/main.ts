@@ -13,7 +13,6 @@ import {
   baked_surface_shader_source,
   environment_field_shader_source,
   environment_field_texture_size,
-  graphics_quality_scene_constants,
   landform_horizon_layer,
   landform_horizon_shader_source,
   occluder_field_shader_source,
@@ -2001,7 +2000,7 @@ function updateStatus(now: number, ticks: number, worldTimeSeconds: number): voi
     : ` · ${measuredGpuMilliseconds.toFixed(1)} ms GPU scene`;
   const sceneScale = sceneSize[1]! / previewCanvas.height;
   const scale = sceneScale < 1 ? ` · scene ${(sceneScale * 100).toFixed(0)}%` : "";
-  const compilation = [sceneCompilationStatus, tierCompilationStatus]
+  const compilation = [sceneCompilationStatus, variantCompilationStatus]
     .filter(Boolean)
     .map((status) => ` · ${status}`)
     .join("");
@@ -2419,11 +2418,10 @@ const scenePipelinesByVariant = new Map<string, Promise<ScenePipelines>>();
 let scenePipelinesVariant: string | undefined;
 let scenePipelinesMatch: Promise<void> | undefined;
 let failedScenePipelineVariant: string | undefined;
-let tierCompilationStatus = "";
+let variantCompilationStatus = "";
 
 function scenePipelineVariant(): string {
   return [
-    Math.round(state.graphicsQuality),
     state.legacyShadowLook > 0.5 ? 1 : 0,
     Number(visibilityInspection()),
   ].join(":");
@@ -2444,10 +2442,9 @@ function visibilityInspection(): boolean {
 function scenePipelines(shaders: SceneShaders, variant: string): Promise<ScenePipelines> {
   let pipelines = scenePipelinesByVariant.get(variant);
   if (!pipelines) {
-    const [quality, legacyShadowLook, inspection] = variant.split(":").map(Number);
+    const [legacyShadowLook, inspection] = variant.split(":").map(Number);
     const vision = !inspection;
     const constants = {
-      ...graphics_quality_scene_constants(graphicsQualities[quality!]!) as Record<string, number>,
       LEGACY_SHADOW_LOOK: legacyShadowLook!,
       VISION_INTERMEDIATE: Number(vision),
     };
@@ -2600,25 +2597,24 @@ function illuminationPass(
   };
 }
 
-// Graphics tiers and lab shadow comparisons are pipeline override constants,
-// so each variant has its own scene pipelines; the previous variant keeps
-// rendering until they are ready. A variant that failed to compile is not
+// Lab shadow comparisons and visibility inspection are pipeline override
+// constants, so each variant has its own scene pipelines; the previous variant
+// keeps rendering until they are ready. A variant that failed to compile is not
 // retried until another one is selected.
 function matchScenePipelinesToState(): Promise<void> {
   scenePipelinesMatch ??= (async () => {
     while (sceneShaders && sceneFields) {
       const variant = scenePipelineVariant();
       if (variant === scenePipelinesVariant || variant === failedScenePipelineVariant) break;
-      const tier = graphicsQualities[Math.round(state.graphicsQuality)];
-      tierCompilationStatus = `compiling ${tier} tier`;
+      variantCompilationStatus = "compiling scene variant";
       try {
         installScenePipelines(await scenePipelines(sceneShaders, variant), sceneFields);
         scenePipelinesVariant = variant;
-        tierCompilationStatus = "";
+        variantCompilationStatus = "";
       } catch (error) {
         scenePipelinesByVariant.delete(variant);
         failedScenePipelineVariant = variant;
-        tierCompilationStatus = `${tier} tier failed: ${String(error)}`;
+        variantCompilationStatus = `scene variant failed: ${String(error)}`;
         console.error(error);
       }
     }
@@ -2817,7 +2813,7 @@ async function runBench(settings: NonNullable<typeof bench>): Promise<void> {
     });
     await matchScenePipelinesToState();
     if (scenePipelinesVariant !== scenePipelineVariant()) {
-      throw new Error(`${scenario.id}: ${tierCompilationStatus}`);
+      throw new Error(`${scenario.id}: ${variantCompilationStatus}`);
     }
     updateRenderedGeometry();
     const samples: FrameSample[] = [];

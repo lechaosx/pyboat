@@ -9,7 +9,10 @@ struct SceneUniforms {
     match_seed: vec2<u32>,
     world_size_m: vec2<f32>,
     inverse_world_size_m: vec2<f32>,
-    css_view_height_px_and_padding: vec2<f32>,
+    css_view_height_px: f32,
+    // `GraphicsQuality::material_micro_octaves`, a uniform rather than an
+    // override constant so that changing tier compiles no pipeline.
+    material_micro_octaves: u32,
     world_phases_and_pixel_footprint_m: vec4<f32>,
     pressure_noise_times: array<vec4<u32>, 4>,
     ocean_current_noise_time: vec4<u32>,
@@ -134,13 +137,14 @@ override EVALUATE_ALL_BRANCHES: bool = false;
 // 0.22 and 0.04 and holds landform shadows to 70% of their strength over the
 // high-light reach at every light height.
 override LEGACY_SHADOW_LOOK: bool = false;
-// Graphics tiers set these through `GraphicsQuality::scene_constants`; the
-// defaults are the high tier.
-override MATERIAL_MICRO_OCTAVES: u32 = 6u;
 
 // Entry points initialize private state so shared rendering functions work with
 // either production overrides or the playground tuning uniform.
 var<private> tuning: SceneTuning;
+// The micro-relief field's octaves evaluated, of its six: scene entry points
+// take the graphics tier's from `scene`. Entry points that don't set it, such
+// as the bake, keep all six.
+var<private> material_micro_octaves: u32 = 6u;
 var<private> landscape_visibility: vec4<f32>;
 var<private> sun_light_direction: vec3<f32>;
 var<private> geocentric_moon_light_direction: vec3<f32>;

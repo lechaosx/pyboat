@@ -139,15 +139,14 @@ impl GraphicsQuality {
         }
     }
 
-    /// Override constants for the scene shader's fragment stage; `High` keeps
-    /// the shader defaults. The metre-scale micro-relief material field takes
-    /// six octaves. The baked surface holds all six at every tier, so the
-    /// limit applies only to positions evaluated directly.
-    pub fn scene_constants(self) -> &'static [(&'static str, f64)] {
+    /// How many of the metre-scale micro-relief material field's six octaves
+    /// the scene evaluates. The baked surface holds all six at every tier, so
+    /// the limit applies only to positions evaluated directly.
+    pub fn material_micro_octaves(self) -> u32 {
         match self {
-            Self::Low => &[("MATERIAL_MICRO_OCTAVES", 0.0)],
-            Self::Medium => &[("MATERIAL_MICRO_OCTAVES", 3.0)],
-            Self::High => &[],
+            Self::Low => 0,
+            Self::Medium => 3,
+            Self::High => 6,
         }
     }
 

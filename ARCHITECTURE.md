@@ -857,9 +857,10 @@ and verification details.
   features, so it runs on mobile WebGPU without history artifacts.
 - **[Implicit]** Boats and gameplay overlays draw at canvas backing
   resolution after the upscale.
-- **[Implicit]** A graphics quality tier sets override constants on the
-  scene pipeline for its material detail, so changing tier rebuilds that
-  pipeline.
+- **[Explicit]** A graphics quality tier passes its material detail to the
+  scene pipeline as a per-frame uniform, so one pipeline serves every tier and
+  changing tier compiles nothing; compiling the scene pipeline stalls the game
+  and the whole browser.
 - **[Implicit]** A graphics quality tier caps the short-wave tile layers each
   frame transforms and draws, so lower tiers skip the hidden layers'
   transforms too.

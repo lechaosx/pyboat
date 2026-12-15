@@ -21,7 +21,7 @@ fn vertex(input: VertexInput) -> VertexOutput {
     output.world_position_m = scene.camera_and_view_m.xy
         + 0.5 * input.position * scene.camera_and_view_m.zw;
     output.is_terrain = input.is_terrain;
-    let css_view_height_px = scene.css_view_height_px_and_padding.x;
+    let css_view_height_px = scene.css_view_height_px;
     output.css_position_px = (vec2<f32>(0.5, -0.5) * input.position + 0.5) * vec2<f32>(
         css_view_height_px * scene.camera_and_view_m.z / scene.camera_and_view_m.w,
         css_view_height_px,

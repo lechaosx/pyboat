@@ -68,6 +68,7 @@ fn initialize_production_surface(input: VertexOutput) -> ProductionSurfaceInput 
     visual_pixel_footprint_m = scene.world_phases_and_pixel_footprint_m.w * hit_scale;
     tuning = production_tuning();
     landscape_visibility = vec4<f32>(1.0);
+    material_micro_octaves = scene.material_micro_octaves;
     var periodic_input = input;
     periodic_input.world_position_m = canonical_world_position(
         scene.camera_and_view_m.xy + view_offset_m * hit_scale,

@@ -125,7 +125,7 @@ fn sample_rate_color(uv:vec2<f32>,rate:f32)->vec3<f32> {
  if acuity>0.0 {rate=min(largest_rate,max(1.0,sqrt(2.0)*degree_pixels/acuity));}
  if !APPLY_ACUITY {rate=1.0;}
  let color=sample_rate_color(input.uv,rate);
- let css_height=scene.css_view_height_px_and_padding.x;
+ let css_height=scene.css_view_height_px;
  let css=vec2<f32>(css_height*size.x/size.y,css_height)*input.uv;
  let current=textureSampleLevel(vision_aux,vision_sampler,input.uv,0.0).rg;
  let current_luminance=current.r+32768.0*current.g;

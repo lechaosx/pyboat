@@ -177,19 +177,6 @@ pub fn playground_scene_render_size(
     vec![width, height]
 }
 
-/// The scene pipeline's override constants for a named graphics tier.
-#[cfg(feature = "playground")]
-#[wasm_bindgen]
-pub fn graphics_quality_scene_constants(quality: &str) -> Result<js_sys::Object, JsValue> {
-    let quality = crate::GraphicsQuality::parse(quality)
-        .ok_or_else(|| JsValue::from_str("unknown graphics quality"))?;
-    let constants = js_sys::Object::new();
-    for (name, value) in quality.scene_constants() {
-        js_sys::Reflect::set(&constants, &(*name).into(), &(*value).into())?;
-    }
-    Ok(constants)
-}
-
 #[cfg(feature = "playground")]
 #[wasm_bindgen]
 pub fn upscale_shader_source() -> String {
@@ -1005,7 +992,8 @@ pub fn playground_scene_uniforms(
         match_seed: [match_seed as u32, (match_seed >> 32) as u32],
         world_size_m: [world_width_m, world_height_m],
         inverse_world_size_m: [world_width_m.recip(), world_height_m.recip()],
-        css_view_height_px_and_padding: [css_view_height_px, 0.0],
+        css_view_height_px,
+        material_micro_octaves: quality.material_micro_octaves(),
         world_phases_and_pixel_footprint_m: [
             celestial.day_phase,
             celestial.season_phase,
@@ -1153,7 +1141,8 @@ struct SceneUniforms {
     match_seed: [u32; 2],
     world_size_m: [f32; 2],
     inverse_world_size_m: [f32; 2],
-    css_view_height_px_and_padding: [f32; 2],
+    css_view_height_px: f32,
+    material_micro_octaves: u32,
     world_phases_and_pixel_footprint_m: [f32; 4],
     pressure_noise_times: [[u32; 4]; 4],
     ocean_current_noise_time: [u32; 4],
@@ -1809,7 +1798,6 @@ struct FrameTiming {
 fn scene_pipelines(
     device: &wgpu::Device,
     scene_layout: &wgpu::BindGroupLayout,
-    quality: crate::GraphicsQuality,
 ) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Scene shader"),
@@ -1839,7 +1827,7 @@ fn scene_pipelines(
                 entry_point: Some(entry_point),
                 targets,
                 compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &[quality.scene_constants(), &[("VISION_INTERMEDIATE", 1.0)]].concat(),
+                    constants: &[("VISION_INTERMEDIATE", 1.0)],
                     ..Default::default()
                 },
             }),
@@ -2051,8 +2039,7 @@ impl Renderer {
             ],
         });
         report_loading(progress, "Building ocean and lighting shaders").await?;
-        let (pipeline, illumination_pipeline) =
-            scene_pipelines(&device, &scene_layout, graphics.quality);
+        let (pipeline, illumination_pipeline) = scene_pipelines(&device, &scene_layout);
         report_loading(progress, "Loading painted boat artwork").await?;
         let boat_sprites =
             BoatSprites::new(&device, &queue, &scene_layout, crate::VISION_COLOR_FORMAT)
@@ -2469,7 +2456,8 @@ impl Renderer {
                     (world_geometry.width_m() as f32).recip(),
                     (world_geometry.height_m() as f32).recip(),
                 ],
-                css_view_height_px_and_padding: [self.canvas.client_height() as f32, 0.0],
+                css_view_height_px: self.canvas.client_height() as f32,
+                material_micro_octaves: self.graphics.quality.material_micro_octaves(),
                 world_phases_and_pixel_footprint_m: [
                     celestial.day_phase,
                     celestial.season_phase,
@@ -2809,10 +2797,6 @@ impl Renderer {
     }
 
     fn set_graphics(&mut self, graphics: GraphicsSettings) {
-        if self.graphics.quality != graphics.quality {
-            (self.pipeline, self.illumination_pipeline) =
-                scene_pipelines(&self.device, &self.scene_layout, graphics.quality);
-        }
         self.graphics = graphics;
         self.frame_pacer = FramePacer::default();
         self.reset_resolution();

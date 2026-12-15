@@ -54,7 +54,7 @@ fn vertex_boat_sprite(input: BoatVertexInput) -> BoatSpriteOutput {
     output.coverage = select(input.coverage_or_projected_sheer_m, 1.0, hull);
     output.projected_sheer_m = select(0.0, input.coverage_or_projected_sheer_m, hull);
     output.view_offset_m = point.xy / scale;
-    let css_view_height_px = scene.css_view_height_px_and_padding.x;
+    let css_view_height_px = scene.css_view_height_px;
     output.css_position_px = (vec2<f32>(0.5, -0.5) * clip_xy / scale + 0.5) * vec2<f32>(
         css_view_height_px * scene.camera_and_view_m.z / scene.camera_and_view_m.w,
         css_view_height_px,

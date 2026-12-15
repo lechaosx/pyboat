@@ -41,7 +41,7 @@ fn field_texel(texel: vec2<u32>, state: bool) -> vec4<f32> {
 }
 
 fn field_adaptation(css_position_px: vec2<f32>) -> EyeAdaptation {
-    let css_view_height_px = scene.css_view_height_px_and_padding.x;
+    let css_view_height_px = scene.css_view_height_px;
     let css_view_px = vec2<f32>(
         css_view_height_px * scene.camera_and_view_m.z / scene.camera_and_view_m.w,
         css_view_height_px,
