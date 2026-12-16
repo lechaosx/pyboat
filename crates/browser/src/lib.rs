@@ -45,8 +45,8 @@ pub use field_grids::{
     clear_sky_diffuse_fraction, field_grids, moon_clear_sky_share,
 };
 pub use graphics::{
-    FramePacer, GraphicsQuality, GraphicsSettings, MINIMUM_RENDER_SCALE, ResolutionController,
-    baked_surface_memory_bytes, scene_render_size,
+    Caustics, FramePacer, GraphicsDetail, GraphicsQuality, GraphicsSettings, MINIMUM_RENDER_SCALE,
+    ResolutionController, baked_surface_memory_bytes, scene_render_size,
 };
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 pub use terrain_cache::TerrainCachePass;

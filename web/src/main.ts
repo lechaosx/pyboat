@@ -21,6 +21,9 @@ const fps = document.querySelector<HTMLElement>("#fps")!;
 const graphicsForm = document.querySelector<HTMLFormElement>("#graphics-form")!;
 const graphicsNote = document.querySelector<HTMLElement>("#graphics-note")!;
 const graphicsResolution = document.querySelector<HTMLElement>("#graphics-resolution")!;
+const graphicsCustom = document.querySelector<HTMLOptionElement>("#graphics-quality option[value=custom]")!;
+// The fine settings that the Visual detail preset sets.
+const graphicsDetail = ["waves", "material", "caustics"];
 const liveFleet = document.querySelector<HTMLElement>("#live-fleet")!;
 const spectatorSection = document.querySelector<HTMLElement>("#spectators")!;
 const spectatorList = document.querySelector<HTMLElement>("#spectator-list")!;
@@ -177,6 +180,7 @@ try {
         control.value = value;
       }
     }
+    graphicsCustom.hidden = values.get("quality") !== "custom";
     updateGraphicsResolution(values);
   }
   function updateGraphicsResolution(values: URLSearchParams): void {
@@ -199,6 +203,13 @@ try {
     if (!(control instanceof HTMLInputElement || control instanceof HTMLSelectElement) || !graphicsForm.reportValidity()) return;
     const value = control instanceof HTMLInputElement ? control.type === "checkbox" ? (control.checked ? "1" : "0") : control.valueAsNumber.toString().replace("e+", "e") : control.value;
     graphicsOverrides.delete(control.name);
+    // A preset replaces the fine settings; a fine setting replaces the preset
+    // with every fine setting as shown.
+    const replaced = control.name === "quality" ? graphicsDetail : graphicsDetail.includes(control.name) ? ["quality"] : [];
+    for (const name of replaced) { savedGraphics.delete(name); graphicsOverrides.delete(name); }
+    if (replaced.includes("quality")) {
+      for (const name of graphicsDetail) savedGraphics.set(name, (graphicsForm.elements.namedItem(name) as HTMLSelectElement).value);
+    }
     if (value === "") savedGraphics.delete(control.name); else savedGraphics.set(control.name, value);
     applyGraphics();
   });

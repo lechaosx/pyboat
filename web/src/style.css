@@ -236,20 +236,20 @@ fieldset:disabled {
 .setting-row .hint {
   margin-top: .3rem;
 }
-.resolution-options {
+.setting-options {
   border-block: 1px solid var(--line);
 }
-.resolution-options summary {
+.setting-options summary {
   padding: 1rem 0;
   font-size: .85rem;
   font-weight: 500;
   cursor: pointer;
   min-height: 2.8rem;
 }
-.resolution-options summary::marker {
+.setting-options summary::marker {
   color: var(--brass);
 }
-.resolution-fields {
+.setting-fields {
   display: grid;
   gap: 1.3rem;
   padding: .3rem 0 1.3rem;

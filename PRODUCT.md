@@ -109,9 +109,9 @@ See [README.md](README.md) for what is playable now and
   clear water it falls on the bed where refracted light places it, beside the
   boat by the water's depth, and moves with the waves; in turbid water it
   fades into the water near the hull.
-- **[Explicit]** In clear water at the highest graphics quality, sunlight the
-  waves focus plays over the bed as moving caustics, and the shadows of boats
-  and kelp on the bed sway and break up within that light.
+- **[Explicit]** In clear water with caustics on, sunlight the waves focus
+  plays over the bed as moving caustics, and the shadows of boats and kelp on
+  the bed sway and break up within that light.
 - **[Explicit]** Water changes continuously with depth and distinctly at the
   moving shoreline. Tinted shallow water reveals bottom relief, reefs, and
   the ripples waves leave in sand;
@@ -181,10 +181,14 @@ See [README.md](README.md) for what is playable now and
   gives any player an advantage or affects physics or gameplay.
 - **[Implicit]** Every graphics setting preserves the same visibility boundaries
   for boats, coastlines, and hazards, including darkness, terrain, and wave occlusion.
-- **[Explicit]** Graphics quality tiers trade visual detail for rendering cost,
+- **[Explicit]** Graphics presets trade visual detail for rendering cost,
   from battery-friendly mobile through richer mobile to the best desktop graphics.
+- **[Explicit]** Players can set each part of a preset's visual detail on its
+  own as a fine setting.
+- **[Explicit]** Choosing a preset sets every fine setting; fine settings that
+  match no preset show the preset as Custom.
 - **[Implicit]** Touch screens default to battery-friendly frame rate,
-  resolution, and quality tier; other devices default to full quality.
+  resolution, and preset; other devices default to full quality.
 
 ## Controls and multiplayer
 

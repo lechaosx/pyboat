@@ -544,8 +544,11 @@ and verification details.
   draws.
 - **[Implicit]** Moonlight lights the bed evenly: its caustics stay below what
   the night eye sees.
-- **[Explicit]** Caustics light the bed only at the highest graphics quality
-  tier; lower tiers light it with level water's light.
+- **[Explicit]** Caustics are a fine graphics setting; without them the bed
+  takes level water's light.
+- **[Explicit]** The caustics setting's detail trades the size of the map's
+  grid cells, which the faintest net of caustics needs small, against the
+  map's cost.
 - **[Explicit]** The view meets the bed beneath the pixel, a compromise: the
   drawn waves refract it, which wobbles rippled sand visibly.
 - **[Implicit]** A boat's shadow removes each beam's glint where it falls on
@@ -690,10 +693,11 @@ and verification details.
   sustained wind, so a gust's roughness stays unresolved.
 - **[Explicit]** Rain roughens the water: the slope variance of its ring
   waves, as measured in natural rain, adds to Cox and Munk's clean-sea total.
-- **[Explicit]** Rain's ring waves stay unresolved at every zoom and tier.
+- **[Explicit]** Rain's ring waves stay unresolved at every zoom and wave
+  detail.
 - **[Explicit]** A pixel's unresolved facets carry the slope variance that its
   resolved waves leave of Cox and Munk's, and at least the shortest waves'
-  share, so water's mean glint is the same at every zoom and graphics tier
+  share, so water's mean glint is the same at every zoom and wave detail
   while the resolved modes hold no more slope variance than Cox and Munk's
   total less that share.
 - **[Explicit]** Water mirrors the clear sky with the CIE standard clear sky's
@@ -857,20 +861,20 @@ and verification details.
   features, so it runs on mobile WebGPU without history artifacts.
 - **[Implicit]** Boats and gameplay overlays draw at canvas backing
   resolution after the upscale.
-- **[Explicit]** A graphics quality tier passes its material detail to the
-  scene pipeline as a per-frame uniform, so one pipeline serves every tier and
-  changing tier compiles nothing; compiling the scene pipeline stalls the game
-  and the whole browser.
-- **[Implicit]** A graphics quality tier caps the short-wave tile layers each
-  frame transforms and draws, so lower tiers skip the hidden layers'
-  transforms too.
-- **[Explicit]** Wherever foam is drawn, the low tier draws it at half
+- **[Explicit]** Graphics detail settings reach the renderer as per-frame
+  data and resource sizes, so one set of pipelines serves every setting and
+  changing a setting compiles nothing; compiling the scene pipeline stalls the
+  game and the whole browser.
+- **[Implicit]** Wave detail caps the short-wave tile layers each frame
+  transforms and draws, so lower detail skips the hidden layers' transforms
+  too.
+- **[Explicit]** Wherever foam is drawn, the low preset draws it at half
   resolution.
-- **[Implicit]** A tier that draws fewer short-wave layers than the footprint
-  resolves draws the finest layers, ending at the finest one it resolves at
-  least half of, a compromise. The longer layers it skips join the unresolved
-  facets, which blur the glint and the mirrored sky where those waves should
-  tilt the surface.
+- **[Implicit]** Wave detail that draws fewer short-wave layers than the
+  footprint resolves draws the finest layers, ending at the finest one it
+  resolves at least half of, a compromise. The longer layers it skips join the
+  unresolved facets, which blur the glint and the mirrored sky where those
+  waves should tilt the surface.
 - **[Implicit]** Nonrecoverable WebGPU errors stop production animation and close
   transport, clearing queued state; transient surface errors remain recoverable.
 
@@ -944,8 +948,8 @@ and verification details.
 - **[Explicit]** Baked shorelines need no close match with direct evaluation;
   tests guard only against gross breakage.
 - **[Explicit]** Lab tuning rebakes the surface.
-- **[Implicit]** The bake is the same at every graphics tier; tiers gate only
-  detail evaluated per pixel.
+- **[Implicit]** The bake is the same at every graphics detail setting; they
+  gate only detail evaluated each frame.
 - **[Implicit]** A rung change through the pixel footprint alone, with the view
   unchanged, keeps the finer level in place of a new standby, so a resolution
   controller stepping across a rung does not rebake.
@@ -1042,9 +1046,9 @@ and verification details.
   scenarios shared by headless capture and the browser playground.
 - **[Explicit]** Rendering cost during camera motion is judged on fixed camera
   paths that only headless capture runs, as shipped.
-- **[Explicit]** Cost is judged against each graphics tier's frame and
+- **[Explicit]** Cost is judged against each graphics preset's frame and
   simulation-tick budget, and on mobile against its battery and heat budget.
-  Every cost must earn its keep and every tier stays within its budget; a
+  Every cost must earn its keep and every preset stays within its budget; a
   smaller cost is not a goal in itself.
 - **[Explicit]** A fleet of 64 lit boats may occasionally miss a frame to
   retain full lantern lighting.
@@ -1084,7 +1088,7 @@ and verification details.
 | Deck scale | Whether the deck should also follow the synoptic band's ascent: it would place decks over the world's lows and put most rain under cloud, but the sky's cover would change about twice as fast at a point and vary within a few hundred metres |
 | Adaptation to glare | Whether adaptation should respond to the luminance of glint and snow, as real adaptation does, at the cost of the halos that pooling illumination rather than luminance avoids |
 | Single-sea wave pattern | Whether, only if wave cost exceeds the budget, one FFT tile per frame of the sea state at the boat or view centre should set the waves' period, direction and phases, scaled per pixel by the local significant height: wide views would lose local period and direction, and drawn crests under other players' boats would stop matching the server's waves |
-| Short waves on phones | Whether the low tier can afford a second short-wave tile layer, so phones at boat zoom show the longer chop beside the finest layer they resolve, judged by a phone bench |
+| Short waves on phones | Whether the low preset can afford a second short-wave tile layer, so phones at boat zoom show the longer chop beside the finest layer they resolve, judged by a phone bench |
 | Drawing the swell | Whether the swell can be drawn within budget: drawing its full spectrum per pixel cost about 2.8 ms on open ocean at boat zoom, for crests visible only from about 2 km. A narrow-band swell of 2–3 components with heights from a per-frame latitude table might cost 0.5–0.8 ms (unmeasured) but risks a too-regular look; a coarse world-anchored grid like the wave grid is the other candidate |
 | Whitecap coverage fit | Whether to adopt Holthuijsen et al.'s own whitecap and streak fits once their coefficients are available |
 | Rain damping | Whether rain damps short wind waves: laboratory measurements at high rain rates disagree on its dependence on rate, and field evidence is thin |

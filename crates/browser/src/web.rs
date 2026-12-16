@@ -258,10 +258,18 @@ pub fn bed_light_map_shader_source() -> String {
 
 #[cfg(feature = "playground")]
 #[wasm_bindgen]
-pub fn graphics_quality_draws_caustics(quality: &str) -> Result<bool, JsValue> {
-    crate::GraphicsQuality::parse(quality)
-        .map(crate::GraphicsQuality::draws_caustics)
-        .ok_or_else(|| JsValue::from_str("unknown graphics quality"))
+/// The fine settings the graphics preset `quality` sets, as `waves`,
+/// `material`, and `caustics` query parameters.
+pub fn graphics_preset_detail(quality: &str) -> Result<String, JsValue> {
+    let detail = crate::GraphicsQuality::parse(quality)
+        .ok_or_else(|| JsValue::from_str("unknown graphics quality"))?
+        .detail();
+    Ok(format!(
+        "waves={}&material={}&caustics={}",
+        detail.waves.name(),
+        detail.material.name(),
+        detail.caustics.name(),
+    ))
 }
 
 #[cfg(feature = "playground")]
@@ -884,10 +892,15 @@ pub fn playground_scene_uniforms(
     terrain_cache: &mut PlaygroundTerrainCache,
     baked_surface: &mut PlaygroundBakedSurface,
     field_grid_history: &mut PlaygroundFieldGridHistory,
-    graphics_quality: &str,
+    wave_detail: &str,
+    material_detail: &str,
 ) -> Result<PlaygroundSceneFrame, JsValue> {
-    let quality = crate::GraphicsQuality::parse(graphics_quality)
-        .ok_or_else(|| JsValue::from_str("unknown graphics quality"))?;
+    let detail = |name| {
+        crate::GraphicsQuality::parse(name)
+            .ok_or_else(|| JsValue::from_str("unknown graphics detail"))
+    };
+    let wave_tile_layers = detail(wave_detail)?.wave_tile_layers();
+    let material_micro_octaves = detail(material_detail)?.material_micro_octaves();
     let geometry = WorldGeometry::new(f64::from(world_width_m), f64::from(world_height_m))
         .map_err(|error| JsValue::from_str(&error.to_string()))?;
     let row = |values: &[f32]| -> Result<[f32; 4], JsValue> {
@@ -971,7 +984,7 @@ pub fn playground_scene_uniforms(
         view_size_m,
         pixel_footprint_m,
         wind_m_s.into(),
-        quality.wave_tile_layers(),
+        wave_tile_layers,
         crate::view_orbital_displacement_m(
             geometry,
             match_seed,
@@ -993,7 +1006,7 @@ pub fn playground_scene_uniforms(
         world_size_m: [world_width_m, world_height_m],
         inverse_world_size_m: [world_width_m.recip(), world_height_m.recip()],
         css_view_height_px,
-        material_micro_octaves: quality.material_micro_octaves(),
+        material_micro_octaves,
         world_phases_and_pixel_footprint_m: [
             celestial.day_phase,
             celestial.season_phase,
@@ -2140,6 +2153,7 @@ impl Renderer {
             &device,
             &bed_light,
             scene_render_size(width, height, graphics.render_scale),
+            graphics.detail.caustics,
         );
         let bed_light_input = bed_light_input(
             &device,
@@ -2377,8 +2391,14 @@ impl Renderer {
         let output_size = (self.config.width, self.config.height);
         let scene_size = scene_render_size(output_size.0, output_size.1, self.render_scale);
         let mut resized = self.terrain_depth.resize(&self.device, scene_size);
-        if self.bed_light_map.scene_size() != scene_size {
-            self.bed_light_map = BedLightMap::new(&self.device, &self.bed_light, scene_size);
+        let caustics = self.graphics.detail.caustics;
+        if (
+            self.bed_light_map.scene_size(),
+            self.bed_light_map.caustics(),
+        ) != (scene_size, caustics)
+        {
+            self.bed_light_map =
+                BedLightMap::new(&self.device, &self.bed_light, scene_size, caustics);
             resized = true;
         }
         if resized {
@@ -2420,7 +2440,7 @@ impl Renderer {
             [view_width_m, view_height_m],
             pixel_footprint_m,
             view_cloud_state.low_wind_velocity_m_s.into(),
-            self.graphics.quality.wave_tile_layers(),
+            self.graphics.detail.waves.wave_tile_layers(),
             crate::view_orbital_displacement_m(
                 world_geometry,
                 match_seed,
@@ -2457,7 +2477,7 @@ impl Renderer {
                     (world_geometry.height_m() as f32).recip(),
                 ],
                 css_view_height_px: self.canvas.client_height() as f32,
-                material_micro_octaves: self.graphics.quality.material_micro_octaves(),
+                material_micro_octaves: self.graphics.detail.material.material_micro_octaves(),
                 world_phases_and_pixel_footprint_m: [
                     celestial.day_phase,
                     celestial.season_phase,
@@ -2565,12 +2585,8 @@ impl Renderer {
         if terrain_vertex_count > 0 {
             self.terrain_depth
                 .encode(&mut encoder, &self.terrain_depth_input, &field_grids, None);
-            self.bed_light.encode(
-                &mut encoder,
-                &self.bed_light_map,
-                &self.bed_light_input,
-                self.graphics.quality.draws_caustics(),
-            );
+            self.bed_light
+                .encode(&mut encoder, &self.bed_light_map, &self.bed_light_input);
         }
         if valid_world {
             self.adapting_field
@@ -3126,9 +3142,15 @@ impl BrowserGame {
         } else {
             graphics.render_scale.to_string()
         };
+        let detail = graphics.detail;
         format!(
-            "quality={}&renderScale={scale}&pixelRatio={}&fps={}&autoResolution={}&effectiveRenderScale={}",
-            graphics.quality.name(),
+            "quality={}&waves={}&material={}&caustics={}&renderScale={scale}&pixelRatio={}&fps={}&autoResolution={}&effectiveRenderScale={}",
+            detail
+                .preset()
+                .map_or("custom", crate::GraphicsQuality::name),
+            detail.waves.name(),
+            detail.material.name(),
+            detail.caustics.name(),
             graphics.maximum_pixel_ratio,
             graphics.frame_rate_cap.unwrap_or(0.0),
             u8::from(graphics.automatic_resolution),

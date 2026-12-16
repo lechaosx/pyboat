@@ -593,7 +593,6 @@ impl ModeRenderer {
             encoder,
             bindings.bed_light,
             &bindings.fields.bed_light_input,
-            bindings.quality.draws_caustics(),
         );
         self.adapting_field
             .encode(encoder, bindings.scene, None, |pass| {
@@ -796,7 +795,6 @@ fn baked_surface_rows(frame: &BakedSurfaceFrame) -> SurfaceRows {
 #[derive(Clone, Copy)]
 struct FrameBindings<'a> {
     scenario_id: &'a str,
-    quality: GraphicsQuality,
     options: &'a Options,
     pixel_footprint_m: f32,
     baked_surface_sizes: BakedSurfaceSizes,
@@ -818,7 +816,6 @@ struct FrameBindings<'a> {
 
 struct ScenarioBindings {
     id: String,
-    quality: GraphicsQuality,
     options: Options,
     pixel_footprint_m: f32,
     baked_surface_sizes: BakedSurfaceSizes,
@@ -846,7 +843,6 @@ impl ScenarioBindings {
     ) -> FrameBindings<'a> {
         FrameBindings {
             scenario_id: &self.id,
-            quality: self.quality,
             options: &self.options,
             pixel_footprint_m: self.pixel_footprint_m,
             baked_surface_sizes: self.baked_surface_sizes,
@@ -1036,6 +1032,7 @@ pub async fn run(options: &BenchOptions) -> Result<(), String> {
                 &device,
                 &renderers[0].fields(baked_surface_sizes).bed_light,
                 scene_size,
+                scenario_options.detail.caustics,
             );
             let boats = (!scenario.boats.is_empty())
                 .then(|| {
@@ -1052,7 +1049,6 @@ pub async fn run(options: &BenchOptions) -> Result<(), String> {
                 .transpose()?;
             Ok(ScenarioBindings {
                 id: scenario.id.clone(),
-                quality: scenario.graphics_quality()?,
                 pixel_footprint_m,
                 baked_surface_sizes,
                 terrain_cache_rows: (
@@ -1367,7 +1363,7 @@ fn scenario_options(scenario: &Scenario, width: u32, height: u32) -> Result<Opti
         view_height_m: scenario.view_height_m,
         seed: parse_seed(&scenario.seed)?,
         world_time_seconds: scenario.world_time_seconds,
-        quality: scenario.graphics_quality()?,
+        detail: scenario.graphics_quality()?.detail(),
         ..default_options()
     })
 }
@@ -1541,7 +1537,6 @@ fn time_sequence(
     options: &BenchOptions,
 ) -> Result<(TimedFrames, Vec<f32>), String> {
     let first_view = sequence.view(0);
-    let quality = first_view.graphics_quality()?;
     let output_size = (options.width, options.height);
     let scene_size = scene_render_size(
         options.width,
@@ -1559,6 +1554,7 @@ fn time_sequence(
         device,
         &renderer.fields(surface_sizes).bed_light,
         scene_size,
+        first_view.graphics_quality()?.detail().caustics,
     );
     let mut terrain_cache = TerrainCache::default();
     let mut baked_surface = BakedSurface::new(surface_sizes);
@@ -1594,7 +1590,6 @@ fn time_sequence(
         let field_grids = capture_field_grids(&view_options)?;
         let bindings = FrameBindings {
             scenario_id: &view.id,
-            quality,
             options: &view_options,
             pixel_footprint_m,
             baked_surface_sizes: surface_sizes,

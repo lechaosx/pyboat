@@ -14,8 +14,8 @@ and can ground them in its troughs. Water mirrors the sky and
 glints in sunlight and moonlight off short wind chop that travels across
 it, duller where gusts or rain roughen it; its depth, its bed, rippled by
 waves where it is sand and covered by seaweed and coral where it is rock, and
-the sediment waves stir set its color, and at the highest graphics quality
-the waves focus sunlight into moving caustics across clear beds; rocky shores
+the sediment waves stir set its color, and with caustics on the waves focus
+sunlight into moving caustics across clear beds; rocky shores
 carry seaweed between the tides and black lichen above them, and ground
 darkens where tide, waves, dew, or humid and rainy weather wet it. Boats
 cast and receive shadows, including on their wooden mast and rigging and
@@ -68,12 +68,16 @@ certificate; the local Vite page can use HTTP, but WebTransport stays encrypted.
 
 The Settings gear opens from the menu and during play. Changes apply immediately
 and save on this device. Scene resolution follows CSS pixels by default, with
-a 2× upscale limit. Boats stay at display resolution. Touch screens default to
-lower detail, a frame-rate cap, and adaptive resolution.
+a 2× upscale limit. Boats stay at display resolution. Visual detail presets
+set wave detail, material detail, and caustics, which can also be set one by
+one; a mix matching no preset shows as Custom. Touch screens default to lower
+detail, a frame-rate cap, and adaptive resolution.
 
 Sound is currently unavailable in the game and playground.
 
-Startup URL overrides remain available: `quality` (`low`, `medium`, or `high`),
+Startup URL overrides remain available: `quality` (`low`, `medium`, or `high`)
+and its fine settings `waves` and `material` (the same levels) and `caustics`
+(`off`, `soft`, or `detailed`),
 `renderScale` (scene fraction of output resolution), `pixelRatio` (device pixel
 ratio cap), `fps` (frame-rate cap, 0 for none), and `autoResolution` (1 to lower
 the scale when frames run long).

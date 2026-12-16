@@ -35,15 +35,32 @@
               <legend>Graphics</legend>
               <div class="setting-row">
                 <div><label for="graphics-quality">Visual detail</label><p class="hint" id="graphics-quality-hint">Balance detail and battery life.</p></div>
-                <select id="graphics-quality" name="quality" aria-describedby="graphics-quality-hint"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select>
+                <select id="graphics-quality" name="quality" aria-describedby="graphics-quality-hint"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="custom" disabled hidden>Custom</option></select>
               </div>
+              <details class="setting-options">
+                <summary>Detail options</summary>
+                <div class="setting-fields">
+                  <div class="setting-row">
+                    <div><label for="graphics-waves">Wave detail</label><p class="hint" id="graphics-waves-hint">How many lengths of short waves the water shows.</p></div>
+                    <select id="graphics-waves" name="waves" aria-describedby="graphics-waves-hint"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select>
+                  </div>
+                  <div class="setting-row">
+                    <div><label for="graphics-material">Material detail</label><p class="hint" id="graphics-material-hint">Fine texture of ground and seabed.</p></div>
+                    <select id="graphics-material" name="material" aria-describedby="graphics-material-hint"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select>
+                  </div>
+                  <div class="setting-row">
+                    <div><label for="graphics-caustics">Caustics</label><p class="hint" id="graphics-caustics-hint">Sunlight the waves focus on shallow beds.</p></div>
+                    <select id="graphics-caustics" name="caustics" aria-describedby="graphics-caustics-hint"><option value="off">Off</option><option value="soft">Soft</option><option value="detailed">Detailed</option></select>
+                  </div>
+                </div>
+              </details>
               <div class="setting-row">
                 <div><label for="graphics-fps">Frame rate limit</label><p class="hint" id="graphics-fps-hint">Higher rates use more power.</p></div>
                 <select id="graphics-fps" name="fps" aria-describedby="graphics-fps-hint"><option value="30">30 FPS</option><option value="60">60 FPS</option><option value="120">120 FPS</option><option value="0">Unlimited</option></select>
               </div>
-              <details class="resolution-options">
+              <details class="setting-options">
                 <summary>Resolution options</summary>
-                <div class="resolution-fields">
+                <div class="setting-fields">
                   <div class="setting-row">
                     <div><label for="graphics-scale">Scene resolution target</label><p class="hint" id="graphics-scale-hint">The default uses roughly one scene pixel per window pixel. Percentages use the game’s output resolution.</p></div>
                     <select id="graphics-scale" name="renderScale" aria-describedby="graphics-scale-hint"><option value="">Window-size default</option><option value="0.5">50% of output</option><option value="0.75">75% of output</option><option value="1">100% of output</option></select>

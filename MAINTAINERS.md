@@ -69,7 +69,7 @@ active cache level and bake one frame budget of the read level every frame, as
 a fast pan does. A cold-start column times shipped frames from empty caches
 until they settle, as after a teleport.
 Scenarios with a `renderScale` render the scene below the output size and report
-cost per output pixel; scenarios with a `quality` use that graphics tier;
+cost per output pixel; scenarios with a `quality` use that graphics preset;
 scenarios with `boats` draw those boats at rest, shadows included:
 
 ```sh

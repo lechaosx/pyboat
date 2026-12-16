@@ -71,7 +71,8 @@ impl Fixture {
         });
         let adaptation_field = AdaptingField::new(&device, &uniform_layout);
         let terrain = TerrainDepth::new(&device, size);
-        let bed_light = browser::BedLightMap::new(&device, &fields.bed_light, size);
+        let bed_light =
+            browser::BedLightMap::new(&device, &fields.bed_light, size, browser::Caustics::Off);
         let wave_tiles = WaveTiles::new(&device, &uniform_layout);
         let wave_tile_uniforms = capture_wave_tile_uniforms(&options).unwrap();
         wave_tiles.write(&queue, &wave_tile_uniforms);
