@@ -8,9 +8,6 @@
 // nothing is drawn on it, the mips keep what an earlier frame left, and the
 // scene reads none of the map (`bed_light_shows_caustics`).
 
-// The map's texels per grid cell along each axis. Keep synchronized with
-// `GRID_STEP` in bed_light.rs.
-const BED_LIGHT_GRID_STEP: u32 = 4u;
 // Grid rows per band. Keep synchronized with `BAND_ROWS` in bed_light.rs.
 const BED_LIGHT_BAND_ROWS: u32 = 16u;
 // Grid vertices along each side of the patch one bake read classifies. Keep
@@ -48,7 +45,8 @@ struct BedLightDraws {
     bands_without_caustics: atomic<u32>,
 };
 
-// The map's texels along x and y, then padding.
+// The map's texels along x and y, its texels per grid cell along each axis,
+// then padding.
 @group(0) @binding(23) var<uniform> bed_light_texels: vec4<u32>;
 @group(0) @binding(24) var<storage, read_write> bed_light_frame_out: BedLightFrame;
 @group(0) @binding(25) var<storage, read_write> bed_light_draws: BedLightDraws;
@@ -58,8 +56,12 @@ struct BedLightDraws {
 @group(0) @binding(28) var<storage, read> bed_light_frame: BedLightFrame;
 @group(0) @binding(29) var<storage, read> bed_light_bands: array<u32>;
 
+fn bed_light_grid_step() -> u32 {
+    return bed_light_texels.z;
+}
+
 fn bed_light_grid_cells() -> vec2<u32> {
-    return bed_light_texels.xy / BED_LIGHT_GRID_STEP;
+    return bed_light_texels.xy / bed_light_grid_step();
 }
 
 fn bed_light_grid_bands() -> u32 {
@@ -73,7 +75,7 @@ fn bed_light_texel_m() -> vec2<f32> {
 // The camera-relative point of the grid's `vertex`.
 fn bed_light_reference_m(vertex: vec2<u32>) -> vec2<f32> {
     return -0.5 * bed_light_map_extent_m()
-        + vec2<f32>(vertex) * f32(BED_LIGHT_GRID_STEP) * bed_light_texel_m();
+        + vec2<f32>(vertex) * f32(bed_light_grid_step()) * bed_light_texel_m();
 }
 
 @compute @workgroup_size(1)
@@ -133,7 +135,7 @@ fn bed_light_classify(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(first > cells) {
         return;
     }
-    let step_m = f32(BED_LIGHT_GRID_STEP) * bed_light_texel_m();
+    let step_m = f32(bed_light_grid_step()) * bed_light_texel_m();
     let half = 0.5 * f32(BED_LIGHT_PATCH - 1u);
     let centre_m = -0.5 * bed_light_map_extent_m() + (vec2<f32>(first) + half) * step_m;
     if !(bed_light_may_show(centre_m, half * length(step_m)) || EVALUATE_ALL_BRANCHES) {

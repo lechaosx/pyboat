@@ -122,7 +122,7 @@ export class BedLight {
     const bands = texels[1] / TEXEL_MULTIPLE;
     const buffer = (size: number, usage: number) => this.device.createBuffer({ size, usage });
     const texelUniform = buffer(16, 0x40 | 0x08);
-    this.device.queue.writeBuffer(texelUniform, 0, new Uint32Array([texels[0], texels[1], 0, 0]));
+    this.device.queue.writeBuffer(texelUniform, 0, new Uint32Array([texels[0], texels[1], GRID_STEP, 0]));
     const frame = buffer(32, 0x80);
     const draws = buffer(3 * DRAW_BYTES + 4, 0x80 | 0x100 | 0x08);
     const bandMarks = buffer(4 * bands, 0x80);

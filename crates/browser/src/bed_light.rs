@@ -12,8 +12,7 @@ const MARGIN: f32 = 1.25;
 /// sample the shortest tiles more coarsely, which fades the faint net of
 /// caustics over shallow rock in light wind.
 const PIXELS_PER_TEXEL: f32 = 2.0;
-/// Map texels per grid cell along each axis. Keep synchronized with
-/// `BED_LIGHT_GRID_STEP` in bed-light-map-entry.wgsl.
+/// Map texels per grid cell along each axis.
 const GRID_STEP: u32 = 4;
 /// Grid rows per band. Keep synchronized with `BED_LIGHT_BAND_ROWS` in
 /// bed-light-map-entry.wgsl.
@@ -533,7 +532,7 @@ impl BedLightMap {
             device,
             &wgpu::util::BufferInitDescriptor {
                 label: Some("Bed light texels"),
-                contents: bytemuck::cast_slice(&[texels[0], texels[1], 0, 0]),
+                contents: bytemuck::cast_slice(&[texels[0], texels[1], GRID_STEP, 0]),
                 usage: wgpu::BufferUsages::UNIFORM,
             },
         );
