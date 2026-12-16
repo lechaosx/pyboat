@@ -114,7 +114,8 @@ impl ResolutionController {
     }
 }
 
-/// Graphics tiers change only appearance-only surface detail;
+/// A graphics preset, and the level of the wave and material detail settings.
+/// Graphics detail changes only appearance-only surface detail;
 /// `tools/playground-capture/tests/graphics_quality.rs` checks that shorelines,
 /// shallow water, the sea-ice edge, and darkening match `High`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -161,10 +162,63 @@ impl GraphicsQuality {
         }
     }
 
-    /// Whether the Sun's caustics light the bed; lower tiers light it with
-    /// level water's light.
-    pub fn draws_caustics(self) -> bool {
-        self == Self::High
+    /// The fine settings this preset sets.
+    pub fn detail(self) -> GraphicsDetail {
+        GraphicsDetail {
+            waves: self,
+            material: self,
+            caustics: if self == Self::High {
+                Caustics::Soft
+            } else {
+                Caustics::Off
+            },
+        }
+    }
+}
+
+/// How the Sun's caustics light the bed; without them it takes level water's
+/// light. `BedLightMap` sets their cost and detail.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Caustics {
+    Off,
+    Soft,
+    Detailed,
+}
+
+impl Caustics {
+    const ALL: [Self; 3] = [Self::Off, Self::Soft, Self::Detailed];
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|caustics| caustics.name() == name)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Soft => "soft",
+            Self::Detailed => "detailed",
+        }
+    }
+}
+
+/// The fine graphics settings, which a preset sets together.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GraphicsDetail {
+    /// `GraphicsQuality::wave_tile_layers`.
+    pub waves: GraphicsQuality,
+    /// `GraphicsQuality::material_micro_octaves`.
+    pub material: GraphicsQuality,
+    pub caustics: Caustics,
+}
+
+impl GraphicsDetail {
+    /// The preset that sets these fine settings, if any.
+    pub fn preset(self) -> Option<GraphicsQuality> {
+        GraphicsQuality::ALL
+            .into_iter()
+            .find(|quality| quality.detail() == self)
     }
 }
 
@@ -174,7 +228,7 @@ pub struct GraphicsSettings {
     pub render_scale: f32,
     pub frame_rate_cap: Option<f64>,
     pub automatic_resolution: bool,
-    pub quality: GraphicsQuality,
+    pub detail: GraphicsDetail,
     /// Scene pixels per CSS pixel when the scene scale was not overridden.
     pub css_scene_scale: Option<f32>,
 }
@@ -196,7 +250,7 @@ impl GraphicsSettings {
                 render_scale: 0.75,
                 frame_rate_cap: Some(30.0),
                 automatic_resolution: true,
-                quality: GraphicsQuality::Low,
+                detail: GraphicsQuality::Low.detail(),
                 css_scene_scale: Some(0.75),
             }
         } else {
@@ -205,7 +259,7 @@ impl GraphicsSettings {
                 render_scale: 1.0,
                 frame_rate_cap: None,
                 automatic_resolution: false,
-                quality: GraphicsQuality::High,
+                detail: GraphicsQuality::High.detail(),
                 css_scene_scale: Some(1.0),
             }
         };
@@ -231,7 +285,21 @@ impl GraphicsSettings {
                     settings.automatic_resolution = enabled != 0.0;
                 }
                 ("quality", _) => {
-                    settings.quality = GraphicsQuality::parse(value).unwrap_or(settings.quality);
+                    if let Some(quality) = GraphicsQuality::parse(value) {
+                        settings.detail = quality.detail();
+                    }
+                }
+                ("waves", _) => {
+                    let waves = GraphicsQuality::parse(value);
+                    settings.detail.waves = waves.unwrap_or(settings.detail.waves);
+                }
+                ("material", _) => {
+                    let material = GraphicsQuality::parse(value);
+                    settings.detail.material = material.unwrap_or(settings.detail.material);
+                }
+                ("caustics", _) => {
+                    let caustics = Caustics::parse(value);
+                    settings.detail.caustics = caustics.unwrap_or(settings.detail.caustics);
                 }
                 _ => {}
             }
@@ -434,7 +502,7 @@ mod tests {
                 render_scale: 0.6,
                 frame_rate_cap: Some(45.0),
                 automatic_resolution: true,
-                quality: GraphicsQuality::High,
+                detail: GraphicsQuality::High.detail(),
                 css_scene_scale: None,
             }
         );
@@ -464,7 +532,7 @@ mod tests {
             false,
             2.0,
         );
-        assert_eq!(settings.quality, GraphicsQuality::Medium);
+        assert_eq!(settings.detail, GraphicsQuality::Medium.detail());
         assert_eq!(settings.frame_rate_cap, Some(60.0));
         assert_eq!(settings.render_scale, MINIMUM_RENDER_SCALE);
         assert_eq!(settings.maximum_pixel_ratio, 3.0);
@@ -476,7 +544,7 @@ mod tests {
             1.0,
         );
         assert_eq!(invalid.frame_rate_cap, Some(45.0));
-        assert_eq!(invalid.quality, GraphicsQuality::Low);
+        assert_eq!(invalid.detail, GraphicsQuality::Low.detail());
     }
 
     #[test]
@@ -506,12 +574,12 @@ mod tests {
     #[test]
     fn graphics_quality_defaults_by_device_and_accepts_named_tiers() {
         assert_eq!(
-            GraphicsSettings::from_query("", false).quality,
-            GraphicsQuality::High
+            GraphicsSettings::from_query("", false).detail,
+            GraphicsQuality::High.detail()
         );
         assert_eq!(
-            GraphicsSettings::from_query("", true).quality,
-            GraphicsQuality::Low
+            GraphicsSettings::from_query("", true).detail,
+            GraphicsQuality::Low.detail()
         );
         for (name, quality) in [
             ("low", GraphicsQuality::Low),
@@ -520,14 +588,83 @@ mod tests {
         ] {
             assert_eq!(GraphicsQuality::parse(name), Some(quality));
             assert_eq!(
-                GraphicsSettings::from_query(&format!("?quality={name}"), true).quality,
-                quality
+                GraphicsSettings::from_query(&format!("?quality={name}"), true).detail,
+                quality.detail()
             );
         }
         assert_eq!(GraphicsQuality::parse("ultra"), None);
         assert_eq!(
-            GraphicsSettings::from_query("?quality=ultra&quality=", true).quality,
-            GraphicsQuality::Low
+            GraphicsSettings::from_query("?quality=ultra&quality=", true).detail,
+            GraphicsQuality::Low.detail()
+        );
+    }
+
+    #[test]
+    fn fine_settings_off_every_preset_are_custom() {
+        for quality in GraphicsQuality::ALL {
+            assert_eq!(quality.detail().preset(), Some(quality));
+        }
+        let custom = GraphicsDetail {
+            waves: GraphicsQuality::Low,
+            ..GraphicsQuality::High.detail()
+        };
+        assert_eq!(custom.preset(), None);
+        let detailed = GraphicsDetail {
+            caustics: Caustics::Detailed,
+            ..GraphicsQuality::High.detail()
+        };
+        assert_eq!(detailed.preset(), None);
+    }
+
+    #[test]
+    fn a_saved_tier_becomes_its_preset() {
+        for quality in GraphicsQuality::ALL {
+            let saved = format!("quality={}&fps=30&renderScale=0.8", quality.name());
+            let settings = GraphicsSettings::from_sources(&saved, "", false, 1.0);
+            assert_eq!(settings.detail, quality.detail());
+            assert_eq!(settings.detail.preset(), Some(quality));
+        }
+    }
+
+    #[test]
+    fn fine_settings_override_the_preset_they_follow() {
+        let custom = GraphicsSettings::from_sources(
+            "quality=low&material=high&waves=medium",
+            "",
+            false,
+            1.0,
+        );
+        assert_eq!(
+            custom.detail,
+            GraphicsDetail {
+                waves: GraphicsQuality::Medium,
+                material: GraphicsQuality::High,
+                caustics: Caustics::Off,
+            }
+        );
+        assert_eq!(custom.detail.preset(), None);
+        let url_preset = GraphicsSettings::from_sources(
+            "waves=low&material=high&caustics=detailed",
+            "?quality=medium",
+            false,
+            1.0,
+        );
+        assert_eq!(url_preset.detail, GraphicsQuality::Medium.detail());
+        let detailed = GraphicsSettings::from_sources("caustics=detailed", "", false, 1.0);
+        assert_eq!(detailed.detail.caustics, Caustics::Detailed);
+        let invalid = GraphicsSettings::from_sources(
+            "waves=medium&material=low",
+            "?waves=ultra&material=&caustics=bright",
+            false,
+            1.0,
+        );
+        assert_eq!(
+            invalid.detail,
+            GraphicsDetail {
+                waves: GraphicsQuality::Medium,
+                material: GraphicsQuality::Low,
+                caustics: Caustics::Soft,
+            }
         );
     }
 }

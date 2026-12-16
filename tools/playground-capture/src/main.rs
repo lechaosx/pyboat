@@ -10,12 +10,12 @@ mod lantern_tests;
 use browser::{
     ADAPTING_FIELD_TEXELS, AdaptingField, BakedSurface, BakedSurfaceFrame, BakedSurfacePass,
     BakedSurfaceSizes, BakedSurfaceTextures, BedLightInput, BedLightMap, BedLightPass, BoatSprites,
-    ClothMotion, DroneCamera, ENVIRONMENT_FIELD_LAYERS, ENVIRONMENT_FIELD_TEXTURE_TEXELS,
-    FieldGridHistory, FieldGridTuning, FieldGrids, GraphicsQuality, LANDFORM_HORIZON_LAYER,
-    OCCLUDER_FIELD_LAYERS, OCCLUDER_FIELD_TEXELS, OCCLUDER_FIELD_TEXTURE_LAYERS,
-    OCEAN_WAVE_BAND_ROTATION_ROWS, SETTLED_ADAPTATION_SECONDS, SURFACE_HEIGHT_CLEAR,
-    SURFACE_HEIGHT_FORMAT, TerrainCache, TerrainCacheFrame, TerrainCachePass, TerrainDepth,
-    WAVE_GRID_LAYER, WaveTileUniforms, WaveTiles, baked_surface_sizes, boat_scene,
+    Caustics, ClothMotion, DroneCamera, ENVIRONMENT_FIELD_LAYERS, ENVIRONMENT_FIELD_TEXTURE_TEXELS,
+    FieldGridHistory, FieldGridTuning, FieldGrids, GraphicsDetail, GraphicsQuality,
+    LANDFORM_HORIZON_LAYER, OCCLUDER_FIELD_LAYERS, OCCLUDER_FIELD_TEXELS,
+    OCCLUDER_FIELD_TEXTURE_LAYERS, OCEAN_WAVE_BAND_ROTATION_ROWS, SETTLED_ADAPTATION_SECONDS,
+    SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, TerrainCache, TerrainCacheFrame, TerrainCachePass,
+    TerrainDepth, WAVE_GRID_LAYER, WaveTileUniforms, WaveTiles, baked_surface_sizes, boat_scene,
     cloud_noise_time_uniforms, exposure_target, field_grids, noise_time_uniform,
     ocean_wave_uniforms, sample_view_cloud_state, seasonal_phase_factors, surface_height_texture,
     view_orbital_displacement_m, view_width_m, visual_pixel_footprint_m, wave_tile_uniforms,
@@ -54,7 +54,8 @@ struct ShaderSelection {
     id: String,
     module: Option<&'static str>,
     constants: Vec<(&'static str, f64)>,
-    /// The graphics tier a diagnostic names, in place of `--quality`.
+    /// The wave and material detail a diagnostic names, in place of the
+    /// options'.
     quality: Option<GraphicsQuality>,
 }
 
@@ -82,7 +83,7 @@ struct Options {
     /// Seconds of renderer-local cloud transport accumulated before the capture.
     cloud_motion_seconds: f64,
     diagnostic: ShaderSelection,
-    quality: GraphicsQuality,
+    detail: GraphicsDetail,
     legacy_shadow_look: bool,
     cloud_shadows: f32,
     landform_lighting: [f32; 4],
@@ -844,7 +845,11 @@ struct CaptureReport {
     cloud_motion_seconds: f64,
     view_cloud_motion_m: [f32; 4],
     diagnostic: String,
+    /// The preset that sets the fine settings that follow, or `custom`.
     quality: &'static str,
+    waves: &'static str,
+    material: &'static str,
+    caustics: &'static str,
     legacy_shadow_look: bool,
     derived: DerivedOutput,
     image_metrics: ImageMetrics,
@@ -885,7 +890,7 @@ fn default_options() -> Options {
         world_time_seconds: 37.0,
         cloud_motion_seconds: 0.0,
         diagnostic: scene_selection(),
-        quality: GraphicsQuality::High,
+        detail: GraphicsQuality::High.detail(),
         legacy_shadow_look: false,
         cloud_shadows: 1.0,
         landform_lighting: [1.0, 1.0, 320.0, 0.0],
@@ -936,6 +941,8 @@ fn parse_options() -> Result<Command, String> {
     let mut bench_only_option = None;
     let mut capture_only_option = None;
     let mut lab_only_option = None;
+    let mut quality = GraphicsQuality::High;
+    let (mut waves, mut material, mut caustics) = (None, None, None);
     let mut arguments = env::args().skip(1);
     while let Some(argument) = arguments.next() {
         let value = |arguments: &mut std::iter::Skip<std::env::Args>| {
@@ -989,10 +996,22 @@ fn parse_options() -> Result<Command, String> {
                 options.cloud_motion_seconds = parse(&value(&mut arguments)?, &argument)?
             }
             "--diagnostic" => options.diagnostic = parse_diagnostic(&value(&mut arguments)?)?,
-            "--quality" => {
+            "--quality" | "--waves" | "--material" => {
                 let name = value(&mut arguments)?;
-                options.quality = GraphicsQuality::parse(&name)
-                    .ok_or_else(|| format!("invalid value for --quality: {name}"))?;
+                let level = GraphicsQuality::parse(&name)
+                    .ok_or_else(|| format!("invalid value for {argument}: {name}"))?;
+                match argument.as_str() {
+                    "--quality" => quality = level,
+                    "--waves" => waves = Some(level),
+                    _ => material = Some(level),
+                }
+            }
+            "--caustics" => {
+                let name = value(&mut arguments)?;
+                caustics = Some(
+                    Caustics::parse(&name)
+                        .ok_or_else(|| format!("invalid value for --caustics: {name}"))?,
+                );
             }
             "--legacy-shadow-look" => options.legacy_shadow_look = true,
             "--cloud-shadows" => {
@@ -1091,6 +1110,12 @@ fn parse_options() -> Result<Command, String> {
             _ => return Err(format!("unknown option: {argument}")),
         }
     }
+    let preset = quality.detail();
+    options.detail = GraphicsDetail {
+        waves: waves.unwrap_or(preset.waves),
+        material: material.unwrap_or(preset.material),
+        caustics: caustics.unwrap_or(preset.caustics),
+    };
     if bench {
         if let Some(option) = capture_only_option {
             return Err(format!("{option} does not apply to --bench"));
@@ -2011,7 +2036,10 @@ fn print_help() {
                                   scene_production renders the game's shaders and tuning\n\
                                   and rejects the lab's tuning and visibility options;\n\
                                   scene_neutral shows every surface as a matte 50% grey)\n\
-           --quality low|medium|high  graphics tier of scene compositions (default high)\n\
+           --quality low|medium|high  graphics preset of scene compositions (default high)\n\
+           --waves low|medium|high  wave detail in place of the preset's\n\
+           --material low|medium|high  material detail in place of the preset's\n\
+           --caustics off|soft|detailed  caustics in place of the preset's\n\
            --legacy-shadow-look   scene compositions fade cloud shadows from a light height of\n\
                                   0.22, cap landform shadows at 70%, and fix their reach\n\n\
            --light-contributions V,V,V,V  enable the four light contributions\n\
@@ -2337,11 +2365,11 @@ async fn render(options: &Options) -> Result<(), String> {
             )],
         ]
         .concat()
-    } else if options.quality == GraphicsQuality::High && !options.legacy_shadow_look {
+    } else if options.detail == GraphicsQuality::High.detail() && !options.legacy_shadow_look {
         options.diagnostic.constants.clone()
     } else {
         return Err(
-            "--quality and --legacy-shadow-look apply only to scene compositions".to_owned(),
+            "graphics detail and --legacy-shadow-look apply only to scene compositions".to_owned(),
         );
     };
     if whole_view_vision {
@@ -2562,7 +2590,12 @@ async fn render(options: &Options) -> Result<(), String> {
         TerrainDepth::direct(&device, (options.width, options.height))
     };
     let bed_light = fields.as_ref().map(|fields| {
-        BedLightMap::new(&device, &fields.bed_light, (options.width, options.height))
+        BedLightMap::new(
+            &device,
+            &fields.bed_light,
+            (options.width, options.height),
+            options.detail.caustics,
+        )
     });
     let (rgba, adapting_field) = render_world(
         &device,
@@ -2797,7 +2830,6 @@ fn render_world(
                 &mut encoder,
                 bed_light.expect("grid scenes light their beds"),
                 &bindings.bed_light_input,
-                options.quality.draws_caustics(),
             );
             adaptation
                 .field
@@ -2916,12 +2948,9 @@ fn render_world(
                 None,
             );
             terrain_depth.encode(&mut encoder, &bindings.terrain_depth_input, &grids, None);
-            fields.bed_light.encode(
-                &mut encoder,
-                bed_light,
-                &bindings.bed_light_input,
-                options.quality.draws_caustics(),
-            );
+            fields
+                .bed_light
+                .encode(&mut encoder, bed_light, &bindings.bed_light_input);
             bindings.scene
         }
         None => {
@@ -3249,7 +3278,7 @@ fn capture_wave_tile_uniforms(options: &Options) -> Result<WaveTileUniforms, Str
         options
             .diagnostic
             .quality
-            .unwrap_or(options.quality)
+            .unwrap_or(options.detail.waves)
             .wave_tile_layers(),
         view_orbital_displacement_m(world_geometry, options.seed, tick, tick_fraction, camera_m),
     ))
@@ -3430,7 +3459,7 @@ fn scene_uniforms(
         material_micro_octaves: options
             .diagnostic
             .quality
-            .unwrap_or(options.quality)
+            .unwrap_or(options.detail.material)
             .material_micro_octaves(),
         world_phases_and_pixel_footprint_m: [
             conditions.day_phase,
@@ -3669,7 +3698,13 @@ fn capture_report(
         cloud_motion_seconds: options.cloud_motion_seconds,
         view_cloud_motion_m: view_cloud_motion_m(options),
         diagnostic: options.diagnostic.id.clone(),
-        quality: options.quality.name(),
+        quality: options
+            .detail
+            .preset()
+            .map_or("custom", GraphicsQuality::name),
+        waves: options.detail.waves.name(),
+        material: options.detail.material.name(),
+        caustics: options.detail.caustics.name(),
         legacy_shadow_look: options.legacy_shadow_look,
         derived: DerivedOutput {
             current_air_temperature_c: sample.weather.surface_air_temperature_c,

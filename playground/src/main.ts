@@ -46,7 +46,7 @@ import {
   wave_tile_shader_source,
   wave_tile_texture_size,
   playground_boat_shadow_coverage_shader_source,
-  graphics_quality_draws_caustics,
+  graphics_preset_detail,
 } from "browser/playground";
 import {
   advanceFixedClock,
@@ -92,7 +92,7 @@ import {
 } from "./bench";
 import benchScenarios from "./bench-scenarios.json" with { type: "json" };
 import { BoatPass, DrivingBoat, lanternLayoutEntries, type BoatWorld } from "./boat";
-import { BedLight } from "./bed-light";
+import { BedLight, type Caustics } from "./bed-light";
 import "./style.css";
 
 const bench = benchSettings(location.search);
@@ -147,8 +147,25 @@ type State = {
   maximumPixelRatio: number;
   frameRateCap: number;
   graphicsQuality: number;
+  graphicsWaves: number;
+  graphicsMaterial: number;
+  graphicsCaustics: number;
   diagnostic: DiagnosticSelection;
 };
+
+const graphicsQualities = ["low", "medium", "high"] as const;
+const causticsLevels: readonly Caustics[] = ["off", "soft", "detailed"];
+
+// The fine graphics settings' slider values that the preset `quality` sets.
+function presetDetail(quality: string): Pick<State, "graphicsWaves" | "graphicsMaterial" | "graphicsCaustics"> {
+  const detail = new URLSearchParams(graphics_preset_detail(quality));
+  const level = (name: string) => graphicsQualities.findIndex((value) => value === detail.get(name));
+  return {
+    graphicsWaves: level("waves"),
+    graphicsMaterial: level("material"),
+    graphicsCaustics: causticsLevels.findIndex((value) => value === detail.get("caustics")),
+  };
+}
 
 type NumericStateKey = Exclude<
   keyof State,
@@ -189,9 +206,9 @@ const defaults: State = {
   maximumPixelRatio: 2,
   frameRateCap: 0,
   graphicsQuality: 2,
+  ...presetDetail("high"),
   diagnostic: "scene",
 };
-const graphicsQualities = ["low", "medium", "high"] as const;
 
 const lunarMonthDays = 28;
 const firstBloodMoonSeconds = 91 * worldDaySeconds - 4 * 60;
@@ -409,6 +426,8 @@ type TuningControl =
       log?: boolean;
       // Replaces restoring the default value; `restored` holds once it has run.
       reset?: { restore: () => void; restored: () => boolean };
+      // Runs after the slider, value input, or reset changes the value.
+      onChange?: () => void;
     };
 
 type TuningGroup = {
@@ -508,7 +527,16 @@ const tuningGroups: readonly TuningGroup[] = [
       { type: "toggle", key: "automaticResolution", label: "Automatic scale" },
       { type: "range", key: "maximumPixelRatio", label: "Pixel-ratio cap", min: 1, max: 4, step: 0.25 },
       { type: "range", key: "frameRateCap", label: "FPS cap · 0 off", min: 0, max: 240, step: 5 },
-      { type: "range", key: "graphicsQuality", label: "Tier · 0 low, 2 high", min: 0, max: 2, step: 1 },
+      {
+        type: "range", key: "graphicsQuality", label: "Preset · 0 low, 2 high", min: 0, max: 2, step: 1,
+        onChange: () => {
+          Object.assign(state, presetDetail(graphicsQualities[Math.round(state.graphicsQuality)]!));
+          for (const sync of tuningControlSyncs) sync();
+        },
+      },
+      { type: "range", key: "graphicsWaves", label: "Wave detail · 0 low, 2 high", min: 0, max: 2, step: 1 },
+      { type: "range", key: "graphicsMaterial", label: "Material detail · 0 low, 2 high", min: 0, max: 2, step: 1 },
+      { type: "range", key: "graphicsCaustics", label: "Caustics · 0 off, 1 soft, 2 detailed", min: 0, max: 2, step: 1 },
     ],
   },
 ];
@@ -524,6 +552,7 @@ function tuningControlAtDefault(control: TuningControl): boolean {
 function resetTuningControl(control: TuningControl): void {
   if (control.type === "range" && control.reset) control.reset.restore();
   else state[control.key] = defaults[control.key];
+  if (control.type === "range") control.onChange?.();
 }
 
 function renderTuningControls(): void {
@@ -607,6 +636,7 @@ function renderTuningControls(): void {
       };
       const setValue = (value: number) => {
         state[control.key] = Math.min(control.max, Math.max(control.min, value));
+        control.onChange?.();
         sync();
       };
       rangeInput.addEventListener("input", () => setValue(
@@ -1382,7 +1412,7 @@ const bedLight = new BedLight(device, playground_boat_shadow_coverage_shader_sou
 // Returns whether the depth or the bed-light map was reallocated, so their
 // readers need new bind groups.
 function sizeTerrainDepth(): boolean {
-  const bedLightResized = bedLight.resize(sceneSize);
+  const bedLightResized = bedLight.resize(sceneSize, causticsLevels[Math.round(state.graphicsCaustics)]!);
   if (terrainDepth?.width === sceneSize[0] && terrainDepth?.height === sceneSize[1]) return bedLightResized;
   terrainDepth?.destroy();
   terrainDepth = device.createTexture({
@@ -1842,7 +1872,8 @@ function updateUniforms(
     terrainCache,
     bakedSurface,
     fieldGridHistory,
-    graphicsQualities[Math.round(state.graphicsQuality)]!,
+    graphicsQualities[Math.round(state.graphicsWaves)]!,
+    graphicsQualities[Math.round(state.graphicsMaterial)]!,
   );
   sceneUniforms = frame.uniforms;
   fieldGrids = frame.field_grids;
@@ -2217,10 +2248,7 @@ function renderFrame(): Promise<void> {
   depthPass.draw(6 * (endColumn! - firstColumn!), endRow! - firstRow!, 6 * firstColumn!, firstRow!);
   depthPass.end();
   if (fields) {
-    bedLight.encode(
-      encoder,
-      graphics_quality_draws_caustics(graphicsQualities[Math.round(state.graphicsQuality)]!),
-    );
+    bedLight.encode(encoder);
   }
   const illumination = renderResources.illumination;
   if (illumination) {
@@ -2810,6 +2838,7 @@ async function runBench(settings: NonNullable<typeof bench>): Promise<void> {
       worldTimeSeconds: scenario.worldTimeSeconds,
       renderScale: scenario.renderScale ?? 1,
       graphicsQuality: graphicsQualities.indexOf(scenario.quality ?? "high"),
+      ...presetDetail(scenario.quality ?? "high"),
     });
     await matchScenePipelinesToState();
     if (scenePipelinesVariant !== scenePipelineVariant()) {

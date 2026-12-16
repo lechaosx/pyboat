@@ -8,12 +8,14 @@ use std::{
 };
 
 /// The Sun's light on the bed per unit of level water's over a production
-/// view's bed-light map, its view `view_height_m` tall about `camera_m`.
+/// view's bed-light map, its view `view_height_m` tall about `camera_m`, with
+/// `caustics`.
 fn bed_light(
     name: &str,
     camera_m: [f64; 2],
     view_height_m: f64,
     world_time_seconds: f64,
+    caustics: &str,
 ) -> Vec<f32> {
     // Tests running in parallel may capture the same view.
     static CAPTURES: AtomicUsize = AtomicUsize::new(0);
@@ -39,6 +41,8 @@ fn bed_light(
             &view_height_m.to_string(),
             "--world-time",
             &world_time_seconds.to_string(),
+            "--caustics",
+            caustics,
         ])
         .arg("--bed-light")
         .arg(&map)
@@ -82,19 +86,42 @@ fn half_to_f32(bits: u16) -> f32 {
 /// Sand 5 m deep under a 4 m/s wind, the Sun 38° high.
 #[test]
 fn the_waves_focus_the_suns_beam_on_a_clear_bed_without_adding_or_losing_light() {
-    let light = bed_light("sand", [-7_799.0, 770.0], 15.0, 446_400.0);
-    let count = light.len() as f64;
-    let mean = light.iter().map(|&value| f64::from(value)).sum::<f64>() / count;
-    let variance = light
-        .iter()
-        .map(|&value| (f64::from(value) - mean).powi(2))
-        .sum::<f64>()
-        / count;
-    // Beams that leave the map's edges, and the excess folds' lines lose,
-    // take a little of its light.
-    assert!((mean - 1.0).abs() < 0.01, "mean {mean}");
-    // The scale-free spectrum's caustics vary by a coefficient of about
-    // 0.4-0.5 at any depth.
-    let variation = variance.sqrt() / mean;
-    assert!(variation > 0.3, "coefficient of variation {variation}");
+    for caustics in ["soft", "detailed"] {
+        let light = bed_light("sand", [-7_799.0, 770.0], 15.0, 446_400.0, caustics);
+        let count = light.len() as f64;
+        let mean = light.iter().map(|&value| f64::from(value)).sum::<f64>() / count;
+        let variance = light
+            .iter()
+            .map(|&value| (f64::from(value) - mean).powi(2))
+            .sum::<f64>()
+            / count;
+        // Beams that leave the map's edges, and the excess folds' lines lose,
+        // take a little of its light.
+        assert!((mean - 1.0).abs() < 0.01, "{caustics}: mean {mean}");
+        // The scale-free spectrum's caustics vary by a coefficient of about
+        // 0.4-0.5 at any depth.
+        let variation = variance.sqrt() / mean;
+        assert!(
+            variation > 0.3,
+            "{caustics}: coefficient of variation {variation}"
+        );
+    }
+}
+
+/// Shallow rock under light wind, where the shortest tiles' faint net of
+/// caustics needs the finer grid.
+#[test]
+fn detailed_caustics_resolve_more_of_the_faint_net_than_soft_ones() {
+    let spread = |caustics| {
+        let mut light = bed_light("rock", [-8_420.0, 60.0], 15.0, 4_800.0, caustics);
+        light.sort_by(f32::total_cmp);
+        let percentile = |share: f64| light[(share * (light.len() - 1) as f64) as usize];
+        percentile(0.9) - percentile(0.1)
+    };
+    let (soft, detailed) = (spread("soft"), spread("detailed"));
+    // Measured about 1.4 at 480, 960 and 1920 pixels wide.
+    assert!(
+        detailed > 1.2 * soft,
+        "interdecile range: soft {soft}, detailed {detailed}"
+    );
 }

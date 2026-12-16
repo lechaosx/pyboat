@@ -5,17 +5,20 @@ import { bed_light_map_shader_source } from "browser/playground";
 const FORMAT: GPUTextureFormat = "r16float";
 const MARGIN = 1.25;
 const PIXELS_PER_TEXEL = 2;
-const GRID_STEP = 4;
+const GRID_STEPS = { off: 4, soft: 4, detailed: 2 } as const;
 const BAND_ROWS = 16;
 const PATCH = 4;
-const TEXEL_MULTIPLE = GRID_STEP * BAND_ROWS;
+const TEXEL_MULTIPLE = GRID_STEPS.soft * BAND_ROWS;
 const LEVELS = Math.log2(TEXEL_MULTIPLE) + 1;
 const DRAW_BYTES = 16;
 // The scene's resources the pass reads.
 const SCENE_BINDINGS = [0, 1, 2, 3, 5, 11, 12, 13];
 
+export type Caustics = keyof typeof GRID_STEPS;
+
 type BedLightMap = {
-  sceneSize: string;
+  key: string;
+  caustics: Caustics;
   cells: [number, number];
   texture: GPUTexture;
   view: GPUTextureView;
@@ -105,11 +108,12 @@ export class BedLight {
     this.sampler = device.createSampler({ magFilter: "linear", minFilter: "linear", mipmapFilter: "linear" });
   }
 
-  // Reallocates the map for a scene of `sceneSize` pixels; returns whether it
-  // did, so the scene and `bind` need its new resources.
-  resize(sceneSize: ArrayLike<number>): boolean {
-    const key = Array.from(sceneSize).join();
-    if (this.map?.sceneSize === key) return false;
+  // Reallocates the map for a scene of `sceneSize` pixels that gathers
+  // `caustics`; returns whether it did, so the scene and `bind` need its new
+  // resources.
+  resize(sceneSize: ArrayLike<number>, caustics: Caustics): boolean {
+    const key = [...Array.from(sceneSize), caustics].join();
+    if (this.map?.key === key) return false;
     this.map?.texture.destroy();
     this.map?.buffers.forEach((buffer) => buffer.destroy());
     const texels = Array.from(sceneSize, (pixels) =>
@@ -119,17 +123,19 @@ export class BedLight {
     });
     const levels = Array.from({ length: LEVELS }, (_, level) =>
       texture.createView({ baseMipLevel: level, mipLevelCount: 1 }));
-    const bands = texels[1] / TEXEL_MULTIPLE;
+    const gridStep = GRID_STEPS[caustics];
+    const bands = texels[1] / (gridStep * BAND_ROWS);
     const buffer = (size: number, usage: number) => this.device.createBuffer({ size, usage });
     const texelUniform = buffer(16, 0x40 | 0x08);
-    this.device.queue.writeBuffer(texelUniform, 0, new Uint32Array([texels[0], texels[1], GRID_STEP, 0]));
+    this.device.queue.writeBuffer(texelUniform, 0, new Uint32Array([texels[0], texels[1], gridStep, 0]));
     const frame = buffer(32, 0x80);
     const draws = buffer(3 * DRAW_BYTES + 4, 0x80 | 0x100 | 0x08);
     const bandMarks = buffer(4 * bands, 0x80);
     const bandList = buffer(4 * bands, 0x80);
     this.map = {
-      sceneSize: key,
-      cells: [texels[0] / GRID_STEP, texels[1] / GRID_STEP],
+      key,
+      caustics,
+      cells: [texels[0] / gridStep, texels[1] / gridStep],
       texture,
       view: texture.createView(),
       levels,
@@ -179,10 +185,10 @@ export class BedLight {
     };
   }
 
-  // Without `caustics` only zeroes the draws, so the scene reads none of the map.
-  encode(encoder: GPUCommandEncoder, caustics: boolean): void {
+  // A map without caustics only zeroes its draws, so the scene reads none of it.
+  encode(encoder: GPUCommandEncoder): void {
     const map = this.map!;
-    if (!caustics) {
+    if (map.caustics === "off") {
       encoder.clearBuffer(map.draws);
       return;
     }

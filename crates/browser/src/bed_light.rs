@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use crate::BED_LIGHT_MAP_SHADER;
+use crate::{BED_LIGHT_MAP_SHADER, Caustics};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 /// The map spans the view times this. Keep synchronized with
@@ -8,12 +8,17 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 const MARGIN: f32 = 1.25;
 /// Scene pixels per map texel along each axis. Two pixels per texel more
 /// than halve the map's cost on coastal views (1080p, Radeon 780M).
-/// Compromise: the grid's cells, a fixed count of texels, grow with them and
-/// sample the shortest tiles more coarsely, which fades the faint net of
-/// caustics over shallow rock in light wind.
 const PIXELS_PER_TEXEL: f32 = 2.0;
-/// Map texels per grid cell along each axis.
-const GRID_STEP: u32 = 4;
+/// Map texels per grid cell along each axis. Compromise: soft caustics' cells
+/// sample the shortest tiles coarsely, which fades the faint net of caustics
+/// over shallow rock in light wind; detailed caustics' smaller cells keep it
+/// for about twice the map's cost on coastal views.
+const fn grid_step(caustics: Caustics) -> u32 {
+    match caustics {
+        Caustics::Detailed => 2,
+        Caustics::Off | Caustics::Soft => 4,
+    }
+}
 /// Grid rows per band. Keep synchronized with `BED_LIGHT_BAND_ROWS` in
 /// bed-light-map-entry.wgsl.
 const BAND_ROWS: u32 = 16;
@@ -21,8 +26,8 @@ const BAND_ROWS: u32 = 16;
 /// with `BED_LIGHT_PATCH` in bed-light-map-entry.wgsl.
 const PATCH: u32 = 4;
 /// Map texels along each axis are a multiple of this, which whole bands of
-/// grid rows and every mip level divide.
-const TEXEL_MULTIPLE: u32 = GRID_STEP * BAND_ROWS;
+/// grid rows at every grid step and every mip level divide.
+const TEXEL_MULTIPLE: u32 = grid_step(Caustics::Soft) * BAND_ROWS;
 const LEVELS: u32 = TEXEL_MULTIPLE.ilog2() + 1;
 const DRAW_BYTES: u64 = 16;
 
@@ -48,6 +53,7 @@ pub struct BedLightPass {
 /// whether any band holds caustics, through `SCENE_LAYOUT_ENTRIES`.
 pub struct BedLightMap {
     scene_size: (u32, u32),
+    caustics: Caustics,
     texels: [u32; 2],
     texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -366,20 +372,19 @@ impl BedLightPass {
 
     /// Classifies the bands of grid rows, then, once any band holds caustics,
     /// draws the map's cells where they may show and level water's light
-    /// elsewhere, then its mips. Without `caustics` it only zeroes the draws,
+    /// elsewhere, then its mips. A map without caustics only zeroes its draws,
     /// so no band holds caustics and the scene reads none of the map.
     pub fn encode(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         map: &BedLightMap,
         input: &BedLightInput,
-        caustics: bool,
     ) {
-        if !caustics {
+        if map.caustics == Caustics::Off {
             encoder.clear_buffer(&map.draws, 0, None);
             return;
         }
-        let cells = map.texels.map(|texels| texels / GRID_STEP);
+        let cells = map.texels.map(|texels| texels / grid_step(map.caustics));
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Bed light classification"),
@@ -468,8 +473,13 @@ impl BedLightMap {
     ];
 
     /// A map for a scene of `scene_size` pixels, `PIXELS_PER_TEXEL` of them
-    /// to a texel along each axis over the view.
-    pub fn new(device: &wgpu::Device, pass: &BedLightPass, scene_size: (u32, u32)) -> Self {
+    /// to a texel along each axis over the view, that gathers `caustics`.
+    pub fn new(
+        device: &wgpu::Device,
+        pass: &BedLightPass,
+        scene_size: (u32, u32),
+        caustics: Caustics,
+    ) -> Self {
         let texels = [scene_size.0, scene_size.1].map(|pixels| {
             ((MARGIN * pixels as f32 / (PIXELS_PER_TEXEL * TEXEL_MULTIPLE as f32)).ceil() as u32)
                 .max(1)
@@ -519,7 +529,8 @@ impl BedLightMap {
                 })
             })
             .collect();
-        let bands = u64::from(texels[1] / TEXEL_MULTIPLE);
+        let grid_step = grid_step(caustics);
+        let bands = u64::from(texels[1] / (grid_step * BAND_ROWS));
         let buffer = |label, size, usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -532,12 +543,13 @@ impl BedLightMap {
             device,
             &wgpu::util::BufferInitDescriptor {
                 label: Some("Bed light texels"),
-                contents: bytemuck::cast_slice(&[texels[0], texels[1], GRID_STEP, 0]),
+                contents: bytemuck::cast_slice(&[texels[0], texels[1], grid_step, 0]),
                 usage: wgpu::BufferUsages::UNIFORM,
             },
         );
         Self {
             scene_size,
+            caustics,
             view: texture.create_view(&Default::default()),
             texture,
             levels,
@@ -571,6 +583,10 @@ impl BedLightMap {
     /// The scene size the map was made for.
     pub fn scene_size(&self) -> (u32, u32) {
         self.scene_size
+    }
+
+    pub fn caustics(&self) -> Caustics {
+        self.caustics
     }
 
     pub fn texture(&self) -> &wgpu::Texture {
