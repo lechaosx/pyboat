@@ -6,6 +6,12 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 /// The map spans the view times this. Keep synchronized with
 /// `BED_LIGHT_MAP_MARGIN` in bed-light.wgsl.
 const MARGIN: f32 = 1.25;
+/// Scene pixels per map texel along each axis. Two pixels per texel more
+/// than halve the map's cost on coastal views (1080p, Radeon 780M).
+/// Compromise: the grid's cells, a fixed count of texels, grow with them and
+/// sample the shortest tiles more coarsely, which fades the faint net of
+/// caustics over shallow rock in light wind.
+const PIXELS_PER_TEXEL: f32 = 2.0;
 /// Map texels per grid cell along each axis. Keep synchronized with
 /// `BED_LIGHT_GRID_STEP` in bed-light-map-entry.wgsl.
 const GRID_STEP: u32 = 4;
@@ -462,11 +468,13 @@ impl BedLightMap {
         },
     ];
 
-    /// A map for a scene of `scene_size` pixels, a texel to each of its
-    /// pixels over the view.
+    /// A map for a scene of `scene_size` pixels, `PIXELS_PER_TEXEL` of them
+    /// to a texel along each axis over the view.
     pub fn new(device: &wgpu::Device, pass: &BedLightPass, scene_size: (u32, u32)) -> Self {
         let texels = [scene_size.0, scene_size.1].map(|pixels| {
-            ((MARGIN * pixels as f32 / TEXEL_MULTIPLE as f32).ceil() as u32).max(1) * TEXEL_MULTIPLE
+            ((MARGIN * pixels as f32 / (PIXELS_PER_TEXEL * TEXEL_MULTIPLE as f32)).ceil() as u32)
+                .max(1)
+                * TEXEL_MULTIPLE
         });
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Bed light"),
