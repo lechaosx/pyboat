@@ -534,6 +534,11 @@ and verification details.
   no depth, so level ground keeps its brightness as the tide covers it.
 - **[Implicit]** The bed beneath water takes its relief light from the beams
   refracted through level water.
+- **[Implicit]** The light the water's surface reflects back down lands over
+  twice the depth it returns from away, the bed's depth or, in stirred water,
+  the attenuation length, so it carries the bed's relief, which that
+  neighbourhood shares, and level light where caustics and boat shadows
+  narrower than it average out.
 - **[Implicit]** Sunlight reaches the bed through the drawn waves: each frame a
   map of the view gathers every drawn facet's refracted beam where it meets
   the bed, so the light focuses into caustics, spread by the slopes no pixel
