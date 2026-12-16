@@ -543,10 +543,9 @@ fn caustics_unseen_depth_m() -> f32 {
 }
 
 // The Sun's light on the bed `depth_m` beneath `receiver_m` where
-// `bed_shows`, per unit of level water's, as the boats leave it, then the
-// share the boats leave in the column above it toward `view`, then the
-// factor by which the drawn waves focus it, where the beam enters through the
-// drawn `surface`.
+// `bed_shows`, per unit of level water's, as the boats leave it and the
+// drawn waves focus it, then the share the boats leave in the column above
+// it toward `view`, where the beam enters through the drawn `surface`.
 // Compromises: the pixel's own facet stands in for the one the beam entered
 // through, and the 531.2 nm band, nearest the eye's luminous peak, sets the
 // scattering and the column's attenuation for every band.
@@ -558,8 +557,8 @@ fn underwater_sun_boat_shadow(
     sun: vec3<f32>,
     view: vec3<f32>,
     surface: TerrainSurface,
-) -> vec3<f32> {
-    var shadow = vec3<f32>(1.0);
+) -> vec2<f32> {
+    var shadow = vec2<f32>(1.0);
     let boats = boat_shadow_frame.coverage.z > 0.0;
     let caustics = bed_shows && sun.z > 0.0 && depth_m < caustics_unseen_depth_m()
         && bed_light_shows_caustics();
@@ -609,7 +608,7 @@ fn underwater_sun_boat_shadow(
             // radius r spreads it by r / 2 along each axis.
             let disc_m = 0.5 * 0.00465 * sun.z / (n * mu) / (mu * mu) * depth_m;
             let focused = bed_sunlight(receiver_m.xy, sqrt(sharp_variance + disc_m * disc_m));
-            shadow.z = select(1.0, 1.0 + kept * (focused - 1.0), caustics);
+            shadow.x *= select(1.0, 1.0 + kept * (focused - 1.0), caustics);
         }
         if boats || EVALUATE_ALL_BRANCHES {
             // The column returns the beam toward the view from depth z in
@@ -851,7 +850,7 @@ fn lit_scene_surface(
         if bed_shows || EVALUATE_ALL_BRANCHES {
             bed_light = select(
                 bed_light,
-                bed_relief_light(scene_surface, surface_direct_light) * vec3<f32>(1.0, sun_shadow.x, 1.0),
+                bed_relief_light(scene_surface, surface_direct_light),
                 bed_shows,
             );
         }
@@ -874,7 +873,7 @@ fn lit_scene_surface(
                 visibility.xy,
                 bed_light,
                 sun_shadow.y,
-                sun_shadow.z,
+                sun_shadow.x,
             );
         } else {
             body = water_body_response(
@@ -887,7 +886,7 @@ fn lit_scene_surface(
                 visibility.xy,
                 bed_light,
                 sun_shadow.y,
-                sun_shadow.z,
+                sun_shadow.x,
             );
         }
         response = water_surface_response(

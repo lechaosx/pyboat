@@ -101,6 +101,25 @@ fn wet_level_ground_matches_the_water_column_at_no_depth() {
     }
 }
 
+/// Where relief lights it by R times level ground's light, ground under water
+/// of no depth returns R times the light it returns level, as wet ground does:
+/// the light the surface reflects back down there comes from ground sharing
+/// that relief.
+#[test]
+fn relief_lights_ground_under_no_depth_as_wet_ground() {
+    let rows = linear_pixels("lighting_wet_ground_relief_waterline", 3, 2);
+    for (light, row) in ["Sun", "Moon"].iter().zip(&rows) {
+        for (relief, pixel) in [0.8, 1.0, 1.2].iter().zip(row) {
+            for ratio in pixel.map(|encoded| 1.0 + (encoded - 0.5) / 50.0) {
+                assert!(
+                    (ratio - 1.0).abs() <= 1e-3,
+                    "relief light {relief} of the {light}: water 0.1 mm deep per unit of ground under none {ratio}",
+                );
+            }
+        }
+    }
+}
+
 /// Ångström (1925) measured dry sand of albedo 0.182 at 0.091 wet, and two
 /// more wettings at 0.081, as Lekner and Dorf (1988, Appl. Opt. 27) list
 /// them. Wet sand lies within that spread or up to 15% above it. Wet grey

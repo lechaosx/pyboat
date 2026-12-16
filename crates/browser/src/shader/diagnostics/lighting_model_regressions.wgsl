@@ -323,9 +323,10 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
     if LIGHTING_MODEL_REGRESSION_OUTPUT == 62u {
         // Water's body per unit of the Sun's light on level ground over bright
         // sand 1 m beneath clear seawater, under a Sun 60° high seen from
-        // overhead, where the waves focus the Sun's light on the bed by 0, 1,
-        // 2, 4 and 8 in the columns, as b / (b + 0.5) in each channel.
-        var focus = array<f32, 5>(0.0, 1.0, 2.0, 4.0, 8.0);
+        // overhead, where the boats and waves leave the bed 0, 1, 2, 4 and 8
+        // times the Sun's light in the columns, as b / (b + 0.5) in each
+        // channel.
+        var share = array<f32, 5>(0.0, 1.0, 2.0, 4.0, 8.0);
         let body = water_body_response(
             linear_material_color(vec3<f32>(0.84, 0.76, 0.50)),
             1.0,
@@ -336,9 +337,38 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
             vec2<f32>(1.0),
             vec3<f32>(1.0),
             1.0,
-            focus[min(u32(input.position.x), 4u)],
+            share[min(u32(input.position.x), 4u)],
         ).sun;
         return vec4<f32>(body / (body + 0.5), 1.0);
+    }
+    if LIGHTING_MODEL_REGRESSION_OUTPUT == 63u {
+        // Bright sand under water 0.1 mm deep, under a Sun 50° and a Moon 30°
+        // high seen from overhead, whose relief takes 0.8, 1 and 1.2 times
+        // level ground's light from each beam in the columns, per unit of that
+        // relief light times ground under no depth's, as 0.5 + 50 (b / g - 1)
+        // in each channel: for the Sun in the top row, the Moon at the bottom.
+        var relief = array<f32, 3>(0.8, 1.0, 1.2);
+        let beam_light = relief[min(u32(input.position.x), 2u)];
+        let albedo = linear_material_color(vec3<f32>(0.84, 0.76, 0.50));
+        let light_z = vec2<f32>(sin(radians(50.0)), sin(radians(30.0)));
+        let body = water_body_response(
+            albedo,
+            1e-4,
+            SEAWATER_OPTICS,
+            1.0 - water_fresnel_reflectance(1.0),
+            1.0,
+            light_z,
+            vec2<f32>(1.0),
+            vec3<f32>(1.0, beam_light, beam_light),
+            1.0,
+            1.0,
+        );
+        let ground = immersed_ground_response(albedo, 1.0, light_z);
+        var ratio = body.sun / (beam_light * ground.sun);
+        if input.position.y >= 1.0 {
+            ratio = body.moon / (beam_light * ground.moon);
+        }
+        return vec4<f32>(0.5 + 50.0 * (ratio - 1.0), 1.0);
     }
     if LIGHTING_MODEL_REGRESSION_OUTPUT == 40u || LIGHTING_MODEL_REGRESSION_OUTPUT == 41u {
         // Wet level ground under a Sun 50° and a Moon 30° high, seen from
