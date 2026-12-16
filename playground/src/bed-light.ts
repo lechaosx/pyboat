@@ -4,6 +4,7 @@ import { bed_light_map_shader_source } from "browser/playground";
 // gathers it for the game; keep the two synchronized.
 const FORMAT: GPUTextureFormat = "r16float";
 const MARGIN = 1.25;
+const PIXELS_PER_TEXEL = 2;
 const GRID_STEP = 4;
 const BAND_ROWS = 16;
 const PATCH = 4;
@@ -112,7 +113,7 @@ export class BedLight {
     this.map?.texture.destroy();
     this.map?.buffers.forEach((buffer) => buffer.destroy());
     const texels = Array.from(sceneSize, (pixels) =>
-      Math.max(Math.ceil(MARGIN * pixels / TEXEL_MULTIPLE), 1) * TEXEL_MULTIPLE) as [number, number];
+      Math.max(Math.ceil(MARGIN * pixels / (PIXELS_PER_TEXEL * TEXEL_MULTIPLE)), 1) * TEXEL_MULTIPLE) as [number, number];
     const texture = this.device.createTexture({
       size: texels, format: FORMAT, mipLevelCount: LEVELS, usage: 0x10 | 0x04,
     });
