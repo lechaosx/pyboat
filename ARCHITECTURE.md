@@ -562,12 +562,16 @@ and verification details.
 - **[Implicit]** Under water, a boat's shadow on the Sun's beam is the boats'
   cover of the water's surface where the beam crossed it, read from a
   mip-filtered map of that cover.
-- **[Explicit]** For the bed's boat shadow, the Sun's beam reaches the bed
-  through the drawn surface at the pixel, so the shadow moves and breaks up
-  with the drawn waves, and the slopes the pixel does not draw blur it.
-  Compromise: the pixel's own facet stands for the one where the beam
-  entered, which mottles the shadow where the waves fold the beam, as on deep
-  beds under chop, where real beds show a net of caustics.
+- **[Explicit]** The bed's boat shadow is drawn into the bed-light map, so it
+  shares the caustics' refraction.
+- **[Implicit]** Each of the map's beams keeps the boats' cover where it
+  crosses level water's surface, and the slopes no pixel draws blur the
+  shadow.
+- **[Explicit]** Every caustics setting draws the map where a boat's shadow
+  falls on a bed the water shows.
+- **[Implicit]** Without caustics only the wave grid tilts the map's beams and
+  the bed keeps level water's light, a compromise: the shadow moves with the
+  long waves but not with the chop.
 - **[Implicit]** Light that particles scatter within their forward peak keeps
   a boat's shadow; light they scatter wider spreads it on the bed as
   small-angle diffusion does, and lights the column unshadowed, a compromise.
@@ -1098,7 +1102,6 @@ and verification details.
 | Whitecap coverage fit | Whether to adopt Holthuijsen et al.'s own whitecap and streak fits once their coefficients are available |
 | Rain damping | Whether rain damps short wind waves: laboratory measurements at high rain rates disagree on its dependence on rate, and field evidence is thin |
 | Land footprint | How the pixel footprint accounts for slope, and the baked-surface and terrain-cache levels for land height and slope: the levels follow the sea-level view, so land at height z seen from height H is sampled 1/(1 − z/H) more coarsely than its pixels. In lab views, land above about 260 m keeps about 0.6 of the finest texture that direct composition shows; the game's view is unaffected. Composing such pixels directly costs about 9 ns per pixel on the Radeon 780M, 10–20 ms for a view of raised land |
-| Underwater boat shadows | Whether the bed-light map should carry the bed's boat shadow, which would show caustic filaments at its edges in place of the facet's mottle |
 | Bed wobble | Whether the view refracted through the drawn facet, visible on rippled sand (p95 ΔE 2–6 at 2–10 m), fits the frame budget: it cost 1.2–4.7 ms on views with a visible bed |
 | Current ripples | Whether tidal and coastal currents ripple sand where they outrun the waves' motion at the bed, as in tidal channels |
 | Sheltered shores | Whether rocky shores follow each coast's own wave exposure once waves have fetch: sheltered rock would trade barnacles for fucoids, and the lichen band would narrow |

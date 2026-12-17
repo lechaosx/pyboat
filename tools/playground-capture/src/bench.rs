@@ -593,6 +593,9 @@ impl ModeRenderer {
             encoder,
             bindings.bed_light,
             &bindings.fields.bed_light_input,
+            boats
+                .as_deref()
+                .is_some_and(|boats| boats.sprites.shadows.coverage_used()),
         );
         self.adapting_field
             .encode(encoder, bindings.scene, None, |pass| {

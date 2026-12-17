@@ -545,10 +545,11 @@ fn caustics_unseen_depth_m() -> f32 {
 // The Sun's light on the bed `depth_m` beneath `receiver_m` where
 // `bed_shows`, per unit of level water's, as the boats leave it and the
 // drawn waves focus it, then the share the boats leave in the column above
-// it toward `view`, where the beam enters through the drawn `surface`.
-// Compromises: the pixel's own facet stands in for the one the beam entered
-// through, and the 531.2 nm band, nearest the eye's luminous peak, sets the
-// scattering and the column's attenuation for every band.
+// it toward `view`, where the beam enters through the drawn `surface`. The
+// bed-light map holds the bed's light. Compromises: in the column, and for
+// the spread on the bed, the pixel's own facet stands in for the one the beam
+// entered through, and the 531.2 nm band, nearest the eye's luminous peak,
+// sets the scattering and the column's attenuation for every band.
 fn underwater_sun_boat_shadow(
     receiver_m: vec3<f32>,
     depth_m: f32,
@@ -560,9 +561,8 @@ fn underwater_sun_boat_shadow(
 ) -> vec2<f32> {
     var shadow = vec2<f32>(1.0);
     let boats = boat_shadow_frame.coverage.z > 0.0;
-    let caustics = bed_shows && sun.z > 0.0 && depth_m < caustics_unseen_depth_m()
-        && bed_light_shows_caustics();
-    if boats || caustics || EVALUATE_ALL_BRANCHES {
+    let mapped = bed_shows && sun.z > 0.0 && bed_light_drawn();
+    if boats || mapped || EVALUATE_ALL_BRANCHES {
         let n = WATER_REFRACTIVE_INDEX;
         // A facet turned away from the Sun takes none of its beam, which
         // reaches the bed beneath it through the level surface.
@@ -591,24 +591,28 @@ fn underwater_sun_boat_shadow(
         let kept = exp(-wide);
         let sharp_variance = waves_m * waves_m
             + PARTICLE_PEAK_SHARE * forward * PARTICLE_PEAK_ANGLE_SQUARED / 6.0 * path_m * path_m * path_m;
-        if covered || EVALUATE_ALL_BRANCHES {
-            let wide_variance = PARTICLE_WIDE_ANGLE_SQUARED / 6.0 * path_m * path_m
-                * select(1.0, wide / (1.0 - kept), wide > 1e-4);
-            shadow.x = select(shadow.x, mix(
-                boat_sun_coverage(uv, sqrt(sharp_variance + wide_variance)),
-                boat_sun_coverage(uv, sqrt(sharp_variance)),
-                kept,
-            ), covered);
-        }
-        if caustics || EVALUATE_ALL_BRANCHES {
+        // The map holds the beam's light on the bed as the boats leave it and
+        // the drawn waves focus it.
+        let caustics = mapped && depth_m < caustics_unseen_depth_m() && bed_light_shows_caustics();
+        let read = mapped && (covered || caustics);
+        if read || EVALUATE_ALL_BRANCHES {
             // Only the beam the particles leave within their forward peak
-            // keeps its caustics, spread as that beam is and by the Sun's
-            // disc, 4.65 mrad in radius, which the water narrows by
-            // cos θ_a / (n cos θ_w) as it does the slopes; a uniform disc of
-            // radius r spreads it by r / 2 along each axis.
+            // keeps its caustics and the shadow's edge, spread as that beam is
+            // and by the Sun's disc, 4.65 mrad in radius, which the water
+            // narrows by cos θ_a / (n cos θ_w) as it does the slopes; a
+            // uniform disc of radius r spreads it by r / 2 along each axis.
             let disc_m = 0.5 * 0.00465 * sun.z / (n * mu) / (mu * mu) * depth_m;
-            let focused = bed_sunlight(receiver_m.xy, sqrt(sharp_variance + disc_m * disc_m));
-            shadow.x *= select(1.0, 1.0 + kept * (focused - 1.0), caustics);
+            let focused = bed_sunlight(receiver_m.xy, sqrt(sharp_variance + disc_m * disc_m)).y;
+            // Light they scatter beyond it loses its caustics, so it keeps
+            // the boats' cover of the light over its spread.
+            var spread = 1.0;
+            if covered || EVALUATE_ALL_BRANCHES {
+                let wide_variance = PARTICLE_WIDE_ANGLE_SQUARED / 6.0 * path_m * path_m
+                    * select(1.0, wide / (1.0 - kept), wide > 1e-4);
+                let light = bed_sunlight(receiver_m.xy, sqrt(sharp_variance + wide_variance));
+                spread = select(1.0, light.y / max(light.x, 1e-6), covered);
+            }
+            shadow.x = select(1.0, mix(spread, focused, kept), read);
         }
         if boats || EVALUATE_ALL_BRANCHES {
             // The column returns the beam toward the view from depth z in

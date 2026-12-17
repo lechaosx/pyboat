@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use crate::{BED_LIGHT_MAP_SHADER, Caustics};
 
-const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 /// The map spans the view times this. Keep synchronized with
 /// `BED_LIGHT_MAP_MARGIN` in bed-light.wgsl.
 const MARGIN: f32 = 1.25;
@@ -12,28 +12,41 @@ const PIXELS_PER_TEXEL: f32 = 2.0;
 /// Map texels per grid cell along each axis. Compromise: soft caustics' cells
 /// sample the shortest tiles coarsely, which fades the faint net of caustics
 /// over shallow rock in light wind; detailed caustics' smaller cells keep it
-/// for about twice the map's cost on coastal views.
+/// for about twice the map's cost on coastal views. Without caustics the
+/// cells stay level and only their reads of the boats' cover follow the wave
+/// grid's long waves; each texel reads that cover itself, so cells twice as
+/// large keep the shadow's edge for about 0.4 ms against 0.7 ms with a boat
+/// over a shallow bed (1080p, Radeon 780M).
 const fn grid_step(caustics: Caustics) -> u32 {
     match caustics {
         Caustics::Detailed => 2,
-        Caustics::Off | Caustics::Soft => 4,
+        Caustics::Soft => 4,
+        Caustics::Off => 8,
     }
 }
-/// Grid rows per band. Keep synchronized with `BED_LIGHT_BAND_ROWS` in
-/// bed-light-map-entry.wgsl.
-const BAND_ROWS: u32 = 16;
+/// Grid rows per band, which spans `TEXEL_MULTIPLE` texels or half of them.
+const fn band_rows(caustics: Caustics) -> u32 {
+    match caustics {
+        Caustics::Detailed | Caustics::Soft => 16,
+        Caustics::Off => 8,
+    }
+}
 /// Grid vertices along each side of a classified patch. Keep synchronized
 /// with `BED_LIGHT_PATCH` in bed-light-map-entry.wgsl.
 const PATCH: u32 = 4;
 /// Map texels along each axis are a multiple of this, which whole bands of
 /// grid rows at every grid step and every mip level divide.
-const TEXEL_MULTIPLE: u32 = grid_step(Caustics::Soft) * BAND_ROWS;
+const TEXEL_MULTIPLE: u32 = grid_step(Caustics::Soft) * band_rows(Caustics::Soft);
 const LEVELS: u32 = TEXEL_MULTIPLE.ilog2() + 1;
 const DRAW_BYTES: u64 = 16;
+/// The draws' arguments, then the count of bands not drawn, then whether the
+/// map gathers caustics.
+const DRAWS_BYTES: u64 = 3 * DRAW_BYTES + 8;
 
 /// The pipelines that gather the Sun's light on the bed into a `BedLightMap`
-/// each frame, from the scene's uniforms, field grids, bake and wave tiles,
-/// after the field passes.
+/// each frame, from the scene's uniforms, field grids, bake, wave tiles and
+/// the boats' coverage of the Sun's beam, after the field and boat shadow
+/// passes.
 pub struct BedLightPass {
     compute_layout: wgpu::BindGroupLayout,
     render_layout: wgpu::BindGroupLayout,
@@ -49,8 +62,9 @@ pub struct BedLightPass {
 }
 
 /// The Sun's light on the bed over the view and a margin about it, per unit
-/// of the light level water passes, with tent mips. The scene reads it, and
-/// whether any band holds caustics, through `SCENE_LAYOUT_ENTRIES`.
+/// of the light level water passes, then that light as the boats leave it,
+/// with tent mips. The scene reads it, and whether any band is drawn, through
+/// `SCENE_LAYOUT_ENTRIES`.
 pub struct BedLightMap {
     scene_size: (u32, u32),
     caustics: Caustics,
@@ -60,7 +74,7 @@ pub struct BedLightMap {
     levels: Vec<wgpu::TextureView>,
     mip_inputs: Vec<wgpu::BindGroup>,
     sampler: wgpu::Sampler,
-    texel_uniform: wgpu::Buffer,
+    grid_uniform: wgpu::Buffer,
     frame: wgpu::Buffer,
     draws: wgpu::Buffer,
     band_marks: wgpu::Buffer,
@@ -74,7 +88,7 @@ pub struct BedLightInput {
 }
 
 /// The scene's resources the pass reads, at the scene's bindings.
-fn scene_input_entries() -> [wgpu::BindGroupLayoutEntry; 8] {
+fn scene_input_entries() -> [wgpu::BindGroupLayoutEntry; 11] {
     let visibility = wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE;
     let texture = |binding, filterable| wgpu::BindGroupLayoutEntry {
         binding,
@@ -108,9 +122,21 @@ fn scene_input_entries() -> [wgpu::BindGroupLayoutEntry; 8] {
         texture(2, true),
         sampler(3),
         texture(5, false),
+        uniform(10),
         texture(11, true),
         sampler(12),
         uniform(13),
+        wgpu::BindGroupLayoutEntry {
+            binding: 14,
+            visibility,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        sampler(15),
     ]
 }
 
@@ -131,7 +157,7 @@ fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn texel_uniform_entry() -> wgpu::BindGroupLayoutEntry {
+fn grid_uniform_entry() -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding: 23,
         visibility: wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
@@ -149,7 +175,7 @@ impl BedLightPass {
     pub fn new(device: &wgpu::Device, constants: &[(&str, f64)]) -> Self {
         let mut compute_entries = scene_input_entries().to_vec();
         compute_entries.extend([
-            texel_uniform_entry(),
+            grid_uniform_entry(),
             storage_entry(24, false),
             storage_entry(25, false),
             storage_entry(26, false),
@@ -161,7 +187,7 @@ impl BedLightPass {
         });
         let mut render_entries = scene_input_entries().to_vec();
         render_entries.extend([
-            texel_uniform_entry(),
+            grid_uniform_entry(),
             storage_entry(28, true),
             storage_entry(29, true),
         ]);
@@ -245,7 +271,7 @@ impl BedLightPass {
                     targets: &[Some(wgpu::ColorTargetState {
                         format: FORMAT,
                         blend,
-                        write_mask: wgpu::ColorWrites::RED,
+                        write_mask: wgpu::ColorWrites::RED | wgpu::ColorWrites::GREEN,
                     })],
                     compilation_options: options.clone(),
                 }),
@@ -327,7 +353,8 @@ impl BedLightPass {
     }
 
     /// `scene` holds the scene's uniforms, environment fields, occluder
-    /// fields and their sampler, baked heights, and wave tiles at the scene's
+    /// fields and their sampler, baked heights, the boats' shadow frame, wave
+    /// tiles, and the Sun's coverage map and its sampler at the scene's
     /// bindings.
     pub fn input<'a>(
         &self,
@@ -339,7 +366,7 @@ impl BedLightPass {
             let mut entries = scene.to_vec();
             entries.push(wgpu::BindGroupEntry {
                 binding: 23,
-                resource: map.texel_uniform.as_entire_binding(),
+                resource: map.grid_uniform.as_entire_binding(),
             });
             entries.extend(
                 buffers
@@ -370,17 +397,19 @@ impl BedLightPass {
         }
     }
 
-    /// Classifies the bands of grid rows, then, once any band holds caustics,
-    /// draws the map's cells where they may show and level water's light
-    /// elsewhere, then its mips. A map without caustics only zeroes its draws,
-    /// so no band holds caustics and the scene reads none of the map.
+    /// Classifies the bands of grid rows, then, once any band may show
+    /// caustics or the shadow of `boats` on the Sun's coverage map, draws the
+    /// map's cells there and level water's light elsewhere, then its mips. A
+    /// map without caustics and without such boats only zeroes its draws, so
+    /// the scene reads none of the map.
     pub fn encode(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         map: &BedLightMap,
         input: &BedLightInput,
+        boats: bool,
     ) {
-        if map.caustics == Caustics::Off {
+        if map.caustics == Caustics::Off && !boats {
             encoder.clear_buffer(&map.draws, 0, None);
             return;
         }
@@ -400,7 +429,7 @@ impl BedLightPass {
                 1,
             );
             pass.set_pipeline(&self.list_bands);
-            pass.dispatch_workgroups((cells[1] / BAND_ROWS).div_ceil(64), 1, 1);
+            pass.dispatch_workgroups((cells[1] / band_rows(map.caustics)).div_ceil(64), 1, 1);
             pass.set_pipeline(&self.finish_draws);
             pass.dispatch_workgroups(1, 1, 1);
         }
@@ -412,7 +441,7 @@ impl BedLightPass {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        // While no band holds caustics, the mips keep what an
+                        // While no band is drawn, the mips keep what an
                         // earlier frame left, which the scene does not read.
                         load: if level == 0 {
                             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
@@ -530,7 +559,8 @@ impl BedLightMap {
             })
             .collect();
         let grid_step = grid_step(caustics);
-        let bands = u64::from(texels[1] / (grid_step * BAND_ROWS));
+        let band_rows = band_rows(caustics);
+        let bands = u64::from(texels[1] / (grid_step * band_rows));
         let buffer = |label, size, usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -539,11 +569,20 @@ impl BedLightMap {
                 mapped_at_creation: false,
             })
         };
-        let texel_uniform = wgpu::util::DeviceExt::create_buffer_init(
+        let grid_uniform = wgpu::util::DeviceExt::create_buffer_init(
             device,
             &wgpu::util::BufferInitDescriptor {
-                label: Some("Bed light texels"),
-                contents: bytemuck::cast_slice(&[texels[0], texels[1], grid_step, 0]),
+                label: Some("Bed light grid"),
+                contents: bytemuck::cast_slice(&[
+                    texels[0],
+                    texels[1],
+                    grid_step,
+                    band_rows,
+                    u32::from(caustics != Caustics::Off),
+                    0,
+                    0,
+                    0,
+                ]),
                 usage: wgpu::BufferUsages::UNIFORM,
             },
         );
@@ -561,11 +600,11 @@ impl BedLightMap {
                 mipmap_filter: wgpu::MipmapFilterMode::Linear,
                 ..Default::default()
             }),
-            texel_uniform,
+            grid_uniform,
             frame: buffer("Bed light frame", 32, wgpu::BufferUsages::STORAGE),
             draws: buffer(
                 "Bed light draws",
-                3 * DRAW_BYTES + 4,
+                DRAWS_BYTES,
                 wgpu::BufferUsages::STORAGE
                     | wgpu::BufferUsages::INDIRECT
                     | wgpu::BufferUsages::COPY_DST,

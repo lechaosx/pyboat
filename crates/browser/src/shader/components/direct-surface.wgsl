@@ -19,13 +19,19 @@ fn scene_surface_at(
 }
 
 // Positions composed directly have no bake, from which the bed-light map
-// lands the Sun's beam, so their bed takes level water's light.
+// lands the Sun's beam, so their bed takes level water's light. Compromise:
+// boats' shadows, which the map carries, leave their bed too; only the lab
+// composes positions directly.
+fn bed_light_drawn() -> bool {
+    return false;
+}
+
 fn bed_light_shows_caustics() -> bool {
     return false;
 }
 
-fn bed_sunlight(relative_m: vec2<f32>, sigma_m: f32) -> f32 {
-    return 1.0;
+fn bed_sunlight(relative_m: vec2<f32>, sigma_m: f32) -> vec2<f32> {
+    return vec2<f32>(1.0);
 }
 
 fn surface_gust_velocity_m_s(position_m: vec2<f32>, resolved_m_s: vec2<f32>) -> vec2<f32> {
