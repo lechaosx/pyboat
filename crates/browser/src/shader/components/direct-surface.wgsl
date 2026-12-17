@@ -30,8 +30,17 @@ fn bed_light_shows_caustics() -> bool {
     return false;
 }
 
+fn kelp_drawn() -> bool {
+    return false;
+}
+
 fn bed_sunlight(relative_m: vec2<f32>, sigma_m: f32) -> vec2<f32> {
     return vec2<f32>(1.0);
+}
+
+// Direct composition holds no kelp.
+fn baked_kelp_layer(position_m: vec2<f32>) -> vec4<f32> {
+    return vec4<f32>(0.0);
 }
 
 fn surface_gust_velocity_m_s(position_m: vec2<f32>, resolved_m_s: vec2<f32>) -> vec2<f32> {

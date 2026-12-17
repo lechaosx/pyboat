@@ -62,9 +62,9 @@ pub struct BedLightPass {
 }
 
 /// The Sun's light on the bed over the view and a margin about it, per unit
-/// of the light level water passes, then that light as the boats leave it,
-/// with tent mips. The scene reads it, and whether any band is drawn, through
-/// `SCENE_LAYOUT_ENTRIES`.
+/// of the light level water passes, then that light as the boats and, with
+/// caustics, the kelp leave it, with tent mips. The scene reads it, and
+/// whether any band is drawn, through `SCENE_LAYOUT_ENTRIES`.
 pub struct BedLightMap {
     scene_size: (u32, u32),
     caustics: Caustics,
@@ -398,10 +398,10 @@ impl BedLightPass {
     }
 
     /// Classifies the bands of grid rows, then, once any band may show
-    /// caustics or the shadow of `boats` on the Sun's coverage map, draws the
-    /// map's cells there and level water's light elsewhere, then its mips. A
-    /// map without caustics and without such boats only zeroes its draws, so
-    /// the scene reads none of the map.
+    /// caustics, the kelp's shadow or the shadow of `boats` on the Sun's
+    /// coverage map, draws the map's cells there and level water's light
+    /// elsewhere, then its mips. A map without caustics and without such
+    /// boats only zeroes its draws, so the scene reads none of the map.
     pub fn encode(
         &self,
         encoder: &mut wgpu::CommandEncoder,

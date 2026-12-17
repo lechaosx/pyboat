@@ -201,6 +201,11 @@ impl Caustics {
             Self::Detailed => "detailed",
         }
     }
+
+    /// Kelp is drawn only with caustics, whose map holds its shadow.
+    pub fn draws_kelp(self) -> bool {
+        self != Self::Off
+    }
 }
 
 /// The fine graphics settings, which a preset sets together.

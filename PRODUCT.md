@@ -128,6 +128,9 @@ See [README.md](README.md) for what is playable now and
   substrate, depth, tide, and waves let them grow, black lichen marks the
   splash zone above them, and exposed at low tide they look wet or dry as the
   shore around them does.
+- **[Explicit]** Floating kelp mats lie just under the surface over cool rocky
+  coasts, tangled and uneven, streaming downstream and swaying with the waves,
+  and they shade the bed and themselves.
 - **[Explicit]** Frozen water is opaque, with angular plates, fine relief, and
   a shallow and shore tint from the bedrock beneath, which stands in for
   landfast and grounded ice and keeps shallows readable under ice.
@@ -187,6 +190,7 @@ See [README.md](README.md) for what is playable now and
   own as a fine setting.
 - **[Explicit]** Choosing a preset sets every fine setting; fine settings that
   match no preset show the preset as Custom.
+- **[Explicit]** Floating kelp may be limited to the best desktop graphics.
 - **[Implicit]** Touch screens default to battery-friendly frame rate,
   resolution, and preset; other devices default to full quality.
 

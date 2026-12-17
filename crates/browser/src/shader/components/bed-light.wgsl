@@ -1,5 +1,5 @@
 // The Sun's light on the bed per unit of the light level water passes, then
-// that light as the boats leave it, which the bed-light pass
+// that light as the boats and the kelp leave it, which the bed-light pass
 // (bed-light-map-entry.wgsl) gathers each frame over the view and a margin
 // about it, with tent mips.
 @group(0) @binding(21) var bed_light_map: texture_2d<f32>;
@@ -17,8 +17,8 @@ fn bed_light_map_extent_m() -> vec2<f32> {
     return BED_LIGHT_MAP_MARGIN * scene.camera_and_view_m.zw;
 }
 
-// Whether the pass drew any band this frame, of caustics or a boat's shadow;
-// while it drew none, it leaves the map as it was.
+// Whether the pass drew any band this frame, of caustics or a shadow; while
+// it drew none, it leaves the map as it was.
 fn bed_light_drawn() -> bool {
     return bed_light_draw_arguments[5] != 0u;
 }
@@ -28,9 +28,15 @@ fn bed_light_shows_caustics() -> bool {
     return bed_light_drawn() && bed_light_draw_arguments[13] != 0u;
 }
 
+// Whether the pass gathers caustics this frame, and so whether kelp is drawn
+// (`BakedSurface::bake_kelp`).
+fn kelp_drawn() -> bool {
+    return bed_light_draw_arguments[13] != 0u;
+}
+
 // The Sun's light on the bed at camera-relative `relative_m` per unit of
-// level water's, then that light as the boats leave it, averaged over a
-// normal spread of `sigma_m`. The map's mips
+// level water's, then that light as the boats and the kelp leave it,
+// averaged over a normal spread of `sigma_m`. The map's mips
 // are the boats' coverage map's tent, so `boat_sun_coverage_level` picks
 // the level.
 fn bed_sunlight(relative_m: vec2<f32>, sigma_m: f32) -> vec2<f32> {

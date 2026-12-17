@@ -155,7 +155,9 @@ struct FillRect {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct BakedSurfaceFill {
     rect_count: u32,
-    padding: [u32; 3],
+    /// Whether the bake holds the kelp (`BakedSurface::bake_kelp`).
+    kelp: u32,
+    padding: [u32; 2],
     rects: [FillRect; MAX_FILL_RECTS],
 }
 
@@ -169,10 +171,13 @@ pub struct BakedSurfaceFrame {
     /// Texels the bake pass evaluates, one invocation each.
     fill_texels: u32,
     /// The scene shader's `baked_surface_grid_m`, `baked_surface_texels`, and
-    /// `baked_surface_level` rows.
+    /// `baked_surface_level` rows, then the other level's grid and texel rows,
+    /// whose level is `level[1]`.
     pub grid_m: [f32; 4],
     pub texels: [u32; 4],
     pub level: [u32; 4],
+    pub other_grid_m: [f32; 4],
+    pub other_texels: [u32; 4],
 }
 
 impl BakedSurfaceFrame {
@@ -182,13 +187,16 @@ impl BakedSurfaceFrame {
         Self {
             fill: BakedSurfaceFill {
                 rect_count: 0,
-                padding: [0; 3],
+                kelp: 0,
+                padding: [0; 2],
                 rects: [FillRect::default(); MAX_FILL_RECTS],
             },
             fill_texels: 0,
             grid_m: [0.0, 0.0, 1.0, 1.0],
             texels: [0; 4],
             level: [0; 4],
+            other_grid_m: [0.0, 0.0, 1.0, 1.0],
+            other_texels: [0; 4],
         }
     }
 
@@ -232,6 +240,7 @@ pub struct BakedSurface {
     /// The latest frame's pixel footprint, from which the standby's bake is
     /// paced to the next rung change.
     footprint_m: Option<f64>,
+    kelp: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -303,6 +312,7 @@ impl BakedSurface {
             half_view_m: None,
             finer_kept_at_m: None,
             footprint_m: None,
+            kelp: false,
         }
     }
 
@@ -348,6 +358,15 @@ impl BakedSurface {
     /// next frame schedules them again.
     pub fn commit(&mut self) {
         self.slots = self.planned;
+    }
+
+    /// Whether the bake holds the kelp's rest pose, which only scenes that
+    /// draw the kelp read; a change rebakes every level.
+    pub fn bake_kelp(&mut self, kelp: bool) {
+        if self.kelp != kelp {
+            self.kelp = kelp;
+            self.invalidate();
+        }
     }
 
     /// Rebakes every level from the next frame on.
@@ -406,7 +425,8 @@ impl BakedSurface {
         }
         let mut fill = BakedSurfaceFill {
             rect_count: 0,
-            padding: [0; 3],
+            kelp: u32::from(self.kelp),
+            padding: [0; 2],
             rects: [FillRect::default(); MAX_FILL_RECTS],
         };
         let rungs = f64::from(RUNGS_PER_OCTAVE);
@@ -593,27 +613,42 @@ impl BakedSurface {
         self.planned = planned;
         self.footprint_m = Some(pixel_footprint_m);
 
-        let read = levels[display].as_ref().unwrap();
-        let valid = planned[display].valid;
-        let mut frame = BakedSurfaceFrame {
+        let rows = |index: usize| {
+            let Some(level) = levels[index].as_ref() else {
+                return ([0.0, 0.0, 1.0, 1.0], [0; 4]);
+            };
+            let valid = planned[index].valid;
+            let mut grid_m = [
+                0.0,
+                0.0,
+                level.spacing_m[0] as f32,
+                level.spacing_m[1] as f32,
+            ];
+            let mut level_texels = [0; 4];
+            if !valid.is_empty() {
+                let size = valid.size();
+                grid_m[0] = (valid.min[0] as f64 * level.spacing_m[0] - camera_m[0]) as f32;
+                grid_m[1] = (valid.min[1] as f64 * level.spacing_m[1] - camera_m[1]) as f32;
+                level_texels = [
+                    slot(valid.min[0], texels[0]),
+                    slot(valid.min[1], texels[1]),
+                    size[0] as u32,
+                    size[1] as u32,
+                ];
+            }
+            (grid_m, level_texels)
+        };
+        let (grid_m, read_texels) = rows(display);
+        let (other_grid_m, other_texels) = rows(other(display));
+        BakedSurfaceFrame {
             fill,
             fill_texels,
-            grid_m: [0.0, 0.0, read.spacing_m[0] as f32, read.spacing_m[1] as f32],
-            texels: [0; 4],
-            level: [display as u32, 0, 0, 0],
-        };
-        if !valid.is_empty() {
-            let size = valid.size();
-            frame.grid_m[0] = (valid.min[0] as f64 * read.spacing_m[0] - camera_m[0]) as f32;
-            frame.grid_m[1] = (valid.min[1] as f64 * read.spacing_m[1] - camera_m[1]) as f32;
-            frame.texels = [
-                slot(valid.min[0], texels[0]),
-                slot(valid.min[1], texels[1]),
-                size[0] as u32,
-                size[1] as u32,
-            ];
+            grid_m,
+            texels: read_texels,
+            level: [display as u32, other(display) as u32, 0, 0],
+            other_grid_m,
+            other_texels,
         }
-        frame
     }
 }
 
@@ -1596,10 +1631,10 @@ mod tests {
     }
 
     #[test]
-    fn seed_world_and_invalidation_rebake_from_the_view() {
+    fn seed_world_kelp_and_invalidation_rebake_from_the_view() {
         let world = WorldGeometry::default();
         let camera_m = [800.0, 0.0];
-        let changes: [&dyn Fn(&mut BakedSurface) -> BakedSurfaceFrame; 3] = [
+        let changes: [&dyn Fn(&mut BakedSurface) -> BakedSurfaceFrame; 4] = [
             &|surface| {
                 surface.frame(
                     world,
@@ -1617,6 +1652,10 @@ mod tests {
                     BOAT_VIEW_M,
                     footprint_m(BOAT_VIEW_M),
                 )
+            },
+            &|surface| {
+                surface.bake_kelp(true);
+                surface.frame(world, SEED, camera_m, BOAT_VIEW_M, footprint_m(BOAT_VIEW_M))
             },
             &|surface| {
                 surface.invalidate();

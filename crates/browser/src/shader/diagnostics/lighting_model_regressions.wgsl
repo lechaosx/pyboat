@@ -695,6 +695,73 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
         }
         return vec4<f32>(linear_material_color(color), 1.0);
     }
+    if LIGHTING_MODEL_REGRESSION_OUTPUT == 65u {
+        // The density of the kelp's rest pose in red, at positions 3.7 m
+        // apart along x by column from the view centre, streaming along x:
+        // by rows, on rock under water whose warmest season reaches 10 °C,
+        // 0.1 m deeper per column from mean sea level; 8 m deep there; 8 m
+        // deep on sand; 8 m deep on rock under water 0.05 °C warmer per
+        // column from 22 °C; 8 m deep on rock where the water freezes; and
+        // on rock 0.1 m deeper per column from 24 m.
+        let column = floor(input.position.x);
+        let row = min(u32(input.position.y), 5u);
+        var depths_m = array<f32, 6>(0.1 * column, 8.0, 8.0, 8.0, 8.0, 24.0 + 0.1 * column);
+        var rock = array<f32, 6>(1.0, 1.0, 0.0, 1.0, 1.0, 1.0);
+        var warmest_c = array<f32, 6>(10.0, 10.0, 10.0, 22.0 + 0.05 * column, 10.0, 10.0);
+        let suited = kelp_suitability(depths_m[row], rock[row], warmest_c[row], row == 4u);
+        let position_m = scene.camera_and_view_m.xy + vec2<f32>(3.7 * column, 0.0);
+        let pose = kelp_rest_pose(position_m, vec2<f32>(1.0, 0.0), suited, 0.02);
+        return vec4<f32>(pose.density, 0.0, 0.0, 1.0);
+    }
+    if LIGHTING_MODEL_REGRESSION_OUTPUT == 66u {
+        // Where the Sun's beam through level water crosses kelp 10 m above
+        // the bed, from the bed's point, with the Sun at azimuth 40° and 30°
+        // high in the left column and 60° in the right: x in the top row
+        // and y in the bottom, in mm offset by 32768, its high byte in red
+        // and its low in green.
+        let height = radians(select(30.0, 60.0, input.position.x >= 1.0));
+        let azimuth = radians(40.0);
+        let sun = vec3<f32>(cos(height) * vec2<f32>(cos(azimuth), sin(azimuth)), sin(height));
+        let offset_m = kelp_shadow_offset_m(refracted_beam(sun), 10.0);
+        let value = select(offset_m.x, offset_m.y, input.position.y >= 1.0);
+        let units = u32(round(clamp(1000.0 * value + 32768.0, 0.0, 65535.0)));
+        return vec4<f32>(linear_material_color(vec3<f32>(
+            f32(units / 256u) / 255.0,
+            f32(units % 256u) / 255.0,
+            0.0,
+        )), 1.0);
+    }
+    if LIGHTING_MODEL_REGRESSION_OUTPUT == 64u {
+        // The wind climate's median wind sea, as the wave grid sums its
+        // bands, unfiltered, at points 13.7 m apart by pixel pair across and
+        // by row down from the view centre: in the left pixel of each pair
+        // its height above still water, in the right the length of its
+        // surface water's horizontal excursion, each in 0.1 mm offset by
+        // 32768, its high byte in red and its low in green.
+        let relative_m = 13.7 * vec2<f32>(floor(0.5 * floor(input.position.x)), floor(input.position.y));
+        let median_m_s = WIND_CLIMATE_WEIBULL.y * pow(log(2.0), 1.0 / WIND_CLIMATE_WEIBULL.x);
+        let sea = wind_sea(median_m_s);
+        var height_m = 0.0;
+        var excursion_m = vec2<f32>(0.0);
+        let first_band = wind_sea_first_band(sea);
+        for (var visited = 0u; visited < WAVE_VISITED_BANDS; visited++) {
+            let band = first_band + i32(visited);
+            let window_band = wind_sea_band(sea, band);
+            if !window_band.in_window {
+                continue;
+            }
+            let sums = wind_sea_band_sums(band, window_band.ratio, window_band.variance_m2, 1.0, sea, 0.7, relative_m, 0.0);
+            height_m += sums.displacement_m;
+            excursion_m += sums.excursion_m;
+        }
+        let value = select(height_m, length(excursion_m), fract(0.5 * floor(input.position.x)) > 0.0);
+        let units = u32(round(clamp(10000.0 * value + 32768.0, 0.0, 65535.0)));
+        return vec4<f32>(linear_material_color(vec3<f32>(
+            f32(units / 256u) / 255.0,
+            f32(units % 256u) / 255.0,
+            0.0,
+        )), 1.0);
+    }
     if LIGHTING_MODEL_REGRESSION_OUTPUT == 61u {
         // The wind climate's mean sea's significant height, then the mean
         // over 4096 quantiles of the wind climate of their wind seas'

@@ -1,14 +1,15 @@
 // The bed-light map: the Sun's light on the bed per unit of level water's,
-// then that light as the boats leave it. Each frame a grid of the bed's
-// points over the map draws each point where its sunbeam lands after
-// refracting through the drawn waves, and each cell adds its own area over
-// its landed area there, so the light the waves focus adds up into caustics,
-// as Evan Wallace's WebGL Water (2011) gathers it; each texel also keeps the
-// share of that light the boats leave where its beams entered. Bands of grid
-// rows whose beds can show neither caustics nor a boat's shadow take level
-// water's light. The finest level is cleared every frame; while no band shows
-// either, nothing is drawn on it, the mips keep what an earlier frame left,
-// and the scene reads none of the map (`bed_light_drawn`).
+// then that light as the boats and the kelp leave it. Each frame a grid of
+// the bed's points over the map draws each point where its sunbeam lands
+// after refracting through the drawn waves, and each cell adds its own area
+// over its landed area there, so the light the waves focus adds up into
+// caustics, as Evan Wallace's WebGL Water (2011) gathers it; each texel also
+// keeps the share of that light the boats leave where its beams entered and
+// the kelp where they crossed its canopy. Bands of grid rows whose beds can
+// show neither caustics nor a shadow take level water's light. The finest
+// level is cleared every frame; while no band shows either, nothing is drawn
+// on it, the mips keep what an earlier frame left, and the scene reads none
+// of the map (`bed_light_drawn`).
 
 // Grid vertices along each side of the patch one bake read classifies. Keep
 // synchronized with `PATCH` in bed_light.rs.
@@ -19,7 +20,8 @@ struct BedLightFrame {
     // The direction to the Sun, then the water's height.
     sun_and_water: vec4<f32>,
     // The slope of each drawn tile octave, the wind sea's significant height
-    // in deep water, the slope per axis no pixel draws, then padding.
+    // in deep water, the slope per axis no pixel draws, then the sea's peak
+    // wavenumber.
     waves: vec4<f32>,
 };
 
@@ -27,8 +29,8 @@ struct BedLightFrame {
 // map gathers caustics, which the scene reads with the strips' instances
 // (`bed_light_drawn`, `bed_light_shows_caustics`).
 struct BedLightDraws {
-    // Once any band is drawn, the bands where neither caustics nor a boat's
-    // shadow show, one quad of level water's light each.
+    // Once any band is drawn, the bands where neither caustics nor a shadow
+    // show, one quad of level water's light each.
     level_vertices: u32,
     level_instances: atomic<u32>,
     level_first_vertex: u32,
@@ -119,7 +121,7 @@ fn bed_light_frame_constants() {
     );
     bed_light_frame_out = BedLightFrame(
         vec4<f32>(sun_light_direction, tide_height_m()),
-        vec4<f32>(sqrt(short_waves.x), 4.0 * sqrt(sea.variance_m2), sqrt(0.5 * short_waves.y), 0.0),
+        vec4<f32>(sqrt(short_waves.x), 4.0 * sqrt(sea.variance_m2), sqrt(0.5 * short_waves.y), sea.peak_wavenumber_per_m),
     );
     bed_light_draws.level_vertices = 6u;
     atomicStore(&bed_light_draws.level_instances, 0u);
@@ -131,10 +133,11 @@ fn bed_light_frame_constants() {
     bed_light_draws.caustics = bed_light_grid.caustics;
 }
 
-// Whether caustics or a boat's shadow may show anywhere within `radius_m` of
-// the bed at camera-relative `reference_m`: the nearest baked texel's depth,
-// widened by its slope over that radius both ways, and for the shadow the
-// beams' entry through level water between the surface and that depth.
+// Whether caustics or a boat's or the kelp's shadow may show anywhere within
+// `radius_m` of the bed at camera-relative `reference_m`: the nearest baked
+// texel's depth, widened by its slope over that radius both ways, for the
+// boats' shadow the beams' entry through level water between the surface and
+// that depth, and for the kelp's whether the bake marks its zone there.
 fn bed_light_may_show(reference_m: vec2<f32>, radius_m: f32) -> bool {
     let frame = bed_light_frame_out;
     let bed = baked_surface_cell(canonical_world_position(scene.camera_and_view_m.xy + reference_m));
@@ -148,9 +151,11 @@ fn bed_light_may_show(reference_m: vec2<f32>, radius_m: f32) -> bool {
     let reach_m = length(height.yz) * radius_m;
     let water = depth_m + reach_m > 0.0;
     let caustics = bed_light_gathers_caustics() && water && depth_m - reach_m < caustics_unseen_depth_m();
+    let bed_shows = water && depth_m - reach_m < bed_unseen_depth_m(SEAWATER_OPTICS);
+    let kelp = bed_shows && height.w > 0.0 && height.x + reach_m > -KELP_DEEPEST_M.y;
     let coverage = boat_shadow_frame.coverage;
     var shadow = false;
-    if coverage.z > 0.0 && water && depth_m - reach_m < bed_unseen_depth_m(SEAWATER_OPTICS) {
+    if coverage.z > 0.0 && bed_shows {
         let level = refracted_beam(sun);
         let half_entry_m = 0.5 * (depth_m + reach_m) * level.xy / level.z;
         let uv = boat_sun_coverage_uv(vec3<f32>(reference_m + half_entry_m, frame.sun_and_water.w), sun);
@@ -162,7 +167,7 @@ fn bed_light_may_show(reference_m: vec2<f32>, radius_m: f32) -> bool {
         // one 255th of a texel at that level.
         shadow = inside && boat_sun_coverage(uv, spread_m) < 0.999;
     }
-    return caustics || shadow;
+    return caustics || kelp || shadow;
 }
 
 // One invocation per patch of vertices, which marks every band whose cells
@@ -218,6 +223,17 @@ fn bed_light_finish_draws() {
     );
 }
 
+// The beam that `bed_light_beam` follows to the bed.
+struct BedLightBeam {
+    landing_m: vec2<f32>,
+    // Where the beam that lands there crossed level water's surface, on the
+    // boats' coverage map, outside it where no boat shades the bed.
+    coverage_uv: vec2<f32>,
+    // The share of the beam the kelp's canopy passes where the beam crossed
+    // it.
+    canopy_lit: f32,
+};
+
 // Where the Sun's beam that reaches the bed at camera-relative `reference_m`
 // through level water lands through the drawn facet it entered, where its
 // caustics may show. Compromises: the view centre's tide, Sun and wind stand
@@ -229,16 +245,19 @@ fn bed_light_finish_draws() {
 // grid samples them below their wavelength. Filtering them by the cell wipes
 // the fine filaments such beds show. Without caustics only the wave grid
 // tilts the beam, a compromise: a boat's shadow then moves with the long
-// waves but not with the chop, whose focusing would make caustics. Then
-// where the beam that lands there crossed level water's surface, on the
-// boats' coverage map, outside it where no boat shades the bed.
-fn bed_light_landing_m(reference_m: vec2<f32>) -> vec4<f32> {
+// waves but not with the chop, whose focusing would make caustics.
+fn bed_light_beam(reference_m: vec2<f32>) -> BedLightBeam {
     let frame = bed_light_frame;
     let sun = frame.sun_and_water.xyz;
     let bed = baked_surface_cell(canonical_world_position(scene.camera_and_view_m.xy + reference_m));
     var depth_m = 0.0;
+    var kelp = 0.0;
+    var elevation_m = 0.0;
     if bed.valid {
-        depth_m = frame.sun_and_water.w - baked_height_at(bed).value;
+        let height = baked_height_at(bed);
+        elevation_m = height.elevation.value;
+        depth_m = frame.sun_and_water.w - elevation_m;
+        kelp = height.kelp;
     }
     // Deeper beams would also stretch cells across the whole map.
     let shows = depth_m > 0.0 && sun.z > 0.0 && depth_m < caustics_unseen_depth_m();
@@ -246,6 +265,7 @@ fn bed_light_landing_m(reference_m: vec2<f32>) -> vec4<f32> {
     let level = refracted_beam(sun);
     let entry_m = reference_m + depth_m * level.xy / level.z;
     var entered_m = entry_m;
+    var landed_beam = level;
     if shows || EVALUATE_ALL_BRANCHES {
         let sea_height_m = frame.waves.y;
         var gradient = vec2<f32>(0.0);
@@ -287,16 +307,35 @@ fn bed_light_landing_m(reference_m: vec2<f32>) -> vec4<f32> {
         let caustics = bed_light_gathers_caustics();
         landing_m = select(reference_m, moved_m, caustics);
         entered_m = select(entry_m - (moved_m - reference_m), entry_m, caustics);
+        landed_beam = select(level, beam, shows);
     }
     let boats = boat_shadow_frame.coverage.z > 0.0 && depth_m > 0.0 && sun.z > 0.0;
     let uv = boat_sun_coverage_uv(vec3<f32>(entered_m, frame.sun_and_water.w), sun);
-    return vec4<f32>(landing_m, select(vec2<f32>(-1.0), uv, boats));
+    // The beam that lands at `landing_m` entered `depth_m` along
+    // `landed_beam`, so it crossed the canopy where that beam rises through
+    // its depth. Compromises: the canopy floats as deep, and sways as far, as
+    // the bed's own kelp would; it sways by the excursion above the bed.
+    var canopy_lit = 1.0;
+    // Beds below the kelp's depths take none of its shadow, as in
+    // `lit_scene_surface`.
+    let canopy = kelp > 0.0 && -elevation_m < KELP_DEEPEST_M.y && depth_m > 0.0 && sun.z > 0.0;
+    // Kelp is drawn only with caustics (`BakedSurface::bake_kelp`).
+    if canopy || (bed_light_gathers_caustics() && EVALUATE_ALL_BRANCHES) {
+        let density = max(kelp - 1.0, 0.0);
+        let sway_m = kelp_hold(density) * kelp_excursion_m(reference_m, frame.waves.y, frame.waves.w, depth_m);
+        let drop_m = max(depth_m - kelp_depth_m(density), 0.0);
+        let crossing_m = landing_m + kelp_shadow_offset_m(landed_beam, drop_m) - sway_m;
+        let world_m = canonical_world_position(scene.camera_and_view_m.xy + crossing_m);
+        canopy_lit = select(1.0, 1.0 - baked_kelp_density(world_m), canopy);
+    }
+    return BedLightBeam(landing_m, select(vec2<f32>(-1.0), uv, boats), canopy_lit);
 }
 
 struct BedLightVertex {
     @builtin(position) position: vec4<f32>,
     @location(0) reference_m: vec2<f32>,
     @location(1) coverage_uv: vec2<f32>,
+    @location(2) canopy_lit: f32,
 };
 
 // A row of a band's cells as one strip, each vertex where its beam lands.
@@ -308,13 +347,19 @@ fn vertex_bed_light_strip(
     let rows = bed_light_band_rows();
     let row = rows * bed_light_bands[instance / rows] + instance % rows;
     let reference_m = bed_light_reference_m(vec2<u32>(vertex_index / 2u, row + (vertex_index & 1u)));
-    let landing = bed_light_landing_m(reference_m);
-    return BedLightVertex(vec4<f32>(2.0 * landing.xy / bed_light_map_extent_m(), 0.0, 1.0), reference_m, landing.zw);
+    let beam = bed_light_beam(reference_m);
+    return BedLightVertex(
+        vec4<f32>(2.0 * beam.landing_m / bed_light_map_extent_m(), 0.0, 1.0),
+        reference_m,
+        beam.coverage_uv,
+        beam.canopy_lit,
+    );
 }
 
 // Each cell adds its area over its landed area: the light per unit of level
 // water's that its beams bring where they land, then that light as the boats
-// leave it where its beam entered. Half-float blending
+// leave it where its beam entered and the kelp where it crossed the canopy.
+// Half-float blending
 // overflows past 65504, so a cell landing on a thousandth of its area, a
 // fold's line, loses its excess.
 @fragment
@@ -331,10 +376,10 @@ fn fragment_bed_light_strip(input: BedLightVertex) -> @location(0) vec4<f32> {
     }
     // Without caustics each cell keeps level water's light.
     let light = select(1.0, min(ratio, 1000.0), bed_light_gathers_caustics());
-    return vec4<f32>(light, lit * light, 0.0, 1.0);
+    return vec4<f32>(light, lit * input.canopy_lit * light, 0.0, 1.0);
 }
 
-// A band where neither caustics nor a boat's shadow show, as one quad.
+// A band where neither caustics nor a shadow show, as one quad.
 @vertex
 fn vertex_bed_light_level(
     @builtin(vertex_index) vertex_index: u32,

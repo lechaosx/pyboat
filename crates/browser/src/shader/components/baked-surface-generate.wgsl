@@ -13,8 +13,9 @@ struct BakedSurfaceFillRect {
 
 struct BakedSurfaceFill {
     rect_count: u32,
-    padding: u32,
-    more_padding: vec2<u32>,
+    // Whether the bake holds the kelp, which only scenes that draw it read.
+    kelp: u32,
+    padding: vec2<u32>,
     rects: array<BakedSurfaceFillRect, 16>,
 };
 
@@ -74,12 +75,17 @@ struct BakedSurfaceValues {
     // Premultiplied by the land ice amount, so it interpolates as a share.
     land_ice: LandIceDetail,
     sea_ice: SeaIceDetail,
+    kelp: KelpPose,
+    // Whether the climate lets kelp grow within shadow reach, then whether
+    // the texel holds the kelp in place of the land detail.
+    kelp_zone: bool,
+    holds_kelp: bool,
 };
 
 // The static surface at one position: terrain with land ice, the dry,
 // snowless, unseasoned land composition with the factors the scene applies
 // for wetness, snow, and seasons, the seabed's sand cover and ripples, the
-// land-ice detail, and the sea-ice detail.
+// land-ice detail, the sea-ice detail, and the kelp's rest pose.
 fn baked_surface_values_at(position_m: vec2<f32>, spacing_m: f32) -> BakedSurfaceValues {
     let circle_position = periodic_noise_circle_position_from_canonical(position_m);
     let bedrock = procedural_bedrock_sample_from_circle(position_m, circle_position);
@@ -124,7 +130,8 @@ fn baked_surface_values_at(position_m: vec2<f32>, spacing_m: f32) -> BakedSurfac
         maritime_scale * length(bedrock.cluster.gradient)
             + 1.7 * 180.0 * scene.inverse_world_size_m.y
     );
-    let holds_sea_ice = coldest_water_c - reach_c < -1.0 || EVALUATE_ALL_BRANCHES;
+    let freezes = coldest_water_c - reach_c < -1.0;
+    let holds_sea_ice = freezes || EVALUATE_ALL_BRANCHES;
     let ice_amount = select(0.0, clamp(iced.ice_amount, 0.0, 1.0), above_sea);
     let holds_land_ice = (ice_amount > 0.0 || EVALUATE_ALL_BRANCHES) && landscape_visibility.z > 0.0;
     var ice_micro = TerrainNoiseSample(0.0, vec2<f32>(0.0));
@@ -193,6 +200,35 @@ fn baked_surface_values_at(position_m: vec2<f32>, spacing_m: f32) -> BakedSurfac
     );
     values.lighting_gradient += ripples.gradient;
     values.unresolved_slope = length(vec2<f32>(values.unresolved_slope, ripples.unresolved_slope));
+    let warmest_water_c = water_temperature_c_at_season(climate, sign(climate.seasonal_latitude_factor))
+        + maritime_scale * bedrock.cluster.value;
+    // Texels whose stencil lies wholly below 3 m under sea level, where no
+    // tide falls, hold the kelp in the land detail's layer, which only land
+    // reads. The kelp thins toward that hold depth over its own shallow
+    // fringe's span, as it would toward its shallowest, so no depth contour
+    // cuts it, wherever the stencil's reach puts the hold depth at a bake
+    // level. Compromise: the fringe lies deeper than the kelp's own, from
+    // 3 m down on level beds and deeper on steep ones.
+    let kelp = baked_surface_fill.kelp != 0u;
+    let hold_depth_m = 3.0 + reach_m;
+    values.holds_kelp = kelp && -terrain.elevation_m > hold_depth_m;
+    let fringe_m = KELP_SHALLOWEST_M.y - KELP_SHALLOWEST_M.x;
+    let suited = select(
+        0.0,
+        kelp_suitability(-terrain.elevation_m, 1.0 - values.sand_cover, warmest_water_c, freezes)
+            * smoothstep(hold_depth_m, hold_depth_m + fringe_m, -terrain.elevation_m),
+        values.holds_kelp,
+    );
+    // The water warms and cools by at most `reach_c` over the stencil's reach.
+    let zone_c = reach_c * (1.0 + KELP_SHADOW_REACH_M / stencil_reach_m);
+    values.kelp_zone = kelp && kelp_climate(warmest_water_c - zone_c, coldest_water_c + zone_c < -1.0) > 0.0;
+    if suited > 0.0 || (kelp && EVALUATE_ALL_BRANCHES) {
+        // Kelp streams with the waves that cross the bed. Compromise: the
+        // climate's waves stand in for the present waves and the current.
+        let depth_m = max(-terrain.elevation_m, 0.25);
+        let direction = sand_ripple_wave_direction(depth_m, terrain.material_gradient, sand_ripples(depth_m).z);
+        values.kelp = kelp_rest_pose(position_m, direction, suited, spacing_m);
+    }
     values.detail_gradient = surface.detail_gradient;
     values.land_ice_amount = ice_amount;
     return values;
@@ -212,7 +248,12 @@ fn generate_baked_surface(@builtin(global_invocation_id) invocation_id: vec3<u32
     }
     initialize_baked_surface_generation(texel.position_m, texel.spacing_m);
     let values = baked_surface_values_at(texel.position_m, texel.spacing_m);
-    textureStore(baked_height_output, texel.slot, texel.level, values.height);
+    textureStore(
+        baked_height_output,
+        texel.slot,
+        texel.level,
+        vec4<f32>(values.height.xyz, kelp_zone_density(values.kelp_zone, values.kelp.density)),
+    );
     let layer = BAKED_SURFACE_COLOR_LAYERS * texel.level;
     textureStore(
         baked_color_output,
@@ -220,16 +261,20 @@ fn generate_baked_surface(@builtin(global_invocation_id) invocation_id: vec3<u32
         layer,
         vec4<f32>(values.color, sqrt(clamp(values.unresolved_slope / BAKED_DETAIL_GRADIENT_RANGE, 0.0, 1.0))),
     );
-    textureStore(
-        baked_color_output,
-        texel.slot,
-        layer + 1u,
-        vec4<f32>(
+    var detail_or_kelp = vec4<f32>(
             encode_detail_gradient(values.detail_gradient, BAKED_DETAIL_GRADIENT_RANGE),
             values.wettable_share,
             values.surface_grade,
-        ),
     );
+    if values.holds_kelp {
+        detail_or_kelp = vec4<f32>(
+            values.kelp.density,
+            values.kelp.cover,
+            0.5 + 0.5 * values.kelp.brightness,
+            values.kelp.under,
+        );
+    }
+    textureStore(baked_color_output, texel.slot, layer + 1u, detail_or_kelp);
     // Texels whose land ice amount stores as nonzero hold its detail in place
     // of the autumn colour change, which they give up: land ice forms only
     // 11 °C colder in annual mean than autumn colour shows.

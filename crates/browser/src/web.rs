@@ -894,6 +894,7 @@ pub fn playground_scene_uniforms(
     field_grid_history: &mut PlaygroundFieldGridHistory,
     wave_detail: &str,
     material_detail: &str,
+    caustics: &str,
 ) -> Result<PlaygroundSceneFrame, JsValue> {
     let detail = |name| {
         crate::GraphicsQuality::parse(name)
@@ -901,6 +902,8 @@ pub fn playground_scene_uniforms(
     };
     let wave_tile_layers = detail(wave_detail)?.wave_tile_layers();
     let material_micro_octaves = detail(material_detail)?.material_micro_octaves();
+    let caustics =
+        crate::Caustics::parse(caustics).ok_or_else(|| JsValue::from_str("unknown caustics"))?;
     let geometry = WorldGeometry::new(f64::from(world_width_m), f64::from(world_height_m))
         .map_err(|error| JsValue::from_str(&error.to_string()))?;
     let row = |values: &[f32]| -> Result<[f32; 4], JsValue> {
@@ -957,6 +960,7 @@ pub fn playground_scene_uniforms(
             .0
             .frame(geometry, match_seed, [camera_x_m, camera_y_m], view_size_m);
     let pixel_footprint_m = visual_pixel_footprint_m(view_height_m, scene_height_px);
+    baked_surface.0.bake_kelp(caustics.draws_kelp());
     let baked_surface_frame = baked_surface.0.frame(
         geometry,
         match_seed,
@@ -1047,6 +1051,8 @@ pub fn playground_scene_uniforms(
         baked_surface_grid_m: baked_surface_frame.grid_m,
         baked_surface_texels: baked_surface_frame.texels,
         baked_surface_level: baked_surface_frame.level,
+        baked_surface_other_grid_m: baked_surface_frame.other_grid_m,
+        baked_surface_other_texels: baked_surface_frame.other_texels,
         ocean_swell_clock: waves.swell_clock,
         ocean_swell_knots: waves.swell_knots,
         ocean_wave_band_rotations: waves.band_rotations,
@@ -1181,6 +1187,8 @@ struct SceneUniforms {
     baked_surface_grid_m: [f32; 4],
     baked_surface_texels: [u32; 4],
     baked_surface_level: [u32; 4],
+    baked_surface_other_grid_m: [f32; 4],
+    baked_surface_other_texels: [u32; 4],
     ocean_swell_clock: [f32; 4],
     ocean_swell_knots: [[f32; 4]; 30],
     ocean_wave_band_rotations: [[f32; 4]; OCEAN_WAVE_BAND_ROTATION_ROWS],
@@ -2426,6 +2434,7 @@ impl Renderer {
             },
         );
         let baked_surface_frame = if self.bake_memory_bytes.is_some() {
+            self.baked_surface.bake_kelp(caustics.draws_kelp());
             self.baked_surface.frame(
                 world_geometry,
                 match_seed,
@@ -2536,6 +2545,8 @@ impl Renderer {
                 baked_surface_grid_m: baked_surface_frame.grid_m,
                 baked_surface_texels: baked_surface_frame.texels,
                 baked_surface_level: baked_surface_frame.level,
+                baked_surface_other_grid_m: baked_surface_frame.other_grid_m,
+                baked_surface_other_texels: baked_surface_frame.other_texels,
                 ocean_swell_clock: waves.swell_clock,
                 ocean_swell_knots: waves.swell_knots,
                 ocean_wave_band_rotations: waves.band_rotations,

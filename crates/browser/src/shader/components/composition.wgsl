@@ -96,6 +96,8 @@ struct SceneSurface {
     sand_cover: f32,
     slope: f32,
     bed_unresolved_slope: f32,
+    // The baked `kelp_zone_density`, none where composed directly.
+    kelp: f32,
 };
 
 fn composed_scene_surface(
@@ -184,6 +186,7 @@ fn composed_scene_surface(
         factors.sand_cover,
         length(terrain.gradient),
         lit_unresolved_slope(terrain, factors.unresolved_slope),
+        0.0,
     );
 }
 
@@ -543,10 +546,11 @@ fn caustics_unseen_depth_m() -> f32 {
 }
 
 // The Sun's light on the bed `depth_m` beneath `receiver_m` where
-// `bed_shows`, per unit of level water's, as the boats leave it and the
-// drawn waves focus it, then the share the boats leave in the column above
-// it toward `view`, where the beam enters through the drawn `surface`. The
-// bed-light map holds the bed's light. Compromises: in the column, and for
+// `bed_shows`, per unit of level water's, as the boats, and where `kelp`
+// grows the kelp, leave it and the drawn waves focus it, then the share the
+// boats leave in the column above it toward `view`, where the beam enters
+// through the drawn `surface`. The bed-light map holds the bed's light.
+// Compromises: in the column, and for
 // the spread on the bed, the pixel's own facet stands in for the one the beam
 // entered through, and the 531.2 nm band, nearest the eye's luminous peak,
 // sets the scattering and the column's attenuation for every band.
@@ -558,6 +562,7 @@ fn underwater_sun_boat_shadow(
     sun: vec3<f32>,
     view: vec3<f32>,
     surface: TerrainSurface,
+    kelp: bool,
 ) -> vec2<f32> {
     var shadow = vec2<f32>(1.0);
     let boats = boat_shadow_frame.coverage.z > 0.0;
@@ -585,16 +590,17 @@ fn underwater_sun_boat_shadow(
                 * (1.0 / PARTICLE_BACKSCATTERED_SHARE - 1.0);
         let uv = boat_sun_coverage_uv(receiver_m + vec3<f32>(depth_m * beam.xy / mu, 0.0), sun);
         let covered = boats && bed_shows && all(uv > vec2<f32>(0.0)) && all(uv < vec2<f32>(1.0));
+        let shaded = covered || kelp;
         let waves_m = waves * depth_m;
         let path_m = depth_m / mu;
         let wide = (1.0 - PARTICLE_PEAK_SHARE) * forward * path_m;
         let kept = exp(-wide);
         let sharp_variance = waves_m * waves_m
             + PARTICLE_PEAK_SHARE * forward * PARTICLE_PEAK_ANGLE_SQUARED / 6.0 * path_m * path_m * path_m;
-        // The map holds the beam's light on the bed as the boats leave it and
-        // the drawn waves focus it.
+        // The map holds the beam's light on the bed as the boats and the kelp
+        // leave it and the drawn waves focus it.
         let caustics = mapped && depth_m < caustics_unseen_depth_m() && bed_light_shows_caustics();
-        let read = mapped && (covered || caustics);
+        let read = mapped && (shaded || caustics);
         if read || EVALUATE_ALL_BRANCHES {
             // Only the beam the particles leave within their forward peak
             // keeps its caustics and the shadow's edge, spread as that beam is
@@ -604,13 +610,13 @@ fn underwater_sun_boat_shadow(
             let disc_m = 0.5 * 0.00465 * sun.z / (n * mu) / (mu * mu) * depth_m;
             let focused = bed_sunlight(receiver_m.xy, sqrt(sharp_variance + disc_m * disc_m)).y;
             // Light they scatter beyond it loses its caustics, so it keeps
-            // the boats' cover of the light over its spread.
+            // the shadows' cover of the light over its spread.
             var spread = 1.0;
-            if covered || EVALUATE_ALL_BRANCHES {
+            if shaded || EVALUATE_ALL_BRANCHES {
                 let wide_variance = PARTICLE_WIDE_ANGLE_SQUARED / 6.0 * path_m * path_m
                     * select(1.0, wide / (1.0 - kept), wide > 1e-4);
                 let light = bed_sunlight(receiver_m.xy, sqrt(sharp_variance + wide_variance));
-                spread = select(1.0, light.y / max(light.x, 1e-6), covered);
+                spread = select(1.0, light.y / max(light.x, 1e-6), shaded);
             }
             shadow.x = select(1.0, mix(spread, focused, kept), read);
         }
@@ -849,6 +855,15 @@ fn lit_scene_surface(
             water_shows_bed(depth_m, inherent),
             stirred,
         );
+        // A canopy shades the bed beneath and beside it where the bake marks
+        // that the climate lets kelp grow within shadow reach. Compromise,
+        // sparing the deeper beds the water shows the shadow's reads: only
+        // beds within the kelp's depths take its shadow, which ends where the
+        // bed beside a canopy drops below them.
+        let kelp_zone = -scene_surface.elevation_m < KELP_DEEPEST_M.y && scene_surface.kelp > 0.0;
+        let kelp_density = max(scene_surface.kelp - 1.0, 0.0);
+        // Kelp is drawn only with caustics; otherwise the bake holds none.
+        let drawn = kelp_drawn();
         let sun_shadow = underwater_sun_boat_shadow(
             receiver_m,
             depth_m,
@@ -857,6 +872,7 @@ fn lit_scene_surface(
             surface_direct_light.sun_direction,
             view,
             surface,
+            kelp_zone,
         );
         if bed_shows || EVALUATE_ALL_BRANCHES {
             bed_light = select(
@@ -864,6 +880,31 @@ fn lit_scene_surface(
                 bed_relief_light(scene_surface, surface_direct_light),
                 bed_shows,
             );
+        }
+        // The bed-light map holds the canopy's shadow on the Sun's beam. The
+        // canopy above the bed hides about half its sky. Compromises: the
+        // Moon's beam takes the canopy straight above the bed, and the column
+        // takes no shadow from it.
+        if (bed_shows && kelp_zone) || (drawn && EVALUATE_ALL_BRANCHES) {
+            bed_light = select(
+                bed_light,
+                bed_light * vec3<f32>(1.0 - 0.5 * kelp_density, 1.0, 1.0 - kelp_density),
+                bed_shows && kelp_zone,
+            );
+        }
+        // The canopy is read straight beneath the pixel, as the bed is, ahead
+        // of the water's body, so that only its pose stays live across it.
+        var canopy = KelpPose(0.0, 0.0, 0.0, 0.0);
+        if kelp_density > 0.0 || (drawn && EVALUATE_ALL_BRANCHES) {
+            let sea = sampled_wave_forcing.sea;
+            let sway_m = kelp_hold(kelp_density) * kelp_excursion_m(
+                camera_relative_position_m(position_m),
+                4.0 * sqrt(sea.variance_m2),
+                sea.peak_wavenumber_per_m,
+                sampled_wave_forcing.water_depth_m,
+            );
+            let layer = baked_kelp_layer(position_m - sway_m);
+            canopy = KelpPose(layer.x, select(0.0, layer.y, kelp_density > 0.0), 2.0 * layer.z - 1.0, layer.w);
         }
         let visibility = water_material_color_visibility()
             * vec3<f32>(1.0, effect_feature_visibility().y, 1.0);
@@ -900,6 +941,34 @@ fn lit_scene_surface(
                 sun_shadow.x,
             );
         }
+        if canopy.cover > 0.0 || (drawn && EVALUATE_ALL_BRANCHES) {
+            let canopy_depth_m = min(kelp_depth_m(canopy.density), max(depth_m - 0.1, 0.02));
+            // The brown cover's sourced albedo, varied by blade and patch
+            // (placeholder).
+            let kelp_albedo = linear_material_color(SUBTIDAL_BIOTA_COLOR) * (1.0 + canopy.brightness);
+            // Lower blades showing between the top ones lie in their shade,
+            // which covers about the top layer's share of the sky and the
+            // beams; the mat's density stands in for that share. Compromise:
+            // under a boat the kelp takes the column's share of the Sun's
+            // beam.
+            let shade = canopy.under * smoothstep(0.2, 0.9, canopy.density);
+            let kelp_light = vec3<f32>(1.0 - 0.5 * shade, (1.0 - shade) * sun_shadow.y, 1.0 - shade);
+            let kelp = kelp_body_response(
+                kelp_albedo,
+                canopy_depth_m,
+                view_transmittance,
+                view.z,
+                light_z,
+                visibility.xy,
+                kelp_light,
+                sun_shadow.y,
+            );
+            body = WaterBodyResponse(
+                mix(body.diffuse, kelp.diffuse, canopy.cover),
+                mix(body.sun, kelp.sun, canopy.cover),
+                mix(body.moon, kelp.moon, canopy.cover),
+            );
+        }
         response = water_surface_response(
             body,
             surface,
@@ -927,6 +996,32 @@ fn lit_scene_surface(
     ) + max(contribution.x, contribution.y) * lightning_scene_light(
         surface_direct_light, scene_surface, response.bounce, view, illumination)
         + lantern_scene_light(surface_direct_light, scene_surface, albedo, view, illumination);
+}
+
+// The surface water's horizontal excursion at camera-relative `relative_m`
+// under a wind sea of deep-water significant height `sea_height_m` and peak
+// wavenumber `peak_wavenumber_per_m` over water `depth_m` deep: the wave
+// grid's deep-water excursion, scaled by the depth limit as the scene scales
+// the grid's heights, and by coth kh, which linear theory gives the surface's
+// excursion over water of finite depth h, at the peak, with kh by Eckart's
+// approximation. Compromises: every band takes the peak's depth factor; the
+// bands the scene sums per pixel are left out; and while the grid holds none
+// of the sea's bands nothing moves.
+fn kelp_excursion_m(
+    relative_m: vec2<f32>,
+    sea_height_m: f32,
+    peak_wavenumber_per_m: f32,
+    depth_m: f32,
+) -> vec2<f32> {
+    let held = wave_grid_bands() > 0;
+    if !held && !EVALUATE_ALL_BRANCHES {
+        return vec2<f32>(0.0);
+    }
+    let depth_scale = depth_limited_height_m(sea_height_m, depth_m) / max(sea_height_m, 1.0e-6);
+    let deep_kh = peak_wavenumber_per_m * max(depth_m, 0.05);
+    let kh = deep_kh / sqrt(tanh(deep_kh));
+    let excursion_m = depth_scale / tanh(kh) * wave_grid_excursion_m(relative_m);
+    return select(vec2<f32>(0.0), excursion_m, held);
 }
 
 // The optics of water holding `sediment_g_m3` of fine sediment stirred from a

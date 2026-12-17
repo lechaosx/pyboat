@@ -33,6 +33,9 @@ const LONGEST_TILE_WAVELENGTH_M: f64 = 25.5;
 /// Hides the water surface's reflection, whose glint sparkles where a tier's
 /// resolved waves put them; their mean reflection is tier-independent.
 const WITHOUT_SURFACE_REFLECTION: [&str; 2] = ["--water-material-colors", "1,1,0,0"];
+/// Turns caustics off, and with them the kelp they draw: kelp is a High-only
+/// feature, so the tier comparison leaves it out with its caustics.
+const WITHOUT_CAUSTICS_OR_KELP: [&str; 2] = ["--caustics", "off"];
 /// Removes every material color except the water body, leaving land, ice, and
 /// the bed beneath water, which takes the land's colors, black.
 const WATER_ONLY: [&str; 6] = [
@@ -258,7 +261,7 @@ fn lower_tiers_keep_shorelines_shallow_water_and_the_sea_ice_edge() {
         summer_ice_edge,
         moonlit_coast(),
     ] {
-        let high = capture_water(&view, &[]);
+        let high = capture_water(&view, &WITHOUT_CAUSTICS_OR_KELP);
         for quality in LOWER_TIERS {
             let comparison = compare_water(&high, &capture_water(&view, &["--quality", quality]));
             assert!(
@@ -271,7 +274,14 @@ fn lower_tiers_keep_shorelines_shallow_water_and_the_sea_ice_edge() {
         // terrain octaves would remove them.
         let without_coastal_relief = compare_water(
             &high,
-            &capture_water(&view, &["--landscape-visibility", "0,1,1,1"]),
+            &capture_water(
+                &view,
+                &[
+                    &WITHOUT_CAUSTICS_OR_KELP[..],
+                    &["--landscape-visibility", "0,1,1,1"],
+                ]
+                .concat(),
+            ),
         );
         assert!(
             !without_coastal_relief.matches(),

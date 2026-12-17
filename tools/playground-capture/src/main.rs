@@ -169,6 +169,8 @@ struct SceneUniforms {
     baked_surface_grid_m: [f32; 4],
     baked_surface_texels: [u32; 4],
     baked_surface_level: [u32; 4],
+    baked_surface_other_grid_m: [f32; 4],
+    baked_surface_other_texels: [u32; 4],
     ocean_swell_clock: [f32; 4],
     ocean_swell_knots: [[f32; 4]; 30],
     ocean_wave_band_rotations: [[f32; 4]; OCEAN_WAVE_BAND_ROTATION_ROWS],
@@ -1721,6 +1723,21 @@ fn parse_diagnostic(value: &str) -> Result<ShaderSelection, String> {
             value,
             "lighting_model_regressions",
             &[("LIGHTING_MODEL_REGRESSION_OUTPUT", 49.0)],
+        ),
+        "lighting_kelp_placement" => diagnostic(
+            value,
+            "lighting_model_regressions",
+            &[("LIGHTING_MODEL_REGRESSION_OUTPUT", 65.0)],
+        ),
+        "lighting_kelp_shadow_offset" => diagnostic(
+            value,
+            "lighting_model_regressions",
+            &[("LIGHTING_MODEL_REGRESSION_OUTPUT", 66.0)],
+        ),
+        "lighting_wave_excursion" => diagnostic(
+            value,
+            "lighting_model_regressions",
+            &[("LIGHTING_MODEL_REGRESSION_OUTPUT", 64.0)],
         ),
         "lighting_rock_cover" => diagnostic(
             value,
@@ -3368,6 +3385,7 @@ fn capture_baked_surface_frame(
         ),
         options.view_height_m,
     ];
+    baked_surface.bake_kelp(options.detail.caustics.draws_kelp());
     Ok(if rebake {
         baked_surface.frame_rebaking_budget(
             world_geometry,
@@ -3513,6 +3531,8 @@ fn scene_uniforms(
         baked_surface_grid_m: baked_surface.grid_m,
         baked_surface_texels: baked_surface.texels,
         baked_surface_level: baked_surface.level,
+        baked_surface_other_grid_m: baked_surface.other_grid_m,
+        baked_surface_other_texels: baked_surface.other_texels,
         ocean_swell_clock: waves.swell_clock,
         ocean_swell_knots: waves.swell_knots,
         ocean_wave_band_rotations: waves.band_rotations,

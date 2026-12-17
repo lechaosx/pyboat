@@ -1,6 +1,6 @@
 //! The drawn waves focus the Sun's beam on a bed the clear water shows into
-//! caustics, without adding or losing light, and the boats' shadow on the
-//! bed takes that light on every caustics setting.
+//! caustics, without adding or losing light. The boats' shadow on the bed
+//! takes that light on every caustics setting, the kelp's with caustics.
 
 use std::{
     fs,
@@ -9,7 +9,7 @@ use std::{
 };
 
 /// The Sun's light on the bed per unit of level water's, then that light as
-/// the boats leave it, over the bed-light map of a production view `width`
+/// the boats and the kelp leave it, over the bed-light map of a production view `width`
 /// pixels wide at 16:9, `view_height_m` tall about `camera_m`, with
 /// `caustics` and `boat_m`'s boat.
 fn bed_light(
@@ -179,5 +179,36 @@ fn a_boats_shadow_takes_the_light_on_the_bed_on_every_caustics_setting() {
             open.iter().all(|&[light, left]| light == left),
             "{caustics}: light lost without boats"
         );
+    }
+}
+
+/// Floating kelp over cool rock, the Sun 30° high: with caustics its dense
+/// mat leaves the bed beneath it under half the Sun's light; without them no
+/// kelp is drawn, so none of the light is lost.
+#[test]
+fn the_kelps_shadow_takes_the_light_on_the_bed_only_with_caustics() {
+    for caustics in ["off", "soft", "detailed"] {
+        let light = bed_light(
+            "kelp",
+            960,
+            [2_066.0, -21_355.0],
+            15.0,
+            439_200.0,
+            caustics,
+            None,
+        );
+        let darkest = light
+            .iter()
+            .filter(|&&[light, _]| light > 0.5)
+            .map(|&[light, left]| left / light)
+            .fold(f32::INFINITY, f32::min);
+        if caustics == "off" {
+            assert!(
+                light.iter().all(|&[light, left]| light == left),
+                "off: darkest share left {darkest}"
+            );
+        } else {
+            assert!(darkest < 0.5, "{caustics}: darkest share left {darkest}");
+        }
     }
 }

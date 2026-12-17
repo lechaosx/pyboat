@@ -1874,6 +1874,7 @@ function updateUniforms(
     fieldGridHistory,
     graphicsQualities[Math.round(state.graphicsWaves)]!,
     graphicsQualities[Math.round(state.graphicsMaterial)]!,
+    causticsLevels[Math.round(state.graphicsCaustics)]!,
   );
   sceneUniforms = frame.uniforms;
   fieldGrids = frame.field_grids;
