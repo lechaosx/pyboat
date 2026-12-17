@@ -1,6 +1,8 @@
 //! The seabed's mobility follows the wind climate's waves, and the sediment
 //! they stir from it follows the bed's cover, the waves' stress on it and
 //! what it holds. The shore's rock covers follow the tide and the waves.
+//! Kelp grows where its bed suits it, sways by the surface water's
+//! excursion and shades the bed where the refracted beam crossed it.
 
 use std::{
     fs,
@@ -678,5 +680,99 @@ fn rock_takes_its_cover_by_height_on_the_shore() {
         "rock 20 m above high water: {:?}, bare {:?}",
         pixels[3],
         pixels[7],
+    );
+}
+
+/// Kelp grows only on rock within its depths under water that is cool but
+/// does not freeze: the density of its rest pose is zero shallower than
+/// 2.5 m, deeper than 24 m, on sand, under water whose warmest season passes
+/// 22 °C, and where the water freezes, wherever its mat lies; and some of
+/// the canopy covers cool rock 8 m deep.
+#[test]
+fn kelp_grows_only_on_cool_rock_within_its_depths() {
+    let width = 241;
+    let rgba = capture_rgba(
+        "kelp-placement",
+        &[
+            "--diagnostic",
+            "lighting_kelp_placement",
+            "--width",
+            &width.to_string(),
+            "--height",
+            "6",
+        ],
+    );
+    let density: Vec<f64> = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|pixel| srgb_channel_to_linear(pixel[0]))
+        .collect();
+    let row = |index: usize| &density[index * width..(index + 1) * width];
+    for (column, &share) in row(0).iter().enumerate().take(26) {
+        assert_eq!(
+            share,
+            0.0,
+            "kelp {share} on rock {} m deep",
+            0.1 * column as f64
+        );
+    }
+    for (index, case) in [
+        (2, "on sand 8 m deep"),
+        (3, "under water warmer than 22 °C"),
+        (4, "where the water freezes"),
+        (5, "deeper than 24 m"),
+    ] {
+        assert!(
+            row(index).iter().all(|&share| share == 0.0),
+            "kelp {case}: {:?}",
+            row(index)
+        );
+    }
+    let covered = row(1).iter().filter(|&&share| share > 0.0).count();
+    assert!(
+        covered >= width / 5,
+        "kelp covers {covered} of {width} points on cool rock 8 m deep"
+    );
+}
+
+/// Kelp shades the bed where the Sun's beam crossed it: under level water,
+/// a canopy 10 m above the bed lies 10 tan θ_w m toward the Sun's azimuth,
+/// where sin θ_w = sin θ_a / 1.34 for the Sun's zenith angle θ_a in air,
+/// within the diagnostic's millimetre, with the Sun 30° and 60° high.
+#[test]
+fn kelp_shadows_lie_along_the_refracted_beam() {
+    let rows = sixteen_bit_pixels("lighting_kelp_shadow_offset", 2, 2);
+    for (column, height_deg) in [(0, 30.0_f64), (1, 60.0)] {
+        let refracted = ((90.0 - height_deg).to_radians().sin() / 1.34).asin();
+        let reach_m = 10.0 * refracted.tan();
+        let azimuth = 40.0_f64.to_radians();
+        for (row, expected_m) in [(0, reach_m * azimuth.cos()), (1, reach_m * azimuth.sin())] {
+            let offset_m = (rows[row][column] - 32768.0) / 1000.0;
+            assert!(
+                (offset_m - expected_m).abs() <= 0.0015,
+                "Sun {height_deg}° high: offset {offset_m} m, expected {expected_m} m",
+            );
+        }
+    }
+}
+
+/// The surface water's excursion that the wave grid holds follows linear
+/// theory: in deep water each mode moves the surface water horizontally as
+/// far as it lifts it, so over many points of the wind climate's median sea
+/// the excursion's mean square matches the height's within 5%.
+#[test]
+fn the_wave_grid_holds_linear_theorys_surface_excursion() {
+    let rows = sixteen_bit_pixels("lighting_wave_excursion", 192, 64);
+    let (mut heights, mut excursions) = (0.0, 0.0);
+    for row in &rows {
+        for pair in row.as_chunks::<2>().0 {
+            heights += ((pair[0] - 32768.0) / 10000.0).powi(2);
+            excursions += ((pair[1] - 32768.0) / 10000.0).powi(2);
+        }
+    }
+    assert!(
+        (excursions / heights - 1.0).abs() <= 0.05,
+        "mean square excursion {excursions}, height {heights}, summed over points",
     );
 }

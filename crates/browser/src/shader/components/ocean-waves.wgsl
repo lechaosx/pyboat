@@ -169,14 +169,17 @@ var<private> sampled_wave_height_m: f32 = 0.0;
 var<private> sampled_water_slope_covariance: vec3<f32> = vec3<f32>(0.0);
 
 // Sums over wave modes: the surface's height above still water and its
-// quadrature, their gradients, then the mean squares along x and y and the
-// covariance of the slope.
+// quadrature, their gradients, the mean squares along x and y and the
+// covariance of the slope, then the surface water's horizontal excursion in
+// deep water, which linear theory gives each mode as its gradient over its
+// wavenumber.
 struct WaveSums {
     displacement_m: f32,
     quadrature_m: f32,
     gradient: vec2<f32>,
     quadrature_gradient: vec2<f32>,
     slope_covariance: vec3<f32>,
+    excursion_m: vec2<f32>,
 };
 
 // The first table band the wind sea's gameplay window reaches.
@@ -236,7 +239,7 @@ fn wind_sea_band_sums(
     let direction_position = (wind_angle - rotation) / spacing;
     let nearest = floor(direction_position);
     let offset = direction_position - nearest;
-    var sums = WaveSums(0.0, 0.0, vec2<f32>(0.0), vec2<f32>(0.0), vec3<f32>(0.0));
+    var sums = WaveSums(0.0, 0.0, vec2<f32>(0.0), vec2<f32>(0.0), vec3<f32>(0.0), vec2<f32>(0.0));
     var band_weight = 0.0;
     for (var direction = 0u; direction < WAVE_VISITED_DIRECTIONS; direction++) {
         let step = f32(direction) + 1.0 - 0.5 * f32(WAVE_VISITED_DIRECTIONS);
@@ -253,6 +256,7 @@ fn wind_sea_band_sums(
         sums.displacement_m += amplitude * cosine;
         sums.quadrature_m += amplitude * sine;
         sums.gradient -= amplitude * sine * mode.xy;
+        sums.excursion_m -= amplitude * sine / mode.z * mode.xy;
         sums.quadrature_gradient += amplitude * cosine * mode.xy;
         sums.slope_covariance += amplitude * amplitude
             * vec3<f32>(mode.xy * mode.xy, mode.x * mode.y);
@@ -266,6 +270,7 @@ fn wind_sea_band_sums(
         scale * sums.gradient,
         scale * sums.quadrature_gradient,
         0.5 * squared_scale * depth_scale * depth_scale * sums.slope_covariance,
+        scale * sums.excursion_m,
     );
 }
 
@@ -316,7 +321,7 @@ fn physical_water_wave_sample_from_surface(
     // pipelines read the grid and sum its bands per pixel too, as play does in
     // one view or another.
     let grid_bands = wave_grid_bands();
-    var grid = WaveSums(0.0, 0.0, vec2<f32>(0.0), vec2<f32>(0.0), vec3<f32>(0.0));
+    var grid = WaveSums(0.0, 0.0, vec2<f32>(0.0), vec2<f32>(0.0), vec3<f32>(0.0), vec2<f32>(0.0));
     if grid_bands > 0 || EVALUATE_ALL_BRANCHES {
         let taps = wave_grid_sums(relative_m);
         if grid_bands > 0 {

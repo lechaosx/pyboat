@@ -9,7 +9,10 @@
 // change and land ice amount; the sea-ice plate noises with their relief
 // gradient, wherever the coldest season freezes the water; and the terrain
 // slope that lights the surface, less the elevation's, with the sand cover
-// and the share of the wettable ground that is sand or intertidal ground.
+// and the share of the wettable ground that is sand or intertidal ground;
+// and on texels whose stencil lies below the astronomical tide's low water,
+// the kelp's rest pose, its brightness encoded from -1 to 1, in place of
+// the land detail.
 // The scene applies
 // tide, sea-ice cover, slabs, and fractures, snow, seasons, water, and
 // lighting per pixel.
@@ -18,6 +21,8 @@
 // relative to the camera, then its spacing; `scene.baked_surface_texels` is
 // that texel's toroidal slot, then the valid extent; `scene.baked_surface_level.x`
 // is the level. Positions outside the valid extent compose the surface directly.
+// `scene.baked_surface_other_grid_m` and `scene.baked_surface_other_texels`
+// hold the other level's rows, whose level is `scene.baked_surface_level.y`.
 @group(0) @binding(5)
 var baked_height: texture_2d_array<f32>;
 @group(0) @binding(6)
@@ -37,13 +42,16 @@ struct BakedSurfaceCell {
 };
 
 fn baked_surface_cell(position_m: vec2<f32>) -> BakedSurfaceCell {
-    let grid = scene.baked_surface_grid_m;
-    let extent = vec2<f32>(scene.baked_surface_texels.zw);
+    return baked_level_cell(position_m, scene.baked_surface_grid_m, scene.baked_surface_texels);
+}
+
+fn baked_level_cell(position_m: vec2<f32>, grid: vec4<f32>, texels: vec4<u32>) -> BakedSurfaceCell {
+    let extent = vec2<f32>(texels.zw);
     let size = textureDimensions(baked_height).xy;
     let texel_position = (camera_relative_position_m(position_m) - grid.xy) / grid.zw;
     let texel = floor(texel_position);
     let cell = vec2<u32>(clamp(texel, vec2<f32>(0.0), max(extent - 2.0, vec2<f32>(0.0))));
-    let lower = (scene.baked_surface_texels.xy + cell) % size;
+    let lower = (texels.xy + cell) % size;
     return BakedSurfaceCell(
         all(texel >= vec2<f32>(0.0)) && all(texel + 1.0 < extent),
         lower,
@@ -78,8 +86,14 @@ fn baked_bilinear(corners: BakedCorners, fraction: vec2<f32>) -> vec4<f32> {
 }
 
 // Elevation by bicubic Hermite reconstruction from the baked slopes, with the
-// cross derivative estimated from their differences across the cell.
-fn baked_height_at(cell: BakedSurfaceCell) -> TerrainNoiseSample {
+// cross derivative estimated from their differences across the cell, then
+// the kelp's `kelp_zone_density`.
+struct BakedHeight {
+    elevation: TerrainNoiseSample,
+    kelp: f32,
+};
+
+fn baked_height_at(cell: BakedSurfaceCell) -> BakedHeight {
     let height = baked_corners(baked_height, cell, scene.baked_surface_level.x);
     let cross = 0.25 * (
         (height.upper_left.y - height.lower_left.y + height.upper_right.y - height.lower_right.y)
@@ -101,7 +115,7 @@ fn baked_height_at(cell: BakedSurfaceCell) -> TerrainNoiseSample {
     // so the Hermite derivative would draw false contours; across an ice shore
     // a cell also spans a cliff that no pixel shows.
     elevation.gradient = interpolated.yz;
-    return elevation;
+    return BakedHeight(elevation, interpolated.w);
 }
 
 struct BakedLand {
@@ -170,6 +184,44 @@ fn baked_land_at(cell: BakedSurfaceCell, color: vec4<f32>) -> BakedLand {
     );
 }
 
+// The kelp's rest pose at `position_m`, from the read level, else from the
+// other level; none outside both, nor in a cell with a corner whose
+// `kelp_zone_density` holds no density: texels whose stencil reaches above
+// 3 m below sea level hold the land detail in the kelp's place. Compromise:
+// the mat loses the cells at its edges, where it is thinnest.
+fn baked_kelp_layer(position_m: vec2<f32>) -> vec4<f32> {
+    var cell = baked_surface_cell(position_m);
+    var level = scene.baked_surface_level.x;
+    if !cell.valid {
+        cell = baked_level_cell(position_m, scene.baked_surface_other_grid_m, scene.baked_surface_other_texels);
+        level = scene.baked_surface_level.y;
+    }
+    if !cell.valid {
+        return vec4<f32>(0.0);
+    }
+    let layer = BAKED_SURFACE_COLOR_LAYERS * level + 1u;
+    let zone = baked_corners(baked_height, cell, level);
+    let kelp = min(min(zone.lower_left.w, zone.lower_right.w), min(zone.upper_left.w, zone.upper_right.w)) > 1.0;
+    let pose = baked_bilinear(baked_corners(baked_color, cell, layer), cell.fraction);
+    return select(vec4<f32>(0.0, 0.0, 0.5, 0.0), pose, kelp);
+}
+
+// The kelp's density at `position_m` from the height layer's
+// `kelp_zone_density`, from the read level, else from the other level; none
+// outside both.
+fn baked_kelp_density(position_m: vec2<f32>) -> f32 {
+    var cell = baked_surface_cell(position_m);
+    var level = scene.baked_surface_level.x;
+    if !cell.valid {
+        cell = baked_level_cell(position_m, scene.baked_surface_other_grid_m, scene.baked_surface_other_texels);
+        level = scene.baked_surface_level.y;
+    }
+    if !cell.valid {
+        return 0.0;
+    }
+    return max(baked_bilinear(baked_corners(baked_height, cell, level), cell.fraction).w - 1.0, 0.0);
+}
+
 fn baked_sea_ice_detail_at(cell: BakedSurfaceCell) -> SeaIceDetail {
     let layer = BAKED_SURFACE_COLOR_LAYERS * scene.baked_surface_level.x + 4u;
     let detail = baked_bilinear(baked_corners(baked_color, cell, layer), cell.fraction);
@@ -229,7 +281,8 @@ fn scene_surface_at(
             atmosphere,
         );
     }
-    let baked_elevation = baked_height_at(cell);
+    let baked_height = baked_height_at(cell);
+    let baked_elevation = baked_height.elevation;
     var elevation = baked_elevation;
     // Sea ice forms on submerged bedrock, as in `solid_ice_sample`.
     var water_ice_amount = 0.0;
@@ -312,6 +365,7 @@ fn scene_surface_at(
         lighting.z,
         length(baked_elevation.gradient),
         BAKED_DETAIL_GRADIENT_RANGE * color.a * color.a,
+        baked_height.kelp,
     );
 }
 

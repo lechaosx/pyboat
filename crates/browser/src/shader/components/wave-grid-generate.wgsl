@@ -16,7 +16,7 @@ fn generate_wave_grid(@builtin(global_invocation_id) invocation_id: vec3<u32>) {
     let sea = wind_sea(length(surface_wind));
     let wind_angle = atan2(surface_wind.y, surface_wind.x);
     let first_band = wind_sea_first_band(sea);
-    var sums = WaveSums(0.0, 0.0, vec2<f32>(0.0), vec2<f32>(0.0), vec3<f32>(0.0));
+    var sums = WaveSums(0.0, 0.0, vec2<f32>(0.0), vec2<f32>(0.0), vec3<f32>(0.0), vec2<f32>(0.0));
     for (var visited = 0u; visited < WAVE_VISITED_BANDS; visited++) {
         let band = first_band + i32(visited);
         let window_band = wind_sea_band(sea, band);
@@ -38,6 +38,7 @@ fn generate_wave_grid(@builtin(global_invocation_id) invocation_id: vec3<u32>) {
         sums.gradient += band_sums.gradient;
         sums.quadrature_gradient += band_sums.quadrature_gradient;
         sums.slope_covariance += band_sums.slope_covariance;
+        sums.excursion_m += band_sums.excursion_m;
     }
     let texel = invocation_id.xy;
     textureStore(
@@ -52,5 +53,10 @@ fn generate_wave_grid(@builtin(global_invocation_id) invocation_id: vec3<u32>) {
         1u,
         vec4<f32>(sums.quadrature_gradient, sums.slope_covariance.xy),
     );
-    textureStore(occluder_field_output, texel, 2u, vec4<f32>(sums.slope_covariance.z, 0.0, 0.0, 0.0));
+    textureStore(
+        occluder_field_output,
+        texel,
+        2u,
+        vec4<f32>(sums.slope_covariance.z, sums.excursion_m, 0.0),
+    );
 }

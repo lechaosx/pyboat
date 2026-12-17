@@ -46,6 +46,8 @@ struct SceneUniforms {
     baked_surface_grid_m: vec4<f32>,
     baked_surface_texels: vec4<u32>,
     baked_surface_level: vec4<u32>,
+    baked_surface_other_grid_m: vec4<f32>,
+    baked_surface_other_texels: vec4<u32>,
     // The background swell's clock (`SwellClock` in crates/game/src/ocean.rs)
     // and climate knots (`swell_climate_knots`), then each table band's
     // direction rotation, four to a row, then the wave table by band and

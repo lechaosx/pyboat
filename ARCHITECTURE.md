@@ -508,6 +508,37 @@ and verification details.
 - **[Implicit]** One brown cover of seaweed, turf, and coral, which look alike
   from above, covers rock beneath low water at every depth the view shows: the
   clear water lights those beds above what they need.
+- **[Implicit]** Kelp mats grow over rock within the kelp's depths where the
+  warmest season's water is cool enough for kelp and no sea ice forms, and
+  never trail over the sand downstream of such rock, a compromise: each texel
+  of the bake is composed alone.
+- **[Implicit]** The bake holds the kelp's rest pose: mat density, cover, blade
+  brightness and the share of lower blades, streaming along the climate's
+  dominant wave direction, a compromise: real mats follow the present waves
+  and current.
+- **[Implicit]** The kelp's rest pose takes the land detail's layer on beds
+  below the reach of any tide, where no land reads it, so the bake needs no
+  more memory; the kelp's shallow fringe thins from below that depth
+  instead of from its own shallowest.
+- **[Implicit]** Kelp is a layer under the water's surface, dense mat near the
+  surface and thin fringes deeper, seen through the water's own body,
+  reflection and glint; it tints only itself.
+- **[Implicit]** Kelp sways by the drawn wind sea's surface excursion, which the
+  wave grid holds, thin fringes freely and dense mat about half as far.
+- **[Explicit]** The kelp's shadow on the Sun's beam is drawn into the
+  bed-light map, so it shares the caustics' refraction.
+- **[Implicit]** Each of the map's beams keeps the share of its light the mat's
+  density passes where the beam crossed the canopy, which floats and sways as
+  the kelp above the beam's bed point does.
+- **[Implicit]** The Moon's beam and the sky's light take the canopy straight
+  above the bed: the mat's density shades the Moon's beam and half of it the
+  sky's light, a compromise.
+- **[Implicit]** Lower blades lie in the shade of the blades above them.
+- **[Implicit]** The bake marks where the climate lets kelp grow within shadow
+  reach, and the scene and the bed-light map take none of the kelp's
+  branches elsewhere.
+- **[Implicit]** The bake holds the kelp only while it is drawn, so settings
+  without it pay none of its cost; turning it on or off rebakes the view.
 - **[Implicit]** Seaweed and barnacles cover rock across the astronomical
   tide's band, and black lichen the rock above it, up to the reach of the
   run-up of the wind and swell climates' mean seas.
@@ -551,6 +582,8 @@ and verification details.
   the night eye sees.
 - **[Explicit]** Caustics are a fine graphics setting; without them the bed
   takes level water's light.
+- **[Implicit]** Kelp is drawn only with caustics, whose map holds its shadow,
+  so the caustics setting carries it rather than a fine setting of its own.
 - **[Explicit]** The caustics setting's detail trades the size of the map's
   grid cells, which the faintest net of caustics needs small, against the
   map's cost.
@@ -573,8 +606,9 @@ and verification details.
   the bed keeps level water's light, a compromise: the shadow moves with the
   long waves but not with the chop.
 - **[Implicit]** Light that particles scatter within their forward peak keeps
-  a boat's shadow; light they scatter wider spreads it on the bed as
-  small-angle diffusion does, and lights the column unshadowed, a compromise.
+  a boat's or the kelp's shadow; light they scatter wider spreads it on the
+  bed as small-angle diffusion does, and lights the column unshadowed, a
+  compromise.
 - **[Explicit]** The column takes a boat's shadow along the Sun's beam,
   weighted by the depths from which it returns light toward the view, so in
   stirred water the shadow lies beside the hull near the surface and in clear

@@ -53,6 +53,22 @@
     "boats": [[-7872, 960, 30]]
   },
   {
+    "id": "kelp-coast",
+    "exercises": "Floating kelp beside sandy shallows on a cool coast in the game's default 15 m view, the Sun 30 degrees high: the kelp layer, its sway reads and its shadow on the bed",
+    "seed": "0x5eed",
+    "cameraM": [2066, -21355],
+    "viewHeightM": 15,
+    "worldTimeSeconds": 439200
+  },
+  {
+    "id": "kelp-coast-wide",
+    "exercises": "Kelp mats along a cool coast in a 240 m view: the canopy at a coarse bake level and its shadow in the bed-light map",
+    "seed": "0x5eed",
+    "cameraM": [2066, -21355],
+    "viewHeightM": 240,
+    "worldTimeSeconds": 439200
+  },
+  {
     "id": "reef-coast",
     "exercises": "Coast at boat zoom: reef, shoal and outer-reef noise, rocky shallows, beach and rock materials beside water",
     "seed": "0x5eed",
