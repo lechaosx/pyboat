@@ -616,41 +616,48 @@ fn underwater_sun_boat_shadow(
             // `water_body_response` attenuates it. Light from depth z leaves
             // along the refracted view z tan θ_v away from the surface point,
             // and the beam reached there z tan θ_w from where it entered, so it
-            // entered `reach` z away. Each half of that weight, the nearer and
-            // the deeper, takes one read about its depths' mean: smeared along
-            // `reach` by their spread, and spread as the beam that kept to the
-            // forward peak is at that depth. Compromise: light scattered beyond
-            // the peak lights the column unshadowed.
+            // entered `reach` z away. Only the beam the particles leave within
+            // their forward peak keeps the shadow, e^(-wz/μ_w) of it with w
+            // their scattering beyond the peak, so the shadowed light returns
+            // from depths weighted e^(-Kz), K = k + w/μ_w: of a column d deep,
+            // a share k (1 - e^(-Kd)) / (K (1 - e^(-kd))) of its light. One
+            // read averages the boats' cover over a box along `reach` from the
+            // surface to twice those depths' median, which the smeared read
+            // spans when given the box's variance, and spreads it as the
+            // forward-peak beam is spread at the median.
+            // Compromises: light scattered beyond the peak lights the column
+            // unshadowed; the box stands for the depths' falling weight, and
+            // the spread at the median for each depth's. Against reads along
+            // the whole weight, each spread as at its depth, they match over
+            // shallow beds and in stirred water. In deep clear water they
+            // widen the middle of the shadow's streak, about as dark at its
+            // peak, to two to four times its width and end it within about two
+            // thirds of its length: up to 0.3 L* darker along it and lighter
+            // beyond it, at most ΔE00 2.1.
             let view_mu = water_refracted_cosine(view.z);
             let k = (inherent.absorption.low.w + inherent.backscattering.low.w) * (1.0 / mu + 1.0 / view_mu);
-            let half_m = -log(0.5 + 0.5 * exp(-k * depth_m)) / k;
+            let shadowed_k = k + (1.0 - PARTICLE_PEAK_SHARE) * forward / mu;
+            let tail = exp(-shadowed_k * depth_m);
+            let median_m = -log(0.5 + 0.5 * tail) / shadowed_k;
+            let share = k / shadowed_k * (1.0 - tail) / max(1.0 - exp(-k * depth_m), 1e-6);
             let reach = beam.xy / mu - view.xy / (n * view_mu);
             let slant = length(reach);
             let direction = select(vec2<f32>(1.0, 0.0), reach / slant, slant > 0.0);
-            for (var part = 0u; part < 2u; part++) {
-                // The mean and variance of depth over the half, weighted by
-                // e^(-kz); a half under 0.001 / k thick, at the waterline, takes
-                // that thickness, which keeps them finite.
-                let x = max(k * select(half_m, depth_m - half_m, part == 1u), 1e-3);
-                let tail = exp(-x);
-                let mean_m = select(0.0, half_m, part == 1u) + (1.0 - x * tail / (1.0 - tail)) / k;
-                let variance = max(1.0 - x * x * tail / ((1.0 - tail) * (1.0 - tail)), 0.0) / (k * k);
-                let waves_m = waves * mean_m;
-                let path_m = mean_m / mu;
-                let blur_m = sqrt(waves_m * waves_m
-                    + PARTICLE_PEAK_SHARE * forward * PARTICLE_PEAK_ANGLE_SQUARED / 6.0 * path_m * path_m * path_m);
-                let uv = boat_sun_coverage_uv(receiver_m + vec3<f32>(mean_m * reach, 0.0), sun);
-                let inside = all(uv > vec2<f32>(0.0)) && all(uv < vec2<f32>(1.0));
-                if inside || EVALUATE_ALL_BRANCHES {
-                    let lit = boat_sun_coverage_smeared(
-                        uv,
-                        direction,
-                        sqrt(variance * slant * slant + blur_m * blur_m),
-                        blur_m,
-                    );
-                    let kept = exp(-(1.0 - PARTICLE_PEAK_SHARE) * forward * path_m);
-                    shadow.y -= select(0.0, 0.5 * kept * (1.0 - lit), inside);
-                }
+            let box_m = 2.0 * median_m * slant;
+            let waves_m = waves * median_m;
+            let path_m = median_m / mu;
+            let blur_m = sqrt(waves_m * waves_m
+                + PARTICLE_PEAK_SHARE * forward * PARTICLE_PEAK_ANGLE_SQUARED / 6.0 * path_m * path_m * path_m);
+            let uv = boat_sun_coverage_uv(receiver_m + vec3<f32>(median_m * reach, 0.0), sun);
+            let inside = all(uv > vec2<f32>(0.0)) && all(uv < vec2<f32>(1.0));
+            if inside || EVALUATE_ALL_BRANCHES {
+                let lit = boat_sun_coverage_smeared(
+                    uv,
+                    direction,
+                    sqrt(box_m * box_m / 12.0 + blur_m * blur_m),
+                    blur_m,
+                );
+                shadow.y -= select(0.0, share * (1.0 - lit), inside);
             }
         }
     }
