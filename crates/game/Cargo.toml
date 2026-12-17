@@ -8,7 +8,7 @@ rust-version = "1.90"
 workspace = true
 
 [features]
-sailor-trial = []
+sailor-trial = ["simulation/playground"]
 
 [dependencies]
 physics = { package = "rapier2d-f64", version = "=0.36.0", features = ["enhanced-determinism"] }

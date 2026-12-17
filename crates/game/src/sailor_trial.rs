@@ -1,9 +1,10 @@
+use crate::controller::{Drive, Helm};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use physics::prelude::{Rotation, Vector};
 use simulation::{
-    BoatMotion, BoatParameters, Environment, MotionIntent, SurfaceTargets, rudder_foil_force,
-    sail_static_motor_stiffness_n_m_rad,
+    BoatMotion, BoatParameters, Environment, MotionIntent, SurfaceTargets, flat_plate_force,
+    rudder_foil_force, sail_static_motor_stiffness_n_m_rad,
 };
 
 pub fn targets(
@@ -14,39 +15,229 @@ pub fn targets(
     force_trim: bool,
     load_aware_helm: bool,
 ) -> SurfaceTargets {
-    let mut targets = crate::sailor_targets(parameters, motion, environment, intent);
-    let flow_at_hinge = |fluid: Vector, hinge: Vector| {
-        Rotation::new(-motion.angle_rad).transform_vector(fluid - motion.velocity_m_s)
-            - Vector::new(-hinge.y, hinge.x) * motion.angular_velocity_rad_s
+    let drive = if force_trim {
+        Drive::ForceTrim
+    } else {
+        Drive::Simple
     };
-    if force_trim {
-        let wind = flow_at_hinge(
-            environment.true_wind_velocity_m_s,
-            parameters.mast_position_m,
-        );
-        let angle = force_trim_target(
-            parameters,
-            motion.sail_angle_rad,
-            wind,
-            intent.forward.clamp(-1.0, 1.0),
-            targets.sheet_target_angle_rad,
-        );
-        targets.sheet_target_angle_rad = angle;
-        targets.sail_target_angle_rad = Some(angle);
+    let helm = if load_aware_helm {
+        Helm::LoadAware
+    } else {
+        Helm::Direct
+    };
+    let (angle, _) = drive.angle(parameters, motion, environment, intent);
+    SurfaceTargets {
+        sheet_target_angle_rad: angle.unwrap(),
+        sail_target_angle_rad: angle,
+        rudder_target_angle_rad: helm.target(parameters, motion, environment, intent.turn),
     }
-    if load_aware_helm {
-        let water = flow_at_hinge(
-            environment.true_water_velocity_m_s,
-            parameters.rudder_position_m,
-        );
-        targets.rudder_target_angle_rad = loaded_helm_target(
-            parameters,
-            motion.rudder_angle_rad,
-            water,
-            intent.turn.clamp(-1.0, 1.0),
-        );
+}
+
+impl Helm {
+    pub(crate) fn target(
+        self,
+        parameters: BoatParameters,
+        motion: BoatMotion,
+        environment: Environment,
+        turn: f64,
+    ) -> f64 {
+        let turn = turn.clamp(-1., 1.);
+        let water = Rotation::new(-motion.angle_rad)
+            .transform_vector(environment.true_water_velocity_m_s - motion.velocity_m_s);
+        match self {
+            Helm::Direct if parameters.hull.shape == simulation::HullShape::Brig => {
+                crate::brig::helm_target_rad(parameters, turn)
+            }
+            Helm::Direct => -turn * parameters.max_rudder_angle_rad,
+            Helm::FlowRelative => {
+                flow_relative_helm_target(parameters.max_rudder_angle_rad, water, turn)
+            }
+            Helm::LoadAware => loaded_helm_target(
+                parameters,
+                motion.rudder_angle_rad,
+                water - parameters.rudder_position_m.perp() * motion.angular_velocity_rad_s,
+                turn,
+            ),
+        }
     }
-    targets
+}
+
+impl Drive {
+    pub(crate) fn angle(
+        self,
+        parameters: BoatParameters,
+        motion: BoatMotion,
+        environment: Environment,
+        intent: MotionIntent,
+    ) -> (Option<f64>, bool) {
+        let power = intent.forward.clamp(-1., 1.);
+        let simple = || simple_angle(parameters, motion, environment, intent);
+        let mast_wind = || {
+            Rotation::new(-motion.angle_rad)
+                .transform_vector(environment.true_wind_velocity_m_s - motion.velocity_m_s)
+                - parameters.mast_position_m.perp() * motion.angular_velocity_rad_s
+        };
+        let angle = match self {
+            Drive::Simple => simple(),
+            Drive::ForceTrim => force_trim_target(
+                parameters,
+                motion.sail_angle_rad,
+                mast_wind(),
+                power,
+                simple(),
+            ),
+            Drive::Feather => {
+                simple()
+                    + (1. - power.abs())
+                        * feather_angle(
+                            parameters.max_sail_angle_rad,
+                            motion.sail_angle_rad,
+                            mast_wind(),
+                        )
+            }
+            Drive::Release | Drive::WindRelease | Drive::ShedDrive => {
+                return release_sheet_targets(parameters, motion, environment, intent, self);
+            }
+            Drive::AngleCanvas | Drive::Shared => unreachable!(),
+        };
+        (Some(angle), false)
+    }
+}
+
+fn simple_angle(
+    parameters: BoatParameters,
+    motion: BoatMotion,
+    environment: Environment,
+    intent: MotionIntent,
+) -> f64 {
+    let body = Rotation::new(-motion.angle_rad);
+    let wind = body.transform_vector(environment.true_wind_velocity_m_s - motion.velocity_m_s);
+    let raw_from = if wind.length_squared() == 0.0 {
+        0.0
+    } else {
+        libm::atan2(wind.y, wind.x).rem_euclid(TAU) - PI
+    };
+    let side = if raw_from == 0.0
+        || (raw_from.abs() > PI - f64::from(10_f32.to_radians())
+            && raw_from * motion.sail_angle_rad < 0.0)
+    {
+        if motion.sail_angle_rad == 0.0 {
+            1.0
+        } else {
+            motion.sail_angle_rad.signum()
+        }
+    } else {
+        raw_from.signum()
+    };
+    let from = raw_from.abs().copysign(side);
+    let limit = parameters.max_sail_angle_rad;
+    // RYA points of sail: tight upwind, eased across/downwind. Half the apparent
+    // angle interpolates those endpoints for this flat-plate model, not every real rig.
+    // https://www.rya.org.uk/training/do-you-know-your-points-of-sail/
+    let drive = (from * 0.5).clamp(-limit, limit);
+    let power = intent.forward.clamp(-1.0, 1.0);
+    if power < 0.0 {
+        let backing_side = if raw_from == 0.0 {
+            side
+        } else {
+            raw_from.signum()
+        };
+        let back = (raw_from * 0.5 - backing_side * FRAC_PI_2).clamp(-limit, limit);
+        -power * back
+    } else {
+        power * drive
+    }
+}
+fn release_sheet_targets(
+    parameters: BoatParameters,
+    motion: BoatMotion,
+    environment: Environment,
+    intent: MotionIntent,
+    baseline: Drive,
+) -> (Option<f64>, bool) {
+    let power = intent.forward.clamp(-1.0, 1.0);
+    let limit = parameters.max_sail_angle_rad;
+    let interpolation_limit = match baseline {
+        Drive::WindRelease => f64::INFINITY,
+        _ => limit,
+    };
+    let full = simple_angle(
+        BoatParameters {
+            max_sail_angle_rad: interpolation_limit,
+            ..parameters
+        },
+        motion,
+        environment,
+        MotionIntent {
+            forward: power.signum(),
+            ..intent
+        },
+    );
+    let shed_drive = matches!(baseline, Drive::ShedDrive);
+    let (sheet, sail) = if power == 0.0 && !shed_drive {
+        (None, None)
+    } else {
+        let wind = Rotation::new(-motion.angle_rad)
+            .transform_vector(environment.true_wind_velocity_m_s - motion.velocity_m_s);
+        let from = libm::atan2(-wind.y, -wind.x);
+        // Wrapping about the current boom preserves which stay it drifts toward.
+        let turn_to_trailing = (from - motion.sail_angle_rad + PI).rem_euclid(TAU) - PI;
+        // Calm and exact upstream alignment give the stationary boom no preferred motion.
+        let passive_angle = if wind.length_squared() == 0.0 || turn_to_trailing == -PI {
+            motion.sail_angle_rad
+        } else {
+            motion.sail_angle_rad + turn_to_trailing
+        }
+        .clamp(-interpolation_limit, interpolation_limit);
+        let sheet_in = shed_drive && {
+            let load = |angle| {
+                flat_plate_force(
+                    wind,
+                    angle,
+                    parameters.air_density_kg_m3,
+                    parameters.sail_area_m2,
+                    parameters.sail_base_drag_coefficient,
+                )
+            };
+            let released = load(passive_angle);
+            let centered = load(0.0);
+            centered.x.abs() < released.x.abs()
+                && centered.length_squared() <= released.length_squared()
+        };
+        if power == 0.0 {
+            (sheet_in.then_some(0.0), None)
+        } else {
+            let neutral = if sheet_in { 0.0 } else { passive_angle };
+            let angle = Some({
+                let trim = neutral * (1.0 - power.abs()) + full * power.abs();
+                trim.clamp(-limit, limit)
+            });
+            (angle, angle)
+        }
+    };
+    (sail.or(sheet), sail.is_none() && sheet.is_some())
+}
+fn feather_angle(limit: f64, current: f64, wind: Vector) -> f64 {
+    if wind == Vector::ZERO {
+        return current.clamp(-limit, limit);
+    }
+    // Either parallel direction sheds pressure. The nearest one avoids
+    // swinging through broadside solely to reduce load.
+    let from = libm::atan2(-wind.y, -wind.x);
+    let parallel = from - ((from - current) / PI).round() * PI;
+    parallel.clamp(-limit, limit)
+}
+
+fn flow_relative_helm_target(limit: f64, water: Vector, turn: f64) -> f64 {
+    // The chord correction has little authority at low speed. Using the full
+    // speed also tapers the correction when either side is equally plausible.
+    const CALM_SPEED_M_S: f64 = 0.25;
+    let neutral = libm::atan2(
+        water.x * water.y,
+        water.length_squared() + CALM_SPEED_M_S.powi(2),
+    )
+    .clamp(-limit, limit);
+    (1.0 - turn.abs()) * neutral - turn * limit
 }
 
 pub(crate) fn uniform_sail_peak_moment(parameters: BoatParameters, wind: Vector) -> f64 {

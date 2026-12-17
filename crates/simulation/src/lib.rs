@@ -181,8 +181,15 @@ fn normalized_component(wrapped: f64, period: f64) -> f64 {
     (wrapped / period + 0.5).min(UNIT_UPPER_BOUND)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HullShape {
+    Dinghy,
+    Brig,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HullParameters {
+    pub shape: HullShape,
     pub mass_kg: f64,
     pub length_m: f64,
     pub beam_m: f64,
@@ -255,6 +262,12 @@ pub struct BoatMotion {
 pub struct ActuatorTorques {
     pub sail_n_m: f64,
     pub rudder_n_m: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HullLoad {
+    pub force_n: Vector,
+    pub yaw_moment_n_m: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -791,6 +804,25 @@ pub fn keel_foil_samples(parameters: BoatParameters) -> [(Vector, f64); 4] {
 pub fn hull_outline_m(parameters: HullParameters) -> [Vector; 15] {
     let half_length_m = parameters.length_m / 2.0;
     let half_beam_m = parameters.beam_m / 2.0;
+    if parameters.shape == HullShape::Brig {
+        // Normalized half-breadths traced from the painted brig, with
+        // enough stations to follow the rails without warping the deck.
+        let profile = [
+            (1.0, 0.0),
+            (0.5269, 0.6806),
+            (0.2817, 0.8929),
+            (-0.2019, 1.0),
+            (-0.6221, 0.9405),
+            (-0.8567, 0.8075),
+            (-0.9827, 0.5694),
+            (-1.0, 0.4286),
+        ];
+        return std::array::from_fn(|index| {
+            let (station, beam) = profile[if index < 8 { index } else { 15 - index }];
+            let side = if index < 8 { -1.0 } else { 1.0 };
+            Vector::new(station * half_length_m, side * beam * half_beam_m)
+        });
+    }
     let bow_base_m = half_length_m - parameters.bow_length_m;
     [
         Vector::new(half_length_m, 0.0),
@@ -895,7 +927,7 @@ fn sail_center_from_mast_m(parameters: BoatParameters) -> Vector {
     )
 }
 
-fn sail_hinge_moment_of_inertia_kg_m2(parameters: BoatParameters) -> f64 {
+pub fn sail_hinge_moment_of_inertia_kg_m2(parameters: BoatParameters) -> f64 {
     (parameters.sail_mass_kg / 6.0 + parameters.boom_mass_kg / 3.0)
         * parameters.boom_length_m.powi(2)
 }
@@ -1338,6 +1370,7 @@ fn apply_boat_forces(
     boat: Boat,
     environment: Environment,
     actuator_torques: ActuatorTorques,
+    hull_load: Option<HullLoad>,
 ) {
     for body in [boat.hull.body, boat.sail, boat.rudder] {
         world.bodies[body].reset_forces(false);
@@ -1448,6 +1481,12 @@ fn apply_boat_forces(
         -actuator_torques.sail_n_m - actuator_torques.rudder_n_m,
         true,
     );
+    if let Some(load) = hull_load {
+        let hull = &mut world.bodies[boat.hull.body];
+        let reference_m = hull.translation();
+        hull.add_force_at_point(load.force_n, reference_m, true);
+        hull.add_torque(load.yaw_moment_n_m, true);
+    }
     apply_grounding_friction(
         world,
         parameters,
@@ -1512,6 +1551,7 @@ impl Simulation {
                 self.boat,
                 environment,
                 actuator_torques,
+                None,
             );
             self.world.step();
             remaining_seconds = (remaining_seconds - step_seconds).max(0.0);
@@ -1619,7 +1659,7 @@ impl SharedSimulation {
             set_rudder_target(&mut self.world, boat.boat, boat.parameters, None);
         }
         let substeps = self.prepare_contact_charts();
-        self.step_and_collect_contacts(substeps, environments, actuator_torques)
+        self.step_and_collect_contacts(substeps, environments, actuator_torques, None)
     }
 
     pub fn advance_controlled_with_environments(
@@ -1650,7 +1690,7 @@ impl SharedSimulation {
             });
         }
         let substeps = self.prepare_contact_charts();
-        self.step_and_collect_contacts(substeps, environments, &torques)
+        self.step_and_collect_contacts(substeps, environments, &torques, None)
     }
 
     /// Places the isolated playground boat at a diagnostic pose and measures
@@ -1676,6 +1716,7 @@ impl SharedSimulation {
             boat,
             environment,
             ActuatorTorques::default(),
+            None,
         );
         let origin = self.world.bodies[boat.hull.body].translation();
         let load = |handle| {
@@ -1701,13 +1742,37 @@ impl SharedSimulation {
         rudder_angle_rad: f64,
         exposed_sail_area_m2: f64,
     ) {
+        self.advance_playground_rig(
+            environment,
+            sail_angle_rad.map(|angle| SurfaceTargets {
+                sail_target_angle_rad: Some(angle),
+                sheet_target_angle_rad: angle,
+                rudder_target_angle_rad: rudder_angle_rad,
+            }),
+            rudder_angle_rad,
+            exposed_sail_area_m2,
+            None,
+        );
+    }
+
+    /// The isolated playground rig can release the boom completely or replace
+    /// its aerodynamic load with forces from additional sails.
+    #[cfg(feature = "playground")]
+    pub fn advance_playground_rig(
+        &mut self,
+        environment: Environment,
+        sail: Option<SurfaceTargets>,
+        rudder_angle_rad: f64,
+        exposed_sail_area_m2: f64,
+        hull_load: Option<HullLoad>,
+    ) {
         assert_eq!(self.boats.len(), 1);
         let motion = self.motion(0);
         let boat = &mut self.boats[0];
         // Area scales aerodynamic loading after the bodies have been built at full rig inertia.
         boat.parameters.sail_area_m2 = exposed_sail_area_m2;
-        let sail_n_m = sail_angle_rad.map_or(0.0, |angle| {
-            sail_angle_control_torque(boat.parameters, motion, angle)
+        let sail_n_m = sail.map_or(0.0, |targets| {
+            sail_target_control_torque(boat.parameters, motion, targets)
         });
         set_rudder_target(
             &mut self.world,
@@ -1723,6 +1788,7 @@ impl SharedSimulation {
                 sail_n_m,
                 rudder_n_m: 0.0,
             }],
+            hull_load,
         );
     }
 
@@ -1875,7 +1941,9 @@ impl SharedSimulation {
         substeps: usize,
         environments: &[Environment],
         actuator_torques: &[ActuatorTorques],
+        hull_load: Option<HullLoad>,
     ) -> Vec<HullContact> {
+        debug_assert!(hull_load.is_none() || self.boats.len() == 1);
         let collision_maximum_step_seconds = DT_SECONDS / substeps as f64;
         let mut remaining_seconds = DT_SECONDS;
         let mut contacts_by_pair = HashMap::<(usize, usize), HullContact>::new();
@@ -1899,6 +1967,7 @@ impl SharedSimulation {
                     boat.boat,
                     *environment,
                     *torques,
+                    hull_load,
                 );
             }
             self.world.step();

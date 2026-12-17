@@ -9,6 +9,7 @@ use simulation::{
 fn parameters() -> BoatParameters {
     BoatParameters {
         hull: HullParameters {
+            shape: simulation::HullShape::Dinghy,
             mass_kg: 222.0,
             length_m: 4.0,
             beam_m: 1.5,
