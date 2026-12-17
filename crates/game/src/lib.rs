@@ -2322,6 +2322,7 @@ pub fn dinghy_parameters() -> BoatParameters {
     // Board-down draft and foil areas remain operating estimates.
     BoatParameters {
         hull: HullParameters {
+            shape: simulation::HullShape::Dinghy,
             mass_kg: f64::from(242.5_f32),
             length_m: f64::from(length_m),
             beam_m: f64::from(length_m * 580.0_f32 / 1565.0_f32),
@@ -4919,9 +4920,9 @@ fn wind_hash(mut value: u64) -> u64 {
     value
 }
 
-#[cfg(feature = "sailor-trial")]
 pub mod angle_canvas;
-#[cfg(feature = "sailor-trial")]
+pub mod brig;
+pub mod controller;
 pub mod sailor_trial;
 
 pub fn sailor_targets(
@@ -4930,51 +4931,7 @@ pub fn sailor_targets(
     environment: Environment,
     intent: MotionIntent,
 ) -> simulation::SurfaceTargets {
-    use physics::prelude::Rotation;
-    use std::f64::consts::{FRAC_PI_2, PI, TAU};
-
-    let body = Rotation::new(-motion.angle_rad);
-    let wind = body.transform_vector(environment.true_wind_velocity_m_s - motion.velocity_m_s);
-    let raw_from = if wind.length_squared() == 0.0 {
-        0.0
-    } else {
-        libm::atan2(wind.y, wind.x).rem_euclid(TAU) - PI
-    };
-    let side = if raw_from == 0.0
-        || (raw_from.abs() > PI - f64::from(10_f32.to_radians())
-            && raw_from * motion.sail_angle_rad < 0.0)
-    {
-        if motion.sail_angle_rad == 0.0 {
-            1.0
-        } else {
-            motion.sail_angle_rad.signum()
-        }
-    } else {
-        raw_from.signum()
-    };
-    let from = raw_from.abs().copysign(side);
-    let limit = parameters.max_sail_angle_rad;
-    // RYA points of sail: tight upwind, eased across/downwind. Half the apparent
-    // angle interpolates those endpoints for this flat-plate model, not every real rig.
-    // https://www.rya.org.uk/training/do-you-know-your-points-of-sail/
-    let drive = (from * 0.5).clamp(-limit, limit);
-    let power = intent.forward.clamp(-1.0, 1.0);
-    let sail = if power < 0.0 {
-        let backing_side = if raw_from == 0.0 {
-            side
-        } else {
-            raw_from.signum()
-        };
-        let back = (raw_from * 0.5 - backing_side * FRAC_PI_2).clamp(-limit, limit);
-        -power * back
-    } else {
-        power * drive
-    };
-    simulation::SurfaceTargets {
-        sheet_target_angle_rad: sail,
-        sail_target_angle_rad: Some(sail),
-        rudder_target_angle_rad: -intent.turn.clamp(-1.0, 1.0) * parameters.max_rudder_angle_rad,
-    }
+    controller::Controller::production().orders_for(parameters, motion, environment, intent).surfaces()
 }
 
 #[cfg(test)]
