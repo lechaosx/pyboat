@@ -1319,14 +1319,18 @@ struct ShallowWater {
 // under a high Sun, the reflected light reaching its centre leaves the
 // surface at least 1.12 depths aside, where the hull's dark underside
 // reflects little, so its centre is too light over beds shallower than about
-// half its width. In stirred water the light returns from about the
-// attenuation length 1/K above the bed, so the reflected light lands about
-// 2.24/K away, and a shadow wider than about 4.5/K should dim it too; the
-// shadows stay linear, so they show too light there: for a dinghy from about
-// 30 to 100 g/m³ of sediment, by about 10% to 24% of the Sun's lit body, a few
-// to about 8 L*. Hill and cloud shadows scale water's whole response, as they
-// reach far wider than the reflected light; within about 2 to 6 depths of
-// their edges part of it comes from the lit side.
+// half its width. Stirred water returns its light from about the attenuation
+// length 1/K above the bed, and the reflected light lands as from a bed that
+// deep. Over beds shallower than the 0.34 m within which a dinghy's shadow
+// should dim the reflected light, the sediment that the sand's
+// `fine_sediment_availability` and the cap of `erodible_fine_sediment_g_m2`
+// allow keeps K d near 0.1 even over a black bed: the water returns light
+// from about ten times the bed's depth, so the bed's own depth sets where the
+// reflected light lands. That holds while fine sediment settles only among
+// sand; revisit it with that cap once beds of fine sediment alone exist. Hill
+// and cloud shadows scale water's whole response, as they reach far wider
+// than the reflected light; within about 2 to 6 depths of their edges part of
+// it comes from the lit side.
 fn shallow_water_rgb(
     water: ShallowWater,
     downward_m: f32,
