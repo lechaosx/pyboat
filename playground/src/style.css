@@ -471,6 +471,8 @@ output {
 
 .boat-controls label { display: flex; align-items: center; gap: .5rem; margin: .6rem 0; }
 .boat-controls select { min-width: 0; flex: 1; }
+.boat-controls summary { cursor: pointer; color: var(--accent); }
+.boat-controls select:disabled { opacity: .6; }
 .boat-controls p { color: var(--muted, #b5c4c9); font-size: .8rem; line-height: 1.4; }
 .boat-controls a { color: var(--accent); }
 .boat-actions { display: flex; flex-wrap: wrap; gap: .4rem; }

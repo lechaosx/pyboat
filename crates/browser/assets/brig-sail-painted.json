@@ -1,0 +1,13 @@
+{
+  "tool": "built-in image_gen",
+  "source": "/home/dlabaja/.codex/generated_images/01a21d72-56bb-7630-94d1-996d4a60f5b9/exec-dea5b36c-87b7-494d-afa3-ed870f8f8cac.png",
+  "transparent_background": true,
+  "prompt": "Create a sister asset from this sailing game's hand-painted rig reference: a front-on, precisely rectangular square-sail canvas material to map across a curved sail mesh on a late-18th-century brig. Echo the ivory sail swatch, warm natural flax and slightly ivory-ochre tones, tightly woven visible brushwork texture, fine sewn straight vertical panel seams, double-stitched rope hems and hand-cut sailor details. One single rectangle, no yard, sparse evenly spaced vertical seams, fully viewed straight-on with fabric running perfectly flat, square corners, no wrinkles or painted lighting gradients because it will be billowed and lit in 3D. Shape like a clean piece of cream sailcloth (width roughly 1.55 times its height). Touch of faded teal stitching and darkened rope edging only if subtle. On genuine transparent backdrop, centered and filling as much of the frame as possible with thin safe margin. Keep it unobstructed; no objects, illustrations, plants, text, logos, backgrounds, hard lighting or cast shadows. Crisp material texture for a game sprite.",
+  "references": [
+    "boat-rig-painted.png"
+  ],
+  "asset_size_px": [
+    1024,
+    662
+  ]
+}

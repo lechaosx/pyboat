@@ -35,6 +35,9 @@ a:hover { color: #152f3a; }
 .setup-head strong:first-child { grid-column: 2; }
 .setup-head > * { text-align: center; }
 .setup-row select { margin: 0; }
+.boat-choice { display: block; max-width: 20rem; margin-bottom: .8rem; }
+.setup-row select:disabled { opacity: .6; }
+.setup-link:empty { cursor: auto; }
 .setup-row:has(.setup-controller) { align-items: start; }
 .setup-row:has(.setup-controller) .setup-field { padding-top: .64rem; }
 .setup-controller { min-width: 0; }

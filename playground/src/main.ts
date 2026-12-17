@@ -840,12 +840,12 @@ renderControls();
 function boatWorld(): BoatWorld {
   return { width: state.worldWidthM, height: state.worldHeightM, seed: parsedSeed(), tick: BigInt(Math.round(state.worldTimeSeconds * fixedTicksPerSecond)) };
 }
-const drivingBoat = new DrivingBoat(previewCanvas, boatWorld, () => [state.cameraX, state.cameraY], ([x, y], tick) => {
+const drivingBoat = new DrivingBoat(previewCanvas, boatWorld, () => [state.cameraX, state.cameraY], ([x, y], tick, lengthM) => {
   state.worldTimeSeconds = Number(tick) / fixedTicksPerSecond;
   syncWorldDateInputs();
   state.cameraX = x; state.cameraY = y;
   state.cameraHeightM = production_camera_height_m();
-  state.fieldOfViewDegrees = droneFieldOfViewDegrees(15, state.cameraHeightM);
+  state.fieldOfViewDegrees = droneFieldOfViewDegrees(Math.max(15, lengthM * 2.5), state.cameraHeightM);
   const diagnostic = document.querySelector<HTMLSelectElement>("#diagnostic-output")!;
   diagnostic.value = "scene"; diagnostic.dispatchEvent(new Event("change"));
 }, (active, paused) => {

@@ -245,8 +245,11 @@ See [README.md](README.md) for what is playable now and
 
 - **[Explicit]** Players can spawn and drive a boat in the lab with the game’s
   input-to-intent mapping.
-- **[Explicit]** The lab lets players compare experimental sailor policies on
-  the same boat under the same starting conditions.
+- **[Explicit]** The playground and Controller Lab share composable sailor settings
+  for both rigs so players can vary one compatible choice at a time and compare
+  the resulting motion from the same start.
+- **[Explicit]** Multiplayer uses a fixed configuration of the same controller
+  on the server and predicting clients.
 - **[Explicit]** One browser lab covers weather, landscape, and water with
   production rendering. A spacious live preview remains beside one continuous
   scrolling panel ordered as time/playback, world, scene, then outputs/diagnostics.

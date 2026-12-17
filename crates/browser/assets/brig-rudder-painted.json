@@ -1,0 +1,9 @@
+{
+  "tool": "built-in image_gen",
+  "source": "/home/dlabaja/.codex/generated_images/01a23ca9-11c4-7610-a60b-5210759f5da4/exec-8cc6bbc3-71f3-478c-8339-9dccf0bb632c.png",
+  "transparent_background": true,
+  "prompt": "Use case: precise-object-edit. A single painted side plate of a late Georgian brig's sternpost rudder in true orthographic SIDE view. Replace the short square blade shape with a convincingly tall and narrow wooden rudder: the entire visible component has a roughly 3.1:1 height-to-max-width aspect, about 680 px high and just 215 px wide in a 512×768 portrait composition. A straight continuous leading-edge axis just inside the RIGHT edge, with tall round wooden stock in its upper third, a neatly tapered narrow vertical blade extending left from the axis along the lower two-thirds, less broad at upper shoulder, and slightly rounded lower trailing corner. Brass cap at the stock head and two restrained dark square iron hinge straps that read as attached to the stock's right edge. Rich amber-brown, joined thick wooden planks, small realistic fasteners, in the reference's hand-painted marine game style; flat diffuse light. Alpha transparent all around, tidy edge, no stray alpha outside, no shadow or environment, no textual labels or diagram.",
+  "references": [
+    "8f85932:crates/browser/assets/brig-rudder-painted.png"
+  ]
+}

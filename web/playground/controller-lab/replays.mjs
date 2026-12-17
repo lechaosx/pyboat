@@ -1,5 +1,5 @@
-import { formatValue, signed } from "./atlas-data.mjs";
-import { canvasPolicies } from "../../../playground/src/canvas-policies.ts";
+import { brigSails, formatValue, signed } from "./atlas-data.mjs";
+import { presets, serialize } from "../../../playground/src/controller-settings.ts";
 import { sample } from "./sampler-client.mjs";
 
 const $ = id => document.getElementById(id);
@@ -19,13 +19,20 @@ const inputLabels = {
   keyboard_ahead_then_astern_at_10s: "Keyboard · ahead, full astern at 10 s",
 };
 const seriesColors = ["#155489", "#a84b17"];
-const traceMetrics = [
+const motionMetrics = [
   { label: "Heading change", unit: "°", positive: "positive to port" },
   { label: "Forward speed", unit: "m/s", positive: "positive toward bow" },
   { label: "Sideways drift", unit: "m", positive: "positive to port of the starting heading" },
-  { label: "Boom angle", unit: "°", positive: "positive rotation" },
-  { label: "Exposed canvas", unit: "fraction", positive: "one is full sail" },
+
 ];
+function traceMetricsFor(hull) {
+  const sails = hull === "Brig" ? Object.values(brigSails) : ["Boom"];
+  return [...motionMetrics, ...sails.flatMap(name => [
+    { label: name + " angle", unit: "°", positive: "positive rotation" },
+    { label: name === "Boom" ? "Exposed canvas" : name + " canvas", unit: "fraction", positive: "one is full sail" },
+  ])];
+}
+
 let panels = [];
 let requested;
 let running = false;
@@ -132,6 +139,10 @@ function chooseInputs() {
 }
 
 export function showReplays(nextPanels) {
+  if (panels[0]?.row.hull !== nextPanels[0].row.hull) {
+    scenario.value = "comparison";
+    scenario.options[1].textContent = nextPanels[0].row.hull + " · port beam, full left";
+  }
   panels = nextPanels;
   if (scenario.value === "comparison") chooseInputs();
 }
@@ -139,10 +150,12 @@ export function showReplays(nextPanels) {
 function replaySetup() {
   if (scenario.value === "comparison") return { configurations: panels, key: input.value };
 
-  const configurations = ["angle-canvas", "strict"].map(controller => ({
-    name: "",
-    row: { controller, wind_from_deg: 90, true_wind_m_s: 6, through_water_m_s: 0 },
-  }));
+  const hull = panels[0].row.hull;
+  const configurations = ["angle-canvas", hull === "Brig" ? "priority" : "strict"].map(id => {
+    const { label, settings } = presets[hull][id];
+    return { name: "", row: { hull, label, controller: serialize(hull, settings),
+      wind_from_deg: 90, true_wind_m_s: 6, through_water_m_s: 0 } };
+  });
   return { configurations, key: "stick_left" };
 }
 
@@ -157,6 +170,7 @@ function conditionsText(configurations) {
 }
 
 function plotReplay(configurations, key, values) {
+  const traceMetrics = traceMetricsFor(configurations[0].row.hull);
   const width = traceMetrics.length + 1;
   if (values.length !== configurations.length || values.some(trace =>
     trace.length !== 97 * width || !trace.every(Number.isFinite))) {
@@ -164,7 +178,7 @@ function plotReplay(configurations, key, values) {
   }
   const runs = configurations.map(({ name, row }, i) => ({
     name,
-    controllerLabel: canvasPolicies[row.controller].label,
+    controllerLabel: row.label,
     color: seriesColors[i],
     points: Array.from({ length: values[i].length / width }, (_, point) => {
       const offset = point * width;

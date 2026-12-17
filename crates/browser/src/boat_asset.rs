@@ -123,6 +123,31 @@ pub fn drawn_boat_pose(
     sea: Option<&SeaComponents>,
     footprint_m: f32,
 ) -> DrawnBoatPose {
+    drawn_hull_pose(
+        world_geometry,
+        match_seed,
+        world_time_seconds,
+        center_m,
+        Waterplane::of_hull(dinghy_parameters().hull, heading_rad),
+        sea,
+        footprint_m,
+        BOAT_HULL_DRAFT_M,
+        BOAT_SHEER_ABOVE_KEEL_M,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn drawn_hull_pose(
+    world_geometry: WorldGeometry,
+    match_seed: u64,
+    world_time_seconds: f64,
+    center_m: Vector,
+    waterplane: Waterplane,
+    sea: Option<&SeaComponents>,
+    footprint_m: f32,
+    draft_m: f32,
+    sheer_above_keel_m: f32,
+) -> DrawnBoatPose {
     let water_m =
         procedural_water_height_m(world_geometry, match_seed, world_time_seconds, center_m);
     let ground_m =
@@ -137,13 +162,13 @@ pub fn drawn_boat_pose(
             (ticks - tick) as f32,
             center_m,
             sea,
-            Waterplane::of_hull(dinghy_parameters().hull, heading_rad),
+            waterplane,
             f64::from(footprint_m),
         );
         (fit.wind_sea.height_m as f32, fit.sea.slope.as_vec2())
     });
     DrawnBoatPose {
-        sheer_m: (water_m + heave_m - BOAT_HULL_DRAFT_M).max(ground_m) + BOAT_SHEER_ABOVE_KEEL_M,
+        sheer_m: (water_m + heave_m - draft_m).max(ground_m) + sheer_above_keel_m,
         deck_slope,
     }
 }
@@ -791,7 +816,7 @@ fn stamp_quad(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn rope(
+pub(crate) fn rope(
     vertices: &mut Vec<BoatSpriteVertex>,
     start: Vector,
     end: Vector,

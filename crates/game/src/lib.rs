@@ -2397,13 +2397,31 @@ pub fn procedural_match_environment(
     position_m: PhysicsVector,
     heading_rad: f64,
 ) -> Environment {
+    procedural_boat_environment(
+        world_geometry,
+        match_seed,
+        tick,
+        position_m,
+        heading_rad,
+        dinghy_parameters().hull,
+    )
+}
+
+pub fn procedural_boat_environment(
+    world_geometry: WorldGeometry,
+    match_seed: u64,
+    tick: u64,
+    position_m: PhysicsVector,
+    heading_rad: f64,
+    hull: simulation::HullParameters,
+) -> Environment {
     let (sample, hull) = world_environment_and_hull_fit(
         world_geometry,
         match_seed,
         tick,
         0.0,
         Vector::new(position_m.x as f32, position_m.y as f32),
-        Some(Waterplane::of_hull(dinghy_parameters().hull, heading_rad)),
+        Some(Waterplane::of_hull(hull, heading_rad)),
     );
     let Some(hull) = hull else {
         return sample.environment;
@@ -4931,7 +4949,9 @@ pub fn sailor_targets(
     environment: Environment,
     intent: MotionIntent,
 ) -> simulation::SurfaceTargets {
-    controller::Controller::production().orders_for(parameters, motion, environment, intent).surfaces()
+    controller::Controller::production()
+        .orders_for(parameters, motion, environment, intent)
+        .surfaces()
 }
 
 #[cfg(test)]

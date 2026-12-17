@@ -1,10 +1,11 @@
 use game::{
-    angle_canvas::{CanvasPolicy, DinghyCanvas},
-    dinghy_parameters, procedural_match_environment, procedural_world_environment,
+    brig::{self, BrigRig},
+    controller::{Controller, Settings},
+    dinghy_parameters, procedural_boat_environment, procedural_world_environment,
 };
 use rapier2d_f64::prelude::Vector;
 use simulation::{
-    BoatMotion, DT_SECONDS, Environment, MotionIntent, SharedSimulation, WorldGeometry,
+    BoatMotion, Environment, HullShape, MotionIntent, SharedSimulation, WorldGeometry,
 };
 
 use crate::{BoatScene, Windsock, boat_scene, player_motion_intent};
@@ -13,16 +14,80 @@ use crate::{BoatScene, Windsock, boat_scene, player_motion_intent};
 mod controller_lab;
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn canvas_policy(id: &str) -> Option<CanvasPolicy> {
-    match id {
+pub(crate) fn configuration(id: &str) -> Result<(HullShape, Settings), &'static str> {
+    use game::angle_canvas::CanvasPolicy;
+    use game::controller::{Assist, Cap, Drive, Gate, Helm, Side, Switching};
+    let legacy = match id {
         "angle-canvas" => Some(CanvasPolicy::AngleThenCanvas),
         "strict" => Some(CanvasPolicy::Strict),
         "tapered" => Some(CanvasPolicy::Tapered),
         "strict-hold-side" => Some(CanvasPolicy::StrictHoldSide),
         "strict-retained-side" => Some(CanvasPolicy::StrictRetainedSide),
         _ => None,
+    };
+    if let Some(policy) = legacy {
+        return Ok((HullShape::Dinghy, policy.into()));
     }
+    let fields = id.split('/').collect::<Vec<_>>();
+    let [
+        shape,
+        drive,
+        helm,
+        cap,
+        side,
+        switching,
+        gate,
+        assist,
+        horizon,
+    ] = fields.as_slice()
+    else {
+        return Err("Incomplete controller settings.");
+    };
+    macro_rules! field {
+        ($name:ident, $kind:ident, $($option:ident),+) => {
+            match *$name {
+                $(stringify!($option) => $kind::$option,)+
+                _ => return Err(concat!("Unknown ", stringify!($name), " setting.")),
+            }
+        };
+    }
+    let shape = field!(shape, HullShape, Dinghy, Brig);
+    let settings = Settings {
+        drive: field!(
+            drive,
+            Drive,
+            Simple,
+            ForceTrim,
+            Feather,
+            Release,
+            WindRelease,
+            ShedDrive,
+            AngleCanvas,
+            Shared
+        ),
+        helm: field!(helm, Helm, Direct, LoadAware, FlowRelative),
+        cap: field!(cap, Cap, None, Strict, Tapered),
+        side: field!(
+            side,
+            Side,
+            Original,
+            HoldBacking,
+            RetainBacking,
+            Directional,
+            Penalized
+        ),
+        switching: field!(
+            switching, Switching, None, Physical, Remembered, Travel, MemoryCost
+        ),
+        gate: field!(gate, Gate, Off, Zero, Naive, Quadrant, Always),
+        assist: field!(assist, Assist, Blend, Transfer, Bounded, TurnTrim),
+        horizon_s: horizon.parse().map_err(|_| "Invalid switching horizon.")?,
+    };
+    settings.validate(shape)?;
+    Ok((shape, settings))
 }
+
+pub(crate) const BRIG_WINDSOCK_STATION_M: f32 = 16.7;
 
 pub struct PlaygroundBoat {
     simulation: SharedSimulation,
@@ -31,8 +96,7 @@ pub struct PlaygroundBoat {
     tick: u64,
     input: [f32; 4],
     intent: MotionIntent,
-    dinghy_canvas: DinghyCanvas,
-    sail_canvas: f64,
+    pub(crate) controller: Controller,
 }
 
 impl PlaygroundBoat {
@@ -47,7 +111,27 @@ impl PlaygroundBoat {
         center: Vector,
         heading_offset_deg: f64,
     ) -> Option<Self> {
-        let parameters = dinghy_parameters();
+        Self::spawn_rig(
+            geometry,
+            seed,
+            tick,
+            center,
+            heading_offset_deg,
+            HullShape::Dinghy,
+        )
+    }
+    pub fn spawn_rig(
+        geometry: WorldGeometry,
+        seed: u64,
+        tick: u64,
+        center: Vector,
+        heading_offset_deg: f64,
+        shape: HullShape,
+    ) -> Option<Self> {
+        let parameters = match shape {
+            HullShape::Dinghy => dinghy_parameters(),
+            HullShape::Brig => brig::parameters(),
+        };
         let (position, wind) = (0..513).find_map(|sample| {
             let radius = if sample == 0 {
                 0.0
@@ -64,11 +148,12 @@ impl PlaygroundBoat {
                 .then_some((position, world.environment.true_wind_velocity_m_s))
         })?;
         let angle_rad = wind.y.atan2(wind.x) + heading_offset_deg.to_radians();
+        let environment =
+            procedural_boat_environment(geometry, seed, tick, position, angle_rad, parameters.hull);
         let motion = BoatMotion {
             position_m: position,
             // At rest in the water, which its current and waves move.
-            velocity_m_s: procedural_match_environment(geometry, seed, tick, position, angle_rad)
-                .true_water_velocity_m_s,
+            velocity_m_s: environment.true_water_velocity_m_s,
             angle_rad,
             angular_velocity_rad_s: 0.0,
             sail_angle_rad: 0.0,
@@ -85,8 +170,7 @@ impl PlaygroundBoat {
             tick,
             input: [0.0; 4],
             intent: MotionIntent::default(),
-            dinghy_canvas: DinghyCanvas::default(),
-            sail_canvas: 1.0,
+            controller: Controller::new(shape, Settings::default(), motion, environment).unwrap(),
         })
     }
 
@@ -101,28 +185,33 @@ impl PlaygroundBoat {
     }
     pub fn environment(&self) -> Environment {
         let motion = self.motion();
-        procedural_match_environment(
+        procedural_boat_environment(
             self.geometry,
             self.seed,
             self.tick,
             motion.position_m,
             motion.angle_rad,
+            self.controller.parameters().hull,
         )
     }
     pub fn set_player_input(&mut self, input: [f32; 4]) {
         self.input = input;
     }
-    pub fn set_canvas_policy(&mut self, policy: CanvasPolicy) {
-        self.dinghy_canvas.set_policy(policy);
+    pub fn set_settings(&mut self, settings: Settings) -> Result<(), &'static str> {
+        self.controller.set_settings(settings)
+    }
+    pub fn brig(&self) -> Option<&BrigRig> {
+        self.controller.brig()
     }
     pub fn sail_canvas(&self) -> f64 {
-        self.sail_canvas
+        self.controller.canvas()
     }
     pub fn rebase(&mut self, geometry: WorldGeometry, seed: u64, tick: u64) {
         if geometry != self.geometry {
             let motion = self.motion();
             self.simulation = SharedSimulation::new_with_world_geometry(geometry);
-            self.simulation.add_boat(dinghy_parameters(), motion);
+            self.simulation
+                .add_boat(self.controller.parameters(), motion);
         }
         self.geometry = geometry;
         self.seed = seed;
@@ -139,24 +228,8 @@ impl PlaygroundBoat {
             self.input[2],
             self.input[3],
         );
-        let parameters = dinghy_parameters();
-        let (sail_angle, canvas_target) = self.dinghy_canvas.targets(
-            parameters,
-            self.motion(),
-            environment,
-            self.intent.forward,
-            self.sail_canvas,
-        );
-        // The prototype shortens the luff at one metre per second.
-        let travel = DT_SECONDS / (2.0 * parameters.sail_area_m2 / parameters.boom_length_m);
-        self.sail_canvas =
-            canvas_target.clamp(self.sail_canvas - travel, self.sail_canvas + travel);
-        self.simulation.advance_playground_boat(
-            environment,
-            sail_angle,
-            -self.intent.turn * parameters.max_rudder_angle_rad,
-            parameters.sail_area_m2 * self.sail_canvas,
-        );
+        self.controller
+            .step(&mut self.simulation, environment, self.intent);
         self.tick += 1;
     }
     pub fn scene(&self) -> BoatScene {
@@ -169,8 +242,8 @@ impl PlaygroundBoat {
                 self.geometry
                     .minimum_image_displacement_m((motion.position_m - camera).into()),
             );
-        let mut scene = boat_scene(dinghy_parameters(), motion);
-        scene.sail_canvas = self.sail_canvas as f32;
+        let mut scene = boat_scene(self.controller.parameters(), motion);
+        scene.sail_canvas = self.sail_canvas() as f32;
         scene.id = Some("playground-boat".into());
         scene.is_local = true;
         let sample = procedural_world_environment(
@@ -183,7 +256,13 @@ impl PlaygroundBoat {
             (sample.environment.true_wind_velocity_m_s - motion.velocity_m_s).as_vec2();
         scene.sea = Some(sample.sea);
         scene.windsock = Some(Windsock {
-            anchor_m: scene.hull_m[0],
+            anchor_m: if self.brig().is_some() {
+                motion.position_m.as_vec2()
+                    + rapier2d_f64::glamx::Vec2::from_angle(motion.angle_rad as f32)
+                        * BRIG_WINDSOCK_STATION_M
+            } else {
+                scene.hull_m[0]
+            },
             apparent_wind_velocity_m_s: scene.apparent_wind_velocity_m_s,
         });
         scene
@@ -193,6 +272,7 @@ impl PlaygroundBoat {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use game::{angle_canvas::CanvasPolicy, procedural_match_environment};
     use rapier2d_f64::prelude::Rotation;
     use simulation::TICKS_PER_SECOND;
 
@@ -263,7 +343,7 @@ mod tests {
     #[test]
     fn strict_cap_lets_the_boom_cross_under_beam_wind_load() {
         let mut boat = backing_boat();
-        boat.set_canvas_policy(CanvasPolicy::Strict);
+        boat.set_settings(CanvasPolicy::Strict.into()).unwrap();
         for _ in 0..4 * TICKS_PER_SECOND {
             step_with_apparent_wind(&mut boat, 53.0);
         }
@@ -278,7 +358,8 @@ mod tests {
     #[test]
     fn retained_side_backs_through_a_headwind_shift() {
         let mut boat = backing_boat();
-        boat.set_canvas_policy(CanvasPolicy::StrictRetainedSide);
+        boat.set_settings(CanvasPolicy::StrictRetainedSide.into())
+            .unwrap();
         for frame in 0..5 * TICKS_PER_SECOND {
             let wind_from_deg = if frame < 2 * TICKS_PER_SECOND {
                 5.0

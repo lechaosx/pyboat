@@ -3,7 +3,7 @@ export const intentMetrics = {
   turn: { label: "Turn intent", unit: "", negative: "Right", positive: "Left", limit: 1 },
 };
 
-export const metrics = {
+export const dinghyMetrics = {
   ...intentMetrics,
   total_forward_n: { label: "Net forward force", unit: "N", negative: "Sternward", positive: "Bowward" },
   total_lateral_n: { label: "Net lateral force", unit: "N", negative: "Starboard", positive: "Port" },
@@ -18,6 +18,19 @@ export const metrics = {
   main_load_pose_deg: { label: "Boom load pose", unit: "°", negative: "Negative rotation", positive: "Positive rotation" },
   main_canvas: { label: "Target canvas", unit: "fraction", sequential: true, limit: 1 },
 };
+
+export const brigSails = { fore_yard: "Fore yard", main_yard: "Main yard", jib: "Jib", spanker: "Spanker" };
+
+export function metricsFor(shape) {
+  if (shape === "Dinghy") return dinghyMetrics;
+  const metrics = Object.fromEntries(Object.entries(dinghyMetrics).filter(([field]) => !field.startsWith("main_")));
+  for (const [prefix, sail] of Object.entries(brigSails)) {
+    metrics[prefix + "_target_deg"] = { ...dinghyMetrics.main_target_deg, label: sail + " trim command" };
+    metrics[prefix + "_load_pose_deg"] = { ...dinghyMetrics.main_load_pose_deg, label: sail + " load pose" };
+    metrics[prefix + "_canvas"] = { ...dinghyMetrics.main_canvas, label: sail + " target canvas" };
+  }
+  return metrics;
+}
 
 export const signed = value => String(value).replace(/^-/, "−");
 
