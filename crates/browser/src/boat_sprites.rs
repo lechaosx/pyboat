@@ -1,3 +1,7 @@
+#[cfg(all(feature = "playground", any(target_arch = "wasm32", test)))]
+#[path = "brig_mesh.rs"]
+pub(crate) mod brig_mesh;
+
 use std::{borrow::Cow, mem};
 
 use bytemuck::{Pod, Zeroable};

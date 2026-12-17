@@ -25,7 +25,7 @@ pub fn targets(
     } else {
         Helm::Direct
     };
-    let (angle, _) = drive.angle(parameters, motion, environment, intent);
+    let angle = drive.angle(parameters, motion, environment, intent).motor;
     SurfaceTargets {
         sheet_target_angle_rad: angle.unwrap(),
         sail_target_angle_rad: angle,
@@ -62,6 +62,22 @@ impl Helm {
     }
 }
 
+pub(crate) struct BoomTarget {
+    pub trim: Option<f64>,
+    pub motor: Option<f64>,
+    pub sheet_only: bool,
+}
+
+impl BoomTarget {
+    fn direct(trim: f64) -> Self {
+        Self {
+            trim: Some(trim),
+            motor: Some(trim),
+            sheet_only: false,
+        }
+    }
+}
+
 impl Drive {
     pub(crate) fn angle(
         self,
@@ -69,7 +85,7 @@ impl Drive {
         motion: BoatMotion,
         environment: Environment,
         intent: MotionIntent,
-    ) -> (Option<f64>, bool) {
+    ) -> BoomTarget {
         let power = intent.forward.clamp(-1., 1.);
         let simple = || simple_angle(parameters, motion, environment, intent);
         let mast_wind = || {
@@ -79,13 +95,15 @@ impl Drive {
         };
         let angle = match self {
             Drive::Simple => simple(),
-            Drive::ForceTrim => force_trim_target(
-                parameters,
-                motion.sail_angle_rad,
-                mast_wind(),
-                power,
-                simple(),
-            ),
+            Drive::ForceTrim => {
+                return force_trim_target(
+                    parameters,
+                    motion.sail_angle_rad,
+                    mast_wind(),
+                    power,
+                    simple(),
+                );
+            }
             Drive::Feather => {
                 simple()
                     + (1. - power.abs())
@@ -100,7 +118,7 @@ impl Drive {
             }
             Drive::AngleCanvas | Drive::Shared => unreachable!(),
         };
-        (Some(angle), false)
+        BoomTarget::direct(angle)
     }
 }
 
@@ -154,7 +172,7 @@ fn release_sheet_targets(
     environment: Environment,
     intent: MotionIntent,
     baseline: Drive,
-) -> (Option<f64>, bool) {
+) -> BoomTarget {
     let power = intent.forward.clamp(-1.0, 1.0);
     let limit = parameters.max_sail_angle_rad;
     let interpolation_limit = match baseline {
@@ -215,7 +233,11 @@ fn release_sheet_targets(
             (angle, angle)
         }
     };
-    (sail.or(sheet), sail.is_none() && sheet.is_some())
+    BoomTarget {
+        trim: sail.or(sheet),
+        motor: sail.or(sheet),
+        sheet_only: sail.is_none() && sheet.is_some(),
+    }
 }
 fn feather_angle(limit: f64, current: f64, wind: Vector) -> f64 {
     if wind == Vector::ZERO {
@@ -266,18 +288,27 @@ fn force_trim_target(
     wind: Vector,
     power: f64,
     simple_target: f64,
-) -> f64 {
+) -> BoomTarget {
     let limit = parameters.max_sail_angle_rad;
     let capacity = parameters.max_sail_actuator_torque_n_m;
     let peak_moment = uniform_sail_peak_moment(parameters, wind);
     if peak_moment == 0.0 {
-        return 0.0;
+        return BoomTarget::direct(0.0);
     }
     let stiffness = sail_static_motor_stiffness_n_m_rad(parameters);
     let from = libm::atan2(-wind.y, -wind.x);
     let current = sail_angle.clamp(-limit, limit);
-    let motor_target =
-        |trim: f64| sail_motor_angle_for_trim(trim, from, peak_moment, capacity, stiffness);
+    let motor_target = |trim: f64| BoomTarget {
+        trim: Some(trim),
+        motor: Some(sail_motor_angle_for_trim(
+            trim,
+            from,
+            peak_moment,
+            capacity,
+            stiffness,
+        )),
+        sheet_only: false,
+    };
     // Boat-axis pressure varies as cos(2θ − φ) − cos(φ). Base drag is constant across trim.
     let surge = |angle: f64| libm::cos(2.0 * angle - from);
     if peak_moment <= capacity {
@@ -304,7 +335,7 @@ fn force_trim_target(
         let stop = limit.copysign(current - inverted);
         return if power > 0.0 {
             // Sustained drive can pull the boom across once the load falls below the hand-force limit.
-            stop * (1.0 - power) + simple_target
+            BoomTarget::direct(stop * (1.0 - power) + simple_target)
         } else {
             motor_target(stop)
         };
@@ -345,8 +376,12 @@ fn force_trim_target(
             let handoff = 0.5 + 0.5 * (local_surge - neutral_surge) / (drive_surge - neutral_surge);
             if power > handoff {
                 let crossing = (power - handoff) / (1.0 - handoff);
-                let local = motor_target(endpoint);
-                return local + crossing * (drive - local);
+                let local = motor_target(endpoint).motor.unwrap();
+                return BoomTarget {
+                    trim: Some(endpoint + crossing * (drive - endpoint)),
+                    motor: Some(local + crossing * (drive - local)),
+                    sheet_only: false,
+                };
             }
             fraction /= handoff;
         }

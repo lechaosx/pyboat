@@ -276,6 +276,7 @@ impl Controller {
         let wind = Rotation::new(-motion.angle_rad)
             .transform_vector(env.true_wind_velocity_m_s - motion.velocity_m_s);
         let mut sheet_only = false;
+        let mut drive_motor = None;
         let mut sails = if let Some(rig) = &self.brig {
             if settings.drive == Drive::Shared {
                 rig.shared_targets(wind, motion.angular_velocity_rad_s, intent.forward)
@@ -291,10 +292,11 @@ impl Controller {
                 self.backing
                     .trim(p, motion, wind, intent.forward, settings.side)
             } else {
-                let (angle_rad, sheet) = settings.drive.angle(p, motion, env, intent);
-                sheet_only = sheet;
+                let target = settings.drive.angle(p, motion, env, intent);
+                sheet_only = target.sheet_only;
+                drive_motor = target.motor;
                 DriveTrim {
-                    angle_rad,
+                    angle_rad: target.trim,
                     canvas: 1.,
                 }
             };
@@ -311,6 +313,7 @@ impl Controller {
         let original = sails[0];
         sails = rig.resolve(sails, settings, &mut self.sides, weight);
         if sails[0].angle_rad != original.angle_rad {
+            drive_motor = sails[0].angle_rad;
             sheet_only = false;
         }
         let motor = if self.brig.is_some() {
@@ -318,7 +321,7 @@ impl Controller {
         } else if settings.drive == Drive::AngleCanvas {
             sails[0].dinghy_actuator_angle(p, wind, self.canvas)
         } else {
-            sails[0].angle_rad
+            drive_motor
         };
         Orders {
             sails,

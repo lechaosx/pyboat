@@ -1,0 +1,10 @@
+{
+  "tool": "built-in image_gen",
+  "source": "/home/dlabaja/.codex/generated_images/01a23ca9-11c4-7610-a60b-5210759f5da4/exec-145bbf84-d5c6-4100-bc11-f0a125e61725.png",
+  "transparent_background": true,
+  "prompt": "Use case: precise-object-edit. Make one final broad-shouldered wooden brig texture, midway between the silhouettes of references 1 and 2. Maintain the full rounded shoulder and square transom of the first image, with an intermediate maximum width between the broad first image and slender second image. Both references are the same pixel dimensions and the new image's upper and lower boundaries should fall about halfway between theirs, so on the 2172x724 canvas the central deck-and-trim region should be approximately 560 pixels tall and 2080 pixels long. True orthographic nadir, old brig deck, stern at LEFT and bow at RIGHT, mirrored around the centered horizontal axis. Keep the amber honey wood, weathered teak/narrow dark teal edge, perfectly joined ship planks with realistic thin black caulking and very subtle texture. Paint a clean narrow seam and dark rim confined to the edges. This is a material for mounting 3D hardware later, so clear deck planks throughout, no wheel, hatches, benches, mast holes, furniture, ropes, sails, shadows or scenery. Genuine alpha transparency outside entire hull.",
+  "references": [
+    "exec-1cd98f16-c42e-4f35-9d68-00c6e3457d8b.png",
+    "exec-4b0a0e79-93d5-442b-81c7-cc95340bf94f.png"
+  ]
+}

@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "heading_deg_world": 90,
   "coordinates": {
     "wind": "True wind comes FROM the indicated bearing relative to the bow. Positive is port, negative is starboard.",
@@ -17,15 +17,20 @@
   "conditions": {
     "wind_from_deg": [
       0,
+      -5,
+      5,
       -45,
       45,
       -90,
       90,
       -135,
       135,
+      -170,
+      170,
       180
     ],
     "true_wind_m_s": [
+      0,
       3,
       6,
       10,
@@ -43,7 +48,7 @@
     "current_m_s": 0,
     "depth": "deep water",
     "wave_load": "none",
-    "controller_start": "Full canvas, centered boom and rudder, no retained backing side. Each map cell and replay starts in this state.",
+    "controller_start": "Full canvas, centered rudder and fresh controller memory. The dinghy boom starts at center. The brig starts at its wind-relative neutral trim.",
     "sail_load_pose": "Geometric trim limited to physical travel. A released boom is still at its starting angle."
   },
   "fields": [
@@ -66,6 +71,28 @@
     "target_deg": "Requested geometric trim, unavailable on release.",
     "motor_deg": "Sail actuator angle including compensation for wind on the current cloth. NaN on release.",
     "load_pose_deg": "The geometric trim or released starting angle, limited to physical travel.",
-    "canvas": "Target exposed fraction. The replay shows its evolution at finite crew speed."
-  }
+    "canvas": "Target exposed fraction by sail. A brig yard angle of zero is abeam. A triangular sail angle of zero is along the hull."
+  },
+  "brig_fields": [
+    "sail_forward_n",
+    "sail_lateral_n",
+    "sail_yaw_nm",
+    "total_forward_n",
+    "total_lateral_n",
+    "total_yaw_nm",
+    "rudder_target_deg",
+    "rudder_load_pose_deg",
+    "fore_yard_target_deg",
+    "fore_yard_load_pose_deg",
+    "fore_yard_canvas",
+    "main_yard_target_deg",
+    "main_yard_load_pose_deg",
+    "main_yard_canvas",
+    "jib_target_deg",
+    "jib_load_pose_deg",
+    "jib_canvas",
+    "spanker_target_deg",
+    "spanker_load_pose_deg",
+    "spanker_canvas"
+  ]
 }

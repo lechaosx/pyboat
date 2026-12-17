@@ -5,8 +5,8 @@ use simulation::TICKS_PER_SECOND;
 use wasm_bindgen::prelude::*;
 
 use super::{
-    BoatMotion, DinghyCanvas, Environment, MotionIntent, PlaygroundBoat, SharedSimulation, Vector,
-    WorldGeometry, canvas_policy, dinghy_parameters,
+    BoatMotion, Controller, Environment, MotionIntent, PlaygroundBoat, SharedSimulation, Vector,
+    WorldGeometry, configuration,
 };
 
 fn fixture(bearing: i32, wind: i32, speed: i32) -> (BoatMotion, Environment) {
@@ -47,29 +47,35 @@ pub fn sample_stick_map(
     speed: i32,
 ) -> Result<Vec<f32>, JsError> {
     const HALF_WIDTH: i32 = 64;
-    let policy = canvas_policy(controller).ok_or_else(|| JsError::new("Unknown canvas policy"))?;
+    let (shape, settings) = configuration(controller).map_err(JsError::new)?;
     let (motion, environment) = fixture(bearing, wind, speed);
-    let params = dinghy_parameters();
+    let initial = Controller::new(shape, settings, motion, environment).map_err(JsError::new)?;
+    let params = initial.parameters();
     let mut simulation = SharedSimulation::new();
     simulation.add_boat(params, motion);
     let to_hull = Rotation::new(-motion.angle_rad);
     let angle_deg = |angle: Option<f64>| angle.map_or(f64::NAN, f64::to_degrees);
-    let mut values = Vec::with_capacity(((2 * HALF_WIDTH + 1).pow(2) * 12) as usize);
+    let fields = if initial.brig().is_some() { 20 } else { 12 };
+    let wind = to_hull.transform_vector(environment.true_wind_velocity_m_s - motion.velocity_m_s);
+    let mut values = Vec::with_capacity(((2 * HALF_WIDTH + 1).pow(2) * fields) as usize);
 
     for y in (-HALF_WIDTH..=HALF_WIDTH).rev() {
         for x in -HALF_WIDTH..=HALF_WIDTH {
             let forward = f64::from(y) / f64::from(HALF_WIDTH);
-            let rudder_goal = f64::from(x) / f64::from(HALF_WIDTH) * params.max_rudder_angle_rad;
-            let mut canvas = DinghyCanvas::default();
-            canvas.set_policy(policy);
-            let (trim, motor, exposed) =
-                canvas.target_details(params, motion, environment, forward, 1.0);
+            let intent = MotionIntent {
+                forward,
+                turn: -f64::from(x) / f64::from(HALF_WIDTH),
+            };
+            let orders = initial.clone().orders(motion, environment, intent);
+            let rudder_goal = orders.rudder;
+            let trim = orders.sails[0].angle_rad;
+            let exposed = orders.sails[0].canvas;
             let sail_pose = trim
                 .unwrap_or(motion.sail_angle_rad)
                 .clamp(-params.max_sail_angle_rad, params.max_sail_angle_rad);
             let rudder_pose =
                 rudder_goal.clamp(-params.max_rudder_angle_rad, params.max_rudder_angle_rad);
-            let [sail, total] = simulation.sample_playground_loads(
+            let [mut sail, mut total] = simulation.sample_playground_loads(
                 BoatMotion {
                     sail_angle_rad: sail_pose,
                     rudder_angle_rad: rudder_pose,
@@ -78,6 +84,13 @@ pub fn sample_stick_map(
                 environment,
                 params.sail_area_m2 * exposed,
             );
+            if let Some(rig) = initial.brig() {
+                let load = rig.target_load(motion, wind, orders.sails);
+                sail = [load.force_n.x, load.force_n.y, load.yaw_moment_n_m];
+                for j in 0..3 {
+                    total[j] += sail[j];
+                }
+            }
             let hull_sail = to_hull.transform_vector(Vector::new(sail[0], sail[1]));
             let hull_total = to_hull.transform_vector(Vector::new(total[0], total[1]));
             values.extend(
@@ -90,13 +103,31 @@ pub fn sample_stick_map(
                     total[2],
                     rudder_goal.to_degrees(),
                     rudder_pose.to_degrees(),
-                    angle_deg(trim),
-                    angle_deg(motor),
-                    sail_pose.to_degrees(),
-                    exposed,
                 ]
                 .map(|value| value as f32),
             );
+            if let Some(rig) = initial.brig() {
+                for (target, current) in orders.sails.into_iter().zip(rig.angles()) {
+                    values.extend(
+                        [
+                            angle_deg(target.angle_rad),
+                            target.angle_rad.unwrap_or(current).to_degrees(),
+                            target.canvas,
+                        ]
+                        .map(|v| v as f32),
+                    );
+                }
+            } else {
+                values.extend(
+                    [
+                        angle_deg(trim),
+                        angle_deg(orders.motor),
+                        sail_pose.to_degrees(),
+                        exposed,
+                    ]
+                    .map(|v| v as f32),
+                );
+            }
         }
     }
     Ok(values)
@@ -110,7 +141,7 @@ pub fn sample_stick_replay(
     speed: i32,
     input_name: &str,
 ) -> Result<Vec<f64>, JsError> {
-    let policy = canvas_policy(controller).ok_or_else(|| JsError::new("Unknown canvas policy"))?;
+    let (shape, settings) = configuration(controller).map_err(JsError::new)?;
     let (start, environment) = fixture(bearing, wind, speed);
     let input = match input_name {
         "stick_left" => [0.0, 0.0, -1.0, 0.0],
@@ -122,7 +153,8 @@ pub fn sample_stick_replay(
     };
     let geometry = WorldGeometry::default();
     let mut simulation = SharedSimulation::new_with_world_geometry(geometry);
-    simulation.add_boat(dinghy_parameters(), start);
+    let controller = Controller::new(shape, settings, start, environment).map_err(JsError::new)?;
+    simulation.add_boat(controller.parameters(), start);
     let mut boat = PlaygroundBoat {
         simulation,
         geometry,
@@ -130,13 +162,13 @@ pub fn sample_stick_replay(
         tick: 0,
         input,
         intent: MotionIntent::default(),
-        dinghy_canvas: DinghyCanvas::default(),
-        sail_canvas: 1.0,
+        controller,
     };
-    boat.set_canvas_policy(policy);
+
     const STEPS: u64 = 24 * TICKS_PER_SECOND;
     const STRIDE: u64 = TICKS_PER_SECOND / 4;
-    let mut values = Vec::with_capacity((STEPS / STRIDE + 1) as usize * 6);
+    let fields = if boat.brig().is_some() { 12 } else { 6 };
+    let mut values = Vec::with_capacity((STEPS / STRIDE + 1) as usize * fields);
     let to_start = Rotation::new(-start.angle_rad);
     let mut previous_angle = start.angle_rad;
     let mut yaw = 0.0;
@@ -155,9 +187,14 @@ pub fn sample_stick_replay(
                 yaw.to_degrees(),
                 velocity.x,
                 displacement.y,
-                motion.sail_angle_rad.to_degrees(),
-                boat.sail_canvas(),
             ]);
+            if let Some(rig) = boat.brig() {
+                for (index, angle) in rig.angles().into_iter().enumerate() {
+                    values.extend([angle.to_degrees(), rig.sail_canvas(index)]);
+                }
+            } else {
+                values.extend([motion.sail_angle_rad.to_degrees(), boat.sail_canvas()]);
+            }
         }
         if step < STEPS {
             boat.step_in_environment(environment);

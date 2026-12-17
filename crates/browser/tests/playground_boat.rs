@@ -92,3 +92,34 @@ fn fixed_pose_loads_mirror_beam_wind_about_the_hull() {
     assert!((mirrored_sail[1] + sail[1]).abs() < 1.0e-10);
     assert!((mirrored_sail[2] + sail[2]).abs() < 1.0e-10);
 }
+
+#[test]
+fn brig_replays_the_same_start_and_preserves_its_rig_across_rebase() {
+    use game::controller::{Gate, Settings};
+    use simulation::HullShape;
+    let geometry = WorldGeometry::default();
+    let spawn = || {
+        PlaygroundBoat::spawn_rig(geometry, 7, 3600, Vector::ZERO, 90., HullShape::Brig).unwrap()
+    };
+    let mut boat = spawn();
+    let mut reference = spawn();
+    for boat in [&mut boat, &mut reference] {
+        boat.set_settings(Settings {
+            gate: Gate::Quadrant,
+            ..Settings::default()
+        })
+        .unwrap();
+        boat.set_player_input([0.25, 1., 0., 0.]);
+        for _ in 0..120 {
+            boat.step();
+        }
+    }
+    assert_eq!(boat.motion(), reference.motion());
+    let rig = boat.brig().unwrap().angles();
+    assert_eq!(rig, reference.brig().unwrap().angles());
+    assert_ne!(rig, spawn().brig().unwrap().angles());
+    boat.rebase(WorldGeometry::new(32_000., 48_000.).unwrap(), 7, 3720);
+    assert_eq!(boat.brig().unwrap().angles(), rig);
+    boat.step();
+    assert!(boat.motion().velocity_m_s.is_finite());
+}

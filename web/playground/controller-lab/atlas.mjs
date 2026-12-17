@@ -1,7 +1,10 @@
 import {
-  colorAt, formatReadout, indexAt, intentMetrics, metrics, paint, scaleFor, speedName, windName,
+  colorAt, formatReadout, indexAt, intentMetrics, metricsFor, paint, scaleFor, speedName, windName,
 } from "./atlas-data.mjs";
-import { canvasPolicies } from "../../../playground/src/canvas-policies.ts";
+import {
+  axes, fields, changeAxis, describe, fillAxis, fillPreset, presets, presetFor, serialize,
+} from "../../../playground/src/controller-settings.ts";
+import { controller_error } from "browser/playground";
 import schemaUrl from "./schema.json?url&no-inline";
 import { showReplays } from "./replays.mjs";
 import { sample } from "./sampler-client.mjs";
@@ -13,6 +16,7 @@ const cache = new Map();
 let sampling;
 const measurements = [];
 let scenarios = [];
+let metrics;
 let selected = { x: 0, y: 0 };
 
 function setOptions(select, options, value) {
@@ -40,7 +44,7 @@ async function sampleMap(data, row) {
 
   try {
     const [values] = await sample("map", [row]);
-    if (values?.length !== data.pixels.length * data.schema.fields.length) {
+    if (values?.length !== data.pixels.length * row.fields.length) {
       throw new Error("The measurements do not match the sampler schema.");
     }
 
@@ -70,20 +74,20 @@ async function sampleMap(data, row) {
 
 function fieldValues(data, values, field) {
   if (field in intentMetrics) return Float32Array.from(data.pixels, pixel => pixel[field]);
-  const { fields } = data.schema;
+  const fields = data.fields;
   const position = fields.indexOf(field);
   return Float32Array.from(data.pixels, (_, i) => values[i * fields.length + position]);
 }
 
 const selectorLabels = {
-  controller: "Controller",
+
   wind_from_deg: "Wind from",
   true_wind_m_s: "True wind",
   through_water_m_s: "Through-water speed",
 };
 
 const selectorFormat = {
-  controller: key => canvasPolicies[key].label,
+
   wind_from_deg: windName,
   true_wind_m_s: value => `${value} m/s`,
   through_water_m_s: speedName,
@@ -124,28 +128,75 @@ function makePlot(name, data, container) {
   return { card, canvas, crosshair, data, grid, name };
 }
 
-function reconcile(data, side, preferences = {}) {
-  const row = {};
-  const { conditions } = data.schema;
-  for (const [field, formatter] of Object.entries(selectorFormat)) {
-    const select = side.controls[field];
-    const available = field === "controller" ? Object.keys(canvasPolicies) : conditions[field].map(String);
-    setOptions(select, available.map(key => [key, formatter(key)]), preferences[field] ?? select.value);
-    row[field] = select.value;
-  }
-  const { description } = canvasPolicies[row.controller];
-  if (side.controllerDescription.textContent !== description) side.controllerDescription.textContent = description;
-  row.key = Object.values(row).join("/");
-  side.row = row;
-}
-
 function setupComparison(data) {
-  const sides = ["A", "B"].map(name => ({ name, controls: {} }));
-  const [left, right] = sides;
+  const shape = $("lab-shape");
   const setup = $("comparison-setup");
-  const defaults = { wind_from_deg: "90", true_wind_m_s: "16", through_water_m_s: "2" };
+  const sides = ["A", "B"].map(name => ({
+    name, controls: {}, settings: null, conditions: { wind_from_deg: "90", true_wind_m_s: "16", through_water_m_s: "2" },
+  }));
+  const links = {};
+  const labels = {
+    preset: "Preset", ...Object.fromEntries(fields.map(key => [key, axes[key][0]])), ...selectorLabels,
+  };
 
-  for (const [field, title] of Object.entries(selectorLabels)) {
+  function update() {
+    const hull = shape.value;
+    const next = sides.map(({ name, controls, settings, conditions, description }) => {
+      fillPreset(controls.preset, hull, settings);
+      description.textContent = describe(hull, settings);
+      for (const field of fields) {
+        fillAxis(controls[field], field, settings, candidate => controller_error(serialize(hull, candidate)));
+      }
+      for (const [field, value] of Object.entries(conditions)) controls[field].value = value;
+      const controller = serialize(hull, settings);
+      const label = presets[hull][presetFor(hull, settings)]?.label ?? "Custom";
+      return { name, row: { controller, label, hull, fields: data.fields, ...conditions,
+        key: [controller, ...Object.values(conditions)].join("/") } };
+    });
+    const unlinked = [];
+    for (const field of fields) {
+      const link = links[field];
+      const inactive = sides.find(side => side.controls[field].disabled);
+      link.disabled = Boolean(inactive);
+      link.parentElement.title = inactive ? inactive.name + " · " + inactive.controls[field].title : "";
+      if (link.checked && (inactive || sides[0].settings[field] !== sides[1].settings[field])) {
+        link.checked = false;
+        unlinked.push(labels[field]);
+      }
+    }
+    if (unlinked.length) $("link-hint").textContent = "Unlinked " + unlinked.join(", ") + ". Both controllers need compatible settings.";
+    if (next.every(({ row }, i) => row.key === scenarios[i]?.row.key)) return;
+    scenarios = next;
+    showReplays(scenarios);
+    refreshMeasurements(data);
+  }
+
+  function edit(index, field, value) {
+    const side = sides[index], other = sides[1 - index];
+    if (field in selectorLabels) {
+      side.conditions[field] = value;
+      if (links[field].checked) other.conditions[field] = value;
+    } else {
+      const proposed = field === "preset" ? presets[shape.value][value].settings : changeAxis(side.settings, field, value);
+      if (links[field]?.checked) {
+        const candidate = changeAxis(other.settings, field, value);
+        const reason = controller_error(serialize(shape.value, candidate));
+        if (reason) {
+          $("link-hint").textContent = reason + " Unlink the setting or adjust the other controller first.";
+          if (other.settings[field] !== side.settings[field]) links[field].checked = false;
+          update();
+          return;
+        }
+        other.settings = candidate;
+      }
+      side.settings = proposed;
+    }
+    $("link-hint").textContent = hint;
+    update();
+  }
+
+  const hint = $("link-hint").textContent;
+  for (const [field, title] of Object.entries(labels)) {
     const row = document.createElement("div");
     row.className = "setup-row";
     const fieldLabel = document.createElement("div");
@@ -153,58 +204,61 @@ function setupComparison(data) {
     fieldLabel.textContent = title;
     const label = document.createElement("label");
     label.className = "setup-link";
-    const link = document.createElement("input");
-    link.type = "checkbox";
-    link.setAttribute("aria-label", `Link ${title}`);
-    link.setAttribute("aria-describedby", "link-hint");
-    link.checked = field !== "controller";
-    label.append(link);
-
+    if (field !== "preset") {
+      const link = document.createElement("input");
+      links[field] = link;
+      link.type = "checkbox";
+      link.setAttribute("aria-label", "Link " + title);
+      link.setAttribute("aria-describedby", "link-hint");
+      link.checked = field in selectorLabels;
+      label.append(link);
+      link.addEventListener("change", () => {
+        if (link.checked) edit(0, field, sides[0].controls[field].value);
+      });
+    }
     const controls = sides.map((side, i) => {
       const select = document.createElement("select");
-      select.setAttribute("aria-label", `${side.name} ${title}`);
+      select.setAttribute("aria-label", side.name + " " + title);
       side.controls[field] = select;
-      select.addEventListener("change", () => {
-        reconcile(data, side);
-        if (link.checked) reconcile(data, sides[1 - i], { [field]: side.row[field] });
-        applySettings();
-      });
-      if (field !== "controller") return select;
-
+      select.addEventListener("change", () => edit(i, field, select.value));
+      if (field in selectorLabels) {
+        const choices = data.schema.conditions[field].map(String);
+        setOptions(select, choices.map(key => [key, selectorFormat[field](key)]), side.conditions[field]);
+      }
+      if (field !== "preset") return select;
       const description = document.createElement("p");
-      description.id = `controller-description-${side.name.toLowerCase()}`;
+      description.id = "controller-description-" + side.name.toLowerCase();
       description.setAttribute("aria-live", "polite");
       select.setAttribute("aria-describedby", description.id);
-      side.controllerDescription = description;
+      side.description = description;
       const control = document.createElement("div");
       control.className = "setup-controller";
       control.append(select, description);
       return control;
     });
-    link.addEventListener("change", () => {
-      if (!link.checked) return;
-      reconcile(data, right, { [field]: left.row[field] });
-      applySettings();
-    });
     row.append(fieldLabel, controls[0], label, controls[1]);
     setup.append(row);
   }
 
-  function applySettings() {
-    const next = sides.map(({ name, row }) => ({ name, row }));
-    if (next.every(({ row }, i) => row.key === scenarios[i]?.row.key)) return;
-    scenarios = next;
-
-    showReplays(scenarios);
-    refreshMeasurements(data);
+  function resetHull() {
+    const hull = shape.value;
+    const brig = hull === "Brig";
+    data.fields = brig ? data.schema.brig_fields : data.schema.fields;
+    metrics = metricsFor(hull);
+    sides[0].settings = presets[hull]["angle-canvas"].settings;
+    sides[1].settings = presets[hull][brig ? "transfer" : "strict"].settings;
+    for (const axis of fields) links[axis].checked = false;
+    const previous = measurements.map(m => m.field).filter(key => key in metrics);
+    measurements.length = 0;
+    $("measurement-rows").replaceChildren();
+    const defaults = [brig ? "total_yaw_nm" : "main_canvas", "total_forward_n"];
+    for (const key of new Set([...previous, ...defaults])) makeMeasurement(data, key);
+    updateMeasurementOptions();
+    $("link-hint").textContent = hint;
+    update();
   }
-
-  makeMeasurement(data, "main_canvas");
-  makeMeasurement(data, "total_forward_n");
-  updateMeasurementOptions();
-  reconcile(data, left, { ...defaults, controller: "angle-canvas" });
-  reconcile(data, right, { ...defaults, controller: "strict" });
-  applySettings();
+  shape.addEventListener("change", resetHull);
+  resetHull();
   setup.hidden = false;
   $("link-hint").hidden = false;
   $("comparison-results").hidden = false;
@@ -348,7 +402,7 @@ function refreshMeasurements(data) {
     const limit = scaleFor(metric, values);
     for (const [i, { row }] of settings.entries()) {
       const panel = panels[i];
-      panel.context.textContent = canvasPolicies[row.controller].label;
+      panel.context.textContent = row.label;
       panel.values = values[i];
       draw(panel, limit, metric);
     }

@@ -202,3 +202,17 @@ fn bounded_assist_accounts_for_the_final_side_choice() {
             <= 0.05 * 0.5 * full_drive + 1e-8
     );
 }
+
+#[test]
+fn force_trim_reports_the_geometric_target_before_load_compensation() {
+    let motion = pose(0.);
+    let env = wind(90., 4.);
+    let settings = Settings {
+        drive: Drive::ForceTrim,
+        ..Settings::default()
+    };
+    let mut controller = Controller::new(HullShape::Dinghy, settings, motion, env).unwrap();
+    let orders = controller.orders(motion, env, MotionIntent::default());
+    assert!(orders.sails[0].angle_rad.unwrap().abs() < 1e-12);
+    assert!(orders.motor.unwrap() < 0.);
+}

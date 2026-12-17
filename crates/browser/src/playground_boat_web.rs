@@ -1,8 +1,8 @@
 use crate::lantern_maps::{
     SHADOW_TEXELS, cell_bytes, face_projections, light_lists, projection_rows,
 };
-use crate::playground_boat::canvas_policy;
 use crate::{ClothMotion, PlaygroundBoat};
+use crate::{boat_sprites::brig_mesh, playground_boat::configuration};
 use rapier2d_f64::glamx::Vec2;
 use simulation::WorldGeometry;
 use wasm_bindgen::prelude::*;
@@ -21,6 +21,7 @@ pub struct PlaygroundBoatDriver {
 #[wasm_bindgen]
 impl PlaygroundBoatDriver {
     #[wasm_bindgen(constructor)]
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         width: f64,
         height: f64,
@@ -29,19 +30,23 @@ impl PlaygroundBoatDriver {
         x: f64,
         y: f64,
         heading_offset_deg: f64,
+        settings: &str,
     ) -> Result<Self, JsValue> {
         let geometry = WorldGeometry::new(width, height)
             .map_err(|error| JsValue::from_str(&error.to_string()))?;
-        let boat = PlaygroundBoat::spawn_with_heading(
+        let (shape, settings) = configuration(settings).map_err(JsValue::from_str)?;
+        let mut boat = PlaygroundBoat::spawn_rig(
             geometry,
             seed,
             tick,
             rapier2d_f64::prelude::Vector::new(x, y),
             heading_offset_deg,
+            shape,
         )
         .ok_or_else(|| {
             JsValue::from_str("No safe water nearby; pan toward the sea and try again")
         })?;
+        boat.set_settings(settings).map_err(JsValue::from_str)?;
         let cloth = ClothMotion::new(&boat.scene());
         Ok(Self {
             boat,
@@ -59,11 +64,15 @@ impl PlaygroundBoatDriver {
         self.boat.rebase(geometry, seed, tick);
         Ok(())
     }
-    pub fn set_canvas_policy(&mut self, policy: &str) -> Result<(), JsValue> {
-        let policy =
-            canvas_policy(policy).ok_or_else(|| JsValue::from_str("Unknown canvas policy"))?;
-        self.boat.set_canvas_policy(policy);
-        Ok(())
+    pub fn length_m(&self) -> f64 {
+        self.boat.controller.parameters().hull.length_m
+    }
+    pub fn set_controller(&mut self, id: &str) -> Result<(), JsValue> {
+        let (shape, settings) = configuration(id).map_err(JsValue::from_str)?;
+        if shape != self.boat.controller.parameters().hull.shape {
+            return Err(JsValue::from_str("Respawn to change the boat."));
+        }
+        self.boat.set_settings(settings).map_err(JsValue::from_str)
     }
     pub fn step(&mut self, forward: f32, turn: f32, world_x: f32, world_y: f32) {
         self.boat
@@ -88,7 +97,7 @@ impl PlaygroundBoatDriver {
     }
     pub fn state(&self) -> Vec<f64> {
         let m = self.boat.motion();
-        vec![
+        let mut values = vec![
             m.position_m.x,
             m.position_m.y,
             m.angle_rad,
@@ -101,7 +110,11 @@ impl PlaygroundBoatDriver {
             self.boat.tick() as f64,
             self.boat.environment().water_depth_m,
             self.boat.sail_canvas(),
-        ]
+        ];
+        if let Some(rig) = self.boat.brig() {
+            values.extend(rig.angles());
+        }
+        values
     }
     #[allow(clippy::too_many_arguments)]
     pub fn prepare_mesh(
@@ -116,24 +129,31 @@ impl PlaygroundBoatDriver {
         time_seconds: f64,
     ) {
         let mut lights = Vec::new();
-        let (vertices, batches) = crate::boat_sprites::sprite_vertices(
-            &[self
-                .boat
-                .scene_near_camera(rapier2d_f64::prelude::Vector::new(
-                    f64::from(camera_x),
-                    f64::from(camera_y),
-                ))],
-            &[self.cloth.pose()],
-            self.boat.geometry,
-            self.boat.seed,
-            Vec2::new(camera_x, camera_y),
-            (output_width, output_height),
-            view_height,
-            camera_height_m,
-            crate::visual_pixel_footprint_m(view_height, scene_height),
-            time_seconds,
-            Some(&mut lights),
-        );
+        let camera = rapier2d_f64::prelude::Vector::new(f64::from(camera_x), f64::from(camera_y));
+        let footprint = crate::visual_pixel_footprint_m(view_height, scene_height);
+        let (vertices, batches) = if self.boat.brig().is_some() {
+            brig_mesh::vertices(
+                &self.boat,
+                camera,
+                footprint,
+                time_seconds,
+                self.cloth.pose(),
+            )
+        } else {
+            crate::boat_sprites::sprite_vertices(
+                &[self.boat.scene_near_camera(camera)],
+                &[self.cloth.pose()],
+                self.boat.geometry,
+                self.boat.seed,
+                Vec2::new(camera_x, camera_y),
+                (output_width, output_height),
+                view_height,
+                camera_height_m,
+                footprint,
+                time_seconds,
+                Some(&mut lights),
+            )
+        };
         if let Some(light) = lights.first() {
             let width =
                 crate::view_width_m(output_width as f32 / output_height as f32, view_height);
@@ -247,7 +267,7 @@ pub fn playground_boat_composite_shader_source() -> String {
 
 #[wasm_bindgen]
 pub fn playground_boat_image_count() -> u32 {
-    crate::BOAT_IMAGES.len() as u32
+    (crate::BOAT_IMAGES.len() + brig_mesh::IMAGES.len()) as u32
 }
 
 #[wasm_bindgen]
@@ -259,8 +279,12 @@ pub struct PlaygroundBoatImage {
 impl PlaygroundBoatImage {
     #[wasm_bindgen(constructor)]
     pub fn new(index: u32) -> Result<Self, JsValue> {
-        let mut decoder =
-            png::Decoder::new(std::io::Cursor::new(crate::BOAT_IMAGES[index as usize]));
+        let bytes = crate::BOAT_IMAGES
+            .into_iter()
+            .chain(brig_mesh::IMAGES)
+            .nth(index as usize)
+            .ok_or_else(|| JsValue::from_str("Unknown boat image"))?;
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
         decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
         let mut reader = decoder
             .read_info()
@@ -290,4 +314,9 @@ impl PlaygroundBoatImage {
     pub fn pixels(&self, level: u32) -> Vec<u8> {
         self.mips[level as usize].rgba.clone()
     }
+}
+
+#[wasm_bindgen]
+pub fn controller_error(id: &str) -> Option<String> {
+    configuration(id).err().map(str::to_owned)
 }

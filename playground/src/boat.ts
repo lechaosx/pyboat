@@ -1,11 +1,13 @@
 import {
-  PlaygroundBoatDriver, PlaygroundBoatImage, playground_boat_image_count,
+  controller_error, PlaygroundBoatDriver, PlaygroundBoatImage, playground_boat_image_count,
   playground_boat_shader_source, playground_boat_composite_shader_source, playground_boat_shadow_shader_source,
   playground_boat_shadow_coverage_shader_source,
   playground_lantern_layout,
 } from "browser/playground";
 
-import { canvasPolicies } from "./canvas-policies.ts";
+import {
+  axes, fields, changeAxis, describe, fillAxis, fillPreset, presets, serialize, type Shape, type Settings,
+} from "./controller-settings.ts";
 
 export const lanternLayoutEntries: GPUBindGroupLayoutEntry[] = [
   { binding: 17, visibility: 2, buffer: { type: "read-only-storage" } },
@@ -24,6 +26,9 @@ export class DrivingBoat {
   readonly readout: HTMLElement;
   readonly message: HTMLElement;
   private readonly sailor: HTMLSelectElement;
+  private readonly shape: HTMLSelectElement;
+  private readonly axes = new Map(fields.map(field => [field, document.createElement("select")]));
+  private settings: Settings = presets.Dinghy["angle-canvas"]!.settings;
   private readonly heading: HTMLSelectElement;
   private readonly policyHelp: HTMLElement;
   private readonly restart: HTMLButtonElement;
@@ -37,18 +42,19 @@ export class DrivingBoat {
 
   private readonly getWorld: () => BoatWorld;
   private readonly getCenter: () => [number, number];
-  private readonly spawned: (position: [number, number], tick: bigint) => void;
+  private readonly spawned: (position: [number, number], tick: bigint, lengthM: number) => void;
   private readonly playback: (active: boolean, paused: boolean) => void;
   constructor(
     canvas: HTMLCanvasElement,
     getWorld: () => BoatWorld,
     getCenter: () => [number, number],
-    spawned: (position: [number, number], tick: bigint) => void,
+    spawned: (position: [number, number], tick: bigint, lengthM: number) => void,
     playback: (active: boolean, paused: boolean) => void,
   ) {
     this.getWorld = getWorld; this.getCenter = getCenter; this.spawned = spawned; this.playback = playback;
     this.element.className = "panel-section boat-controls";
     this.element.innerHTML = `<h2>Drive a boat</h2>
+      <label>Boat <select id="boat-shape"><option>Dinghy</option><option>Brig</option></select></label>
       <div class="boat-actions"><button id="boat-spawn">Spawn / respawn</button><button id="boat-restart" disabled>Repeat start</button><button id="boat-remove" disabled>Remove</button><button id="boat-pause" disabled>Pause</button></div>
       <label for="boat-heading">Starting course <select id="boat-heading">
         <option value="0">Downwind</option>
@@ -56,8 +62,9 @@ export class DrivingBoat {
         <option value="-90">Beam reach (starboard wind)</option>
         <option value="180">Headwind</option>
       </select></label>
-      <label for="boat-sailor">Sailor <select id="boat-sailor" aria-describedby="boat-policy-help"></select></label>
+      <label for="boat-sailor">Preset <select id="boat-sailor" aria-describedby="boat-policy-help"></select></label>
       <p id="boat-policy-help"></p>
+      <details id="boat-controls"><summary>Controller settings</summary></details>
       <p><a href="./controller-lab/">Compare sailors in the Controller Lab</a></p>
       <label><input id="boat-follow" type="checkbox" checked> Follow boat / drive with pointer</label>
       <p>W/S power · A/D turn · gamepad or drag to steer toward a world direction. Disable follow to pan.</p>
@@ -67,14 +74,25 @@ export class DrivingBoat {
     this.readout = this.element.querySelector<HTMLElement>("#boat-readout")!;
     this.message = this.element.querySelector<HTMLElement>("#boat-message")!;
     this.sailor = this.element.querySelector<HTMLSelectElement>("#boat-sailor")!;
-    this.sailor.append(...Object.entries(canvasPolicies).map(([id, { label }]) => new Option(label, id)));
+    this.shape = this.element.querySelector<HTMLSelectElement>("#boat-shape")!;
     this.heading = this.element.querySelector<HTMLSelectElement>("#boat-heading")!;
     this.policyHelp = this.element.querySelector<HTMLElement>("#boat-policy-help")!;
     this.restart = this.element.querySelector<HTMLButtonElement>("#boat-restart")!;
     this.remove = this.element.querySelector<HTMLButtonElement>("#boat-remove")!;
     this.pause = this.element.querySelector<HTMLButtonElement>("#boat-pause")!;
-    this.sailor.addEventListener("change", () => this.applyCanvasPolicy());
-    this.applyCanvasPolicy();
+    this.sailor.addEventListener("change", () => this.applySettings(presets[this.hull][this.sailor.value]!.settings));
+    this.shape.addEventListener("change", () => {
+      this.applySettings(presets[this.hull]["angle-canvas"]!.settings);
+    });
+    const controls = this.element.querySelector("#boat-controls")!;
+    for (const [field, select] of this.axes) {
+      const label = document.createElement("label");
+      label.append(axes[field][0], select);
+      select.id = "boat-" + field;
+      select.addEventListener("change", () => this.applySettings(changeAxis(this.settings, field, select.value)));
+      controls.append(label);
+    }
+    this.applySettings(this.settings);
     this.element.querySelector("#boat-spawn")!.addEventListener("click", () => {
       this.spawn(this.getWorld(), this.getCenter(), Number(this.heading.value), false);
     });
@@ -83,6 +101,7 @@ export class DrivingBoat {
     });
     this.remove.addEventListener("click", () => {
       this.driver?.free(); this.driver = undefined; this.clearInput();
+      this.shape.disabled = false; this.shape.title = "";
       this.start = undefined;
       this.restart.disabled = this.remove.disabled = this.pause.disabled = true;
       this.readout.textContent = ""; this.message.textContent = "";
@@ -133,22 +152,27 @@ export class DrivingBoat {
     this.playback(true, paused);
   }
   private clearInput(): void { this.keys.clear(); this.pointer = undefined; this.stick.hidden = true; }
-  private applyCanvasPolicy(): void {
-    const policy = this.sailor.value;
-    this.driver?.set_canvas_policy(policy);
-    this.policyHelp.textContent = canvasPolicies[policy]!.description;
+  private get hull(): Shape { return this.shape.value as Shape; }
+  private applySettings(settings: Settings): void {
+    this.driver?.set_controller(serialize(this.hull, settings));
+    this.settings = settings;
+    fillPreset(this.sailor, this.hull, settings);
+    this.policyHelp.textContent = describe(this.hull, settings);
+    for (const [field, select] of this.axes) {
+      fillAxis(select, field, settings, next => controller_error(serialize(this.hull, next)));
+    }
   }
   private spawn(world: BoatWorld, center: [number, number], heading: number, paused: boolean): void {
     try {
-      const driver = new PlaygroundBoatDriver(world.width, world.height, world.seed, world.tick, ...center, heading);
+      const driver = new PlaygroundBoatDriver(world.width, world.height, world.seed, world.tick, ...center, heading, serialize(this.hull, this.settings));
       this.driver?.free(); this.driver = driver;
-      this.applyCanvasPolicy();
+      this.shape.disabled = true; this.shape.title = "Remove the boat to switch hulls.";
       this.start = { world, center, heading };
       this.heading.value = String(heading);
       this.world = world; this.clearInput(); this.follow.checked = true;
       this.restart.disabled = this.remove.disabled = this.pause.disabled = false;
       this.setPaused(paused);
-      const state = driver.state(); this.spawned([state[0]!, state[1]!], world.tick);
+      const state = driver.state(); this.spawned([state[0]!, state[1]!], world.tick, driver.length_m());
       this.message.textContent = "";
     } catch (error) { this.message.textContent = String(error); }
   }
@@ -173,7 +197,12 @@ export class DrivingBoat {
   }
   state(): Float64Array | undefined {
     const state = this.driver?.state();
-    if (state) this.readout.textContent = `${state[3]!.toFixed(2)} m/s · yaw ${(state[4]! * 180 / Math.PI).toFixed(1)}°/s · boom ${(state[7]! * 180 / Math.PI).toFixed(0)}° · canvas ${(100 * state[11]!).toFixed(1)}% · depth ${state[10]!.toFixed(1)} m · intent ${state[5]!.toFixed(2)}, ${state[6]!.toFixed(2)}`;
+    if (state) {
+      const trim = this.hull === "Brig"
+        ? "yards " + [state[12]!, state[13]!].map(rad => (rad * 180 / Math.PI).toFixed(0) + "°").join(" / ")
+        : "boom " + (state[7]! * 180 / Math.PI).toFixed(0) + "°";
+      this.readout.textContent = `${state[3]!.toFixed(2)} m/s · yaw ${(state[4]! * 180 / Math.PI).toFixed(1)}°/s · ${trim} · canvas ${(100 * state[11]!).toFixed(1)}% · depth ${state[10]!.toFixed(1)} m · intent ${state[5]!.toFixed(2)}, ${state[6]!.toFixed(2)}`;
+    }
     return state;
   }
 }
