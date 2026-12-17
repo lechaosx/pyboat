@@ -231,6 +231,7 @@ export class BoatPass {
   private readonly coverageSmearSampler: GPUSampler;
   private readonly coverageLevelSampler: GPUSampler;
   private coverage: { texture: GPUTexture; inputs: GPUBindGroup[] };
+  private coverageInUse = false;
   private vertices: Uint8Array = new Uint8Array();
   private batches: Uint32Array = new Uint32Array();
   private readonly sceneEntries: GPUBindGroupEntry[];
@@ -361,6 +362,8 @@ export class BoatPass {
       { binding: 20, resource: this.lanternSampler },
     ];
   }
+  // Whether the Sun's coverage map holds the boats' cover this frame.
+  coverageUsed(): boolean { return this.coverageInUse; }
   shadowEntries(): GPUBindGroupEntry[] {
     return [...this.shadowMapEntries(), { binding: 14, resource: this.coverage.texture.createView() }, { binding: 15, resource: this.coverageSampler },
       { binding: 16, resource: this.coverageSmearSampler }, ...this.lanternEntries()];
@@ -410,7 +413,8 @@ export class BoatPass {
       this.drawShadow(pass, light);
       pass.end();
     }
-    if (frame[38]! > 0) {
+    this.coverageInUse = frame[38]! > 0;
+    if (this.coverageInUse) {
       this.coverage.inputs.forEach((input, level) => {
         const pass = encoder.beginRenderPass({ colorAttachments: [{
           view: this.coverage.texture.createView({ baseMipLevel: level, mipLevelCount: 1 }), loadOp: "clear", storeOp: "store", clearValue: [1, 1, 1, 1],

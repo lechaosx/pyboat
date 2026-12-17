@@ -450,6 +450,11 @@ impl BoatShadowMaps {
         resized
     }
 
+    /// Whether the Sun's coverage map holds the boats' cover this frame.
+    pub fn coverage_used(&self) -> bool {
+        self.coverage_used
+    }
+
     pub(crate) fn encode(
         &self,
         encoder: &mut wgpu::CommandEncoder,

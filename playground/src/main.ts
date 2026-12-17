@@ -2248,7 +2248,7 @@ function renderFrame(): Promise<void> {
   depthPass.draw(6 * (endColumn! - firstColumn!), endRow! - firstRow!, 6 * firstColumn!, firstRow!);
   depthPass.end();
   if (fields) {
-    bedLight.encode(encoder);
+    bedLight.encode(encoder, boatPass?.coverageUsed() ?? false);
   }
   const illumination = renderResources.illumination;
   if (illumination) {

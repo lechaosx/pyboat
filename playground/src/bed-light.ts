@@ -2,17 +2,18 @@ import { bed_light_map_shader_source } from "browser/playground";
 
 // The Sun's bed-light map, gathered each frame as crates/browser/src/bed_light.rs
 // gathers it for the game; keep the two synchronized.
-const FORMAT: GPUTextureFormat = "r16float";
+const FORMAT: GPUTextureFormat = "rg16float";
 const MARGIN = 1.25;
 const PIXELS_PER_TEXEL = 2;
-const GRID_STEPS = { off: 4, soft: 4, detailed: 2 } as const;
-const BAND_ROWS = 16;
+const GRID_STEPS = { off: 8, soft: 4, detailed: 2 } as const;
+const BAND_ROWS = { off: 8, soft: 16, detailed: 16 } as const;
 const PATCH = 4;
-const TEXEL_MULTIPLE = GRID_STEPS.soft * BAND_ROWS;
+const TEXEL_MULTIPLE = GRID_STEPS.soft * BAND_ROWS.soft;
 const LEVELS = Math.log2(TEXEL_MULTIPLE) + 1;
 const DRAW_BYTES = 16;
+const DRAWS_BYTES = 3 * DRAW_BYTES + 8;
 // The scene's resources the pass reads.
-const SCENE_BINDINGS = [0, 1, 2, 3, 5, 11, 12, 13];
+const SCENE_BINDINGS = [0, 1, 2, 3, 5, 10, 11, 12, 13, 14, 15];
 
 export type Caustics = keyof typeof GRID_STEPS;
 
@@ -20,12 +21,13 @@ type BedLightMap = {
   key: string;
   caustics: Caustics;
   cells: [number, number];
+  bandRows: number;
   texture: GPUTexture;
   view: GPUTextureView;
   levels: GPUTextureView[];
   mipInputs: GPUBindGroup[];
   buffers: GPUBuffer[];
-  texelUniform: GPUBuffer;
+  gridUniform: GPUBuffer;
   frame: GPUBuffer;
   draws: GPUBuffer;
   bandMarks: GPUBuffer;
@@ -61,9 +63,12 @@ export class BedLight {
       texture(2, "float"),
       { binding: 3, visibility, sampler: {} },
       texture(5, "unfilterable-float"),
+      { binding: 10, visibility, buffer: { type: "uniform" } },
       texture(11, "float"),
       { binding: 12, visibility, sampler: {} },
       { binding: 13, visibility, buffer: { type: "uniform" } },
+      { binding: 14, visibility, texture: { sampleType: "float" } },
+      { binding: 15, visibility, sampler: {} },
       { binding: 23, visibility, buffer: { type: "uniform" } },
     ];
     const storage = (binding: number, type: GPUBufferBindingType): GPUBindGroupLayoutEntry =>
@@ -90,7 +95,7 @@ export class BedLight {
       fragment: {
         module,
         entryPoint: fragment,
-        targets: [{ format: FORMAT, ...(blend ? { blend } : {}), writeMask: 1 }],
+        targets: [{ format: FORMAT, ...(blend ? { blend } : {}), writeMask: 1 | 2 }],
       },
       primitive: { topology },
     });
@@ -124,18 +129,21 @@ export class BedLight {
     const levels = Array.from({ length: LEVELS }, (_, level) =>
       texture.createView({ baseMipLevel: level, mipLevelCount: 1 }));
     const gridStep = GRID_STEPS[caustics];
-    const bands = texels[1] / (gridStep * BAND_ROWS);
+    const bandRows = BAND_ROWS[caustics];
+    const bands = texels[1] / (gridStep * bandRows);
     const buffer = (size: number, usage: number) => this.device.createBuffer({ size, usage });
-    const texelUniform = buffer(16, 0x40 | 0x08);
-    this.device.queue.writeBuffer(texelUniform, 0, new Uint32Array([texels[0], texels[1], gridStep, 0]));
+    const gridUniform = buffer(32, 0x40 | 0x08);
+    this.device.queue.writeBuffer(gridUniform, 0,
+      new Uint32Array([texels[0], texels[1], gridStep, bandRows, caustics === "off" ? 0 : 1, 0, 0, 0]));
     const frame = buffer(32, 0x80);
-    const draws = buffer(3 * DRAW_BYTES + 4, 0x80 | 0x100 | 0x08);
+    const draws = buffer(DRAWS_BYTES, 0x80 | 0x100 | 0x08);
     const bandMarks = buffer(4 * bands, 0x80);
     const bandList = buffer(4 * bands, 0x80);
     this.map = {
       key,
       caustics,
       cells: [texels[0] / gridStep, texels[1] / gridStep],
+      bandRows,
       texture,
       view: texture.createView(),
       levels,
@@ -143,8 +151,8 @@ export class BedLight {
         layout: this.mip.getBindGroupLayout(0),
         entries: [{ binding: 0, resource: finer }, { binding: 1, resource: this.mipSampler }],
       })),
-      buffers: [texelUniform, frame, draws, bandMarks, bandList],
-      texelUniform,
+      buffers: [gridUniform, frame, draws, bandMarks, bandList],
+      gridUniform,
       frame,
       draws,
       bandMarks,
@@ -167,7 +175,7 @@ export class BedLight {
     const map = this.map!;
     const scene = [
       ...sceneEntries.filter((entry) => SCENE_BINDINGS.includes(entry.binding)),
-      { binding: 23, resource: { buffer: map.texelUniform } },
+      { binding: 23, resource: { buffer: map.gridUniform } },
     ];
     this.input = {
       compute: this.device.createBindGroup({ layout: this.computeLayout, entries: [
@@ -185,10 +193,11 @@ export class BedLight {
     };
   }
 
-  // A map without caustics only zeroes its draws, so the scene reads none of it.
-  encode(encoder: GPUCommandEncoder): void {
+  // A map without caustics and without `boats` shading the bed only zeroes its
+  // draws, so the scene reads none of it.
+  encode(encoder: GPUCommandEncoder, boats: boolean): void {
     const map = this.map!;
-    if (map.caustics === "off") {
+    if (map.caustics === "off" && !boats) {
       encoder.clearBuffer(map.draws);
       return;
     }
@@ -203,7 +212,7 @@ export class BedLight {
       Math.ceil(Math.ceil((map.cells[1] + 1) / PATCH) / 8),
     );
     pass.setPipeline(this.listBands);
-    pass.dispatchWorkgroups(Math.ceil(map.cells[1] / BAND_ROWS / 64));
+    pass.dispatchWorkgroups(Math.ceil(map.cells[1] / map.bandRows / 64));
     pass.setPipeline(this.finishDraws);
     pass.dispatchWorkgroups(1);
     pass.end();

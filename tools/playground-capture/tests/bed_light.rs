@@ -1,5 +1,6 @@
 //! The drawn waves focus the Sun's beam on a bed the clear water shows into
-//! caustics, without adding or losing light.
+//! caustics, without adding or losing light, and the boats' shadow on the
+//! bed takes that light on every caustics setting.
 
 use std::{
     fs,
@@ -7,16 +8,19 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-/// The Sun's light on the bed per unit of level water's over a production
-/// view's bed-light map, its view `view_height_m` tall about `camera_m`, with
-/// `caustics`.
+/// The Sun's light on the bed per unit of level water's, then that light as
+/// the boats leave it, over the bed-light map of a production view `width`
+/// pixels wide at 16:9, `view_height_m` tall about `camera_m`, with
+/// `caustics` and `boat_m`'s boat.
 fn bed_light(
     name: &str,
+    width: u32,
     camera_m: [f64; 2],
     view_height_m: f64,
     world_time_seconds: f64,
     caustics: &str,
-) -> Vec<f32> {
+    boat_m: Option<[f64; 2]>,
+) -> Vec<[f32; 2]> {
     // Tests running in parallel may capture the same view.
     static CAPTURES: AtomicUsize = AtomicUsize::new(0);
     let output = std::env::temp_dir().join(format!(
@@ -30,9 +34,9 @@ fn bed_light(
             "--diagnostic",
             "scene_production",
             "--width",
-            "480",
+            &width.to_string(),
             "--height",
-            "270",
+            &(width * 9 / 16).to_string(),
             "--camera-x",
             &camera_m[0].to_string(),
             "--camera-y",
@@ -44,6 +48,12 @@ fn bed_light(
             "--caustics",
             caustics,
         ])
+        .args(
+            boat_m
+                .map(|[x, y]| ["--boat".to_owned(), format!("{x},{y},30")])
+                .into_iter()
+                .flatten(),
+        )
         .arg("--bed-light")
         .arg(&map)
         .arg("--output")
@@ -57,10 +67,15 @@ fn bed_light(
     );
     let light = fs::read(&map)
         .unwrap()
-        .as_chunks::<2>()
+        .as_chunks::<4>()
         .0
         .iter()
-        .map(|bytes| half_to_f32(u16::from_le_bytes(*bytes)))
+        .map(|&[a, b, c, d]| {
+            [
+                half_to_f32(u16::from_le_bytes([a, b])),
+                half_to_f32(u16::from_le_bytes([c, d])),
+            ]
+        })
         .collect();
     for path in [
         map,
@@ -87,7 +102,18 @@ fn half_to_f32(bits: u16) -> f32 {
 #[test]
 fn the_waves_focus_the_suns_beam_on_a_clear_bed_without_adding_or_losing_light() {
     for caustics in ["soft", "detailed"] {
-        let light = bed_light("sand", [-7_799.0, 770.0], 15.0, 446_400.0, caustics);
+        let light: Vec<f32> = bed_light(
+            "sand",
+            480,
+            [-7_799.0, 770.0],
+            15.0,
+            446_400.0,
+            caustics,
+            None,
+        )
+        .into_iter()
+        .map(|[light, _]| light)
+        .collect();
         let count = light.len() as f64;
         let mean = light.iter().map(|&value| f64::from(value)).sum::<f64>() / count;
         let variance = light
@@ -113,7 +139,11 @@ fn the_waves_focus_the_suns_beam_on_a_clear_bed_without_adding_or_losing_light()
 #[test]
 fn detailed_caustics_resolve_more_of_the_faint_net_than_soft_ones() {
     let spread = |caustics| {
-        let mut light = bed_light("rock", [-8_420.0, 60.0], 15.0, 4_800.0, caustics);
+        let mut light: Vec<f32> =
+            bed_light("rock", 480, [-8_420.0, 60.0], 15.0, 4_800.0, caustics, None)
+                .into_iter()
+                .map(|[light, _]| light)
+                .collect();
         light.sort_by(f32::total_cmp);
         let percentile = |share: f64| light[(share * (light.len() - 1) as f64) as usize];
         percentile(0.9) - percentile(0.1)
@@ -124,4 +154,30 @@ fn detailed_caustics_resolve_more_of_the_faint_net_than_soft_ones() {
         detailed > 1.2 * soft,
         "interdecile range: soft {soft}, detailed {detailed}"
     );
+}
+
+/// A boat at rest over sand 3 m deep, the Sun 38° high. Without caustics the
+/// map carries level water's light, which the boat's grid leaves whole: no
+/// texel takes it twice or misses it where its bands meet the level ones.
+#[test]
+fn a_boats_shadow_takes_the_light_on_the_bed_on_every_caustics_setting() {
+    let site = [-7_872.0, 960.0];
+    for caustics in ["off", "soft", "detailed"] {
+        let shaded = bed_light("boat", 960, site, 15.0, 446_400.0, caustics, Some(site));
+        if caustics == "off" {
+            let uneven = shaded.iter().filter(|&&[light, _]| light != 1.0).count();
+            assert_eq!(uneven, 0, "off: texels not at level water's light");
+        }
+        let darkest = shaded
+            .iter()
+            .filter(|&&[light, _]| light > 0.5)
+            .map(|&[light, left]| left / light)
+            .fold(f32::INFINITY, f32::min);
+        assert!(darkest < 0.2, "{caustics}: darkest share left {darkest}");
+        let open = bed_light("open", 960, site, 15.0, 446_400.0, caustics, None);
+        assert!(
+            open.iter().all(|&[light, left]| light == left),
+            "{caustics}: light lost without boats"
+        );
+    }
 }

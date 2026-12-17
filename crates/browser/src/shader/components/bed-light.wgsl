@@ -1,12 +1,13 @@
-// The Sun's light on the bed per unit of the light level water passes, which
-// the bed-light pass (bed-light-map-entry.wgsl) gathers each frame over the
-// view and a margin about it, with tent mips.
+// The Sun's light on the bed per unit of the light level water passes, then
+// that light as the boats leave it, which the bed-light pass
+// (bed-light-map-entry.wgsl) gathers each frame over the view and a margin
+// about it, with tent mips.
 @group(0) @binding(21) var bed_light_map: texture_2d<f32>;
 @group(0) @binding(22) var bed_light_sampler: sampler;
-// The pass's indirect draw arguments (`BedLightDraws` in
-// bed-light-map-entry.wgsl), whose strips are drawn once any band holds
+// The pass's draws (`BedLightDraws` in bed-light-map-entry.wgsl): its
+// indirect draw arguments, then a count, then whether the map gathers
 // caustics.
-@group(0) @binding(30) var<storage, read> bed_light_draw_arguments: array<vec4<u32>, 3>;
+@group(0) @binding(30) var<storage, read> bed_light_draw_arguments: array<u32, 14>;
 
 // The map spans the view times this, so beams entering beside the view land
 // in it. Keep synchronized with `MARGIN` in bed_light.rs.
@@ -16,17 +17,23 @@ fn bed_light_map_extent_m() -> vec2<f32> {
     return BED_LIGHT_MAP_MARGIN * scene.camera_and_view_m.zw;
 }
 
-// Whether any band of the map holds caustics this frame; while none does,
-// the pass leaves the map as it was.
+// Whether the pass drew any band this frame, of caustics or a boat's shadow;
+// while it drew none, it leaves the map as it was.
+fn bed_light_drawn() -> bool {
+    return bed_light_draw_arguments[5] != 0u;
+}
+
+// Whether the map holds caustics this frame.
 fn bed_light_shows_caustics() -> bool {
-    return bed_light_draw_arguments[1].y != 0u;
+    return bed_light_drawn() && bed_light_draw_arguments[13] != 0u;
 }
 
 // The Sun's light on the bed at camera-relative `relative_m` per unit of
-// level water's, averaged over a normal spread of `sigma_m`. The map's mips
+// level water's, then that light as the boats leave it, averaged over a
+// normal spread of `sigma_m`. The map's mips
 // are the boats' coverage map's tent, so `boat_sun_coverage_level` picks
 // the level.
-fn bed_sunlight(relative_m: vec2<f32>, sigma_m: f32) -> f32 {
+fn bed_sunlight(relative_m: vec2<f32>, sigma_m: f32) -> vec2<f32> {
     let extent = bed_light_map_extent_m();
     let uv = vec2<f32>(0.5 + relative_m.x / extent.x, 0.5 - relative_m.y / extent.y);
     let texels_per_m = f32(textureDimensions(bed_light_map).y) / extent.y;
@@ -35,5 +42,5 @@ fn bed_sunlight(relative_m: vec2<f32>, sigma_m: f32) -> f32 {
         bed_light_sampler,
         uv,
         boat_sun_coverage_level(sigma_m * texels_per_m),
-    ).r;
+    ).rg;
 }

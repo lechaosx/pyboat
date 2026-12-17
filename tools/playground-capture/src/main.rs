@@ -574,9 +574,12 @@ impl CaptureFields {
                     occluder_fields.clone(),
                     occluder_sampler.clone(),
                     baked_height.clone(),
+                    boat_shadow_frame.clone(),
                     wave_tile_texture.clone(),
                     wave_tile_sampler.clone(),
                     wave_tile_uniforms.clone(),
+                    boat_sun_coverage.clone(),
+                    boat_sun_coverage_sampler.clone(),
                 ],
             ),
             scene: device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -2075,9 +2078,10 @@ fn print_help() {
                                   scene's terrain depth, as little-endian f32 rows from the\n\
                                   top; grid scene compositions only\n\
            --bed-light PATH       write the Sun's light on the bed per unit of level water's,\n\
-                                  from the finest level of the map over the view and a margin,\n\
-                                  as little-endian half-precision rows from the top; grid\n\
-                                  scene compositions only\n\
+                                  then that light as the boats leave it, from the finest level\n\
+                                  of the map over the view and a margin, as little-endian\n\
+                                  half-precision pairs in rows from the top; grid scene\n\
+                                  compositions only\n\
            --boat X,Y,HEADING     draw the game's boat at rest at X,Y metres, heading HEADING\n\
                                   degrees from world x; repeat for more boats; scene_production only\n\
            --lightning X,Y,Z,I   override flashes with one camera-relative flash whose light leaves\n\
@@ -2835,6 +2839,7 @@ fn render_world(
                 &mut encoder,
                 bed_light.expect("grid scenes light their beds"),
                 &bindings.bed_light_input,
+                false,
             );
             adaptation
                 .field
@@ -2953,9 +2958,12 @@ fn render_world(
                 None,
             );
             terrain_depth.encode(&mut encoder, &bindings.terrain_depth_input, &grids, None);
-            fields
-                .bed_light
-                .encode(&mut encoder, bed_light, &bindings.bed_light_input);
+            fields.bed_light.encode(
+                &mut encoder,
+                bed_light,
+                &bindings.bed_light_input,
+                boat.as_ref().is_some_and(|b| b.0.shadows.coverage_used()),
+            );
             bindings.scene
         }
         None => {

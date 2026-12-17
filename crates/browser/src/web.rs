@@ -1751,9 +1751,17 @@ fn bed_light_input(
     environment_fields: &EnvironmentFields,
     occluder_fields: &OccluderFields,
     baked_surface_pass: &BakedSurfacePass,
+    boat_shadows: &crate::BoatShadowMaps,
     wave_tiles: &WaveTiles,
 ) -> BedLightInput {
     let [wave_tile_texture, wave_tile_sampler, wave_tile_uniforms] = wave_tiles.scene_entries();
+    let [
+        _,
+        boat_shadow_frame,
+        boat_sun_coverage,
+        boat_sun_coverage_sampler,
+        ..,
+    ] = boat_shadows.scene_entries();
     pass.input(
         device,
         map,
@@ -1780,9 +1788,12 @@ fn bed_light_input(
                     &baked_surface_pass.textures().height_view,
                 ),
             },
+            boat_shadow_frame,
             wave_tile_texture,
             wave_tile_sampler,
             wave_tile_uniforms,
+            boat_sun_coverage,
+            boat_sun_coverage_sampler,
         ],
     )
 }
@@ -2163,6 +2174,7 @@ impl Renderer {
             &environment_fields,
             &occluder_fields,
             &baked_surface_pass,
+            &boat_sprites.shadows,
             &wave_tiles,
         );
         let scene_bind_group = scene_bind_group(
@@ -2585,8 +2597,12 @@ impl Renderer {
         if terrain_vertex_count > 0 {
             self.terrain_depth
                 .encode(&mut encoder, &self.terrain_depth_input, &field_grids, None);
-            self.bed_light
-                .encode(&mut encoder, &self.bed_light_map, &self.bed_light_input);
+            self.bed_light.encode(
+                &mut encoder,
+                &self.bed_light_map,
+                &self.bed_light_input,
+                self.boat_sprites.shadows.coverage_used(),
+            );
         }
         if valid_world {
             self.adapting_field
@@ -2899,6 +2915,7 @@ impl Renderer {
             &self.environment_fields,
             &self.occluder_fields,
             &self.baked_surface_pass,
+            &self.boat_sprites.shadows,
             &self.wave_tiles,
         );
     }
