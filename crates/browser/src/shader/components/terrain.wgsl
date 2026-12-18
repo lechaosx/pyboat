@@ -1340,18 +1340,52 @@ fn shallow_water_rgb(
     column_light: f32,
 ) -> vec3<f32> {
     let path_m = downward_m + water.upward_m;
-    let low = exp(-water.attenuation.low * path_m);
-    let column_low = water.deep.low * (1.0 - low);
-    let bed_low = water.bed.low * low;
-    let lit_low = (column_low + bed_light * bed_low) / (1.0 - 1.7 * (column_low + diffuse_bed_light * bed_low))
-        + excess * bed_low + (column_light - 1.0) * column_low;
-    let high = exp(-water.attenuation.high * path_m);
-    let column_high = water.deep.high * (1.0 - high);
-    let bed_high = water.bed.high * high;
-    let lit_high = (column_high + bed_light * bed_high) / (1.0 - 1.7 * (column_high + diffuse_bed_light * bed_high))
-        + excess * bed_high + (column_light - 1.0) * column_high;
+    // Band by band rather than as vectors: the vector form keeps four bands'
+    // intermediates live at once, which raises the scene shader's register
+    // demand.
+    var lit = WaterBands(vec4<f32>(0.0), vec4<f32>(0.0));
+    for (var band = 0u; band < 4u; band++) {
+        lit.low[band] = shallow_water_band(
+            water.deep.low[band],
+            water.bed.low[band],
+            water.attenuation.low[band] * path_m,
+            bed_light,
+            diffuse_bed_light,
+            excess,
+            column_light,
+        );
+    }
+    for (var band = 0u; band < 4u; band++) {
+        lit.high[band] = shallow_water_band(
+            water.deep.high[band],
+            water.bed.high[band],
+            water.attenuation.high[band] * path_m,
+            bed_light,
+            diffuse_bed_light,
+            excess,
+            column_light,
+        );
+    }
     let n = WATER_REFRACTIVE_INDEX;
-    return PI / (n * n) * (WATER_BANDS_TO_RGB_LOW * lit_low + WATER_BANDS_TO_RGB_HIGH * lit_high);
+    return PI / (n * n) * (WATER_BANDS_TO_RGB_LOW * lit.low + WATER_BANDS_TO_RGB_HIGH * lit.high);
+}
+
+// One band of `shallow_water_rgb`'s Lee et al. relation, for the light's
+// optical path `optical_depth` down to the bed and back up.
+fn shallow_water_band(
+    deep: f32,
+    bed: f32,
+    optical_depth: f32,
+    bed_light: f32,
+    diffuse_bed_light: f32,
+    excess: f32,
+    column_light: f32,
+) -> f32 {
+    let transmitted = exp(-optical_depth);
+    let column = deep * (1.0 - transmitted);
+    let bed_return = bed * transmitted;
+    return (column + bed_light * bed_return) / (1.0 - 1.7 * (column + diffuse_bed_light * bed_return))
+        + excess * bed_return + (column_light - 1.0) * column;
 }
 
 // Ground under a film of water returns each light as `water_body_response`
