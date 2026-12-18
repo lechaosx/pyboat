@@ -11,14 +11,21 @@ use crate::angle_canvas::{DriveTrim, LoadCurve, sail_targets};
 const AIR_DENSITY_KG_M3: f64 = 1.225;
 const SAIL_BASE_DRAG: f64 = 0.02;
 const TRIM_ROUNDING: f64 = 1.0e-12;
-// A prepared crew's travel time for setting or gathering the whole sail plan.
+// Separate canvas crews have a fixed travel time. The rig has no hoist loads.
 const FULL_CANVAS_TICKS: u64 = 18 * TICKS_PER_SECOND;
 
 pub const HELM_WHEEL_RADIUS_M: f64 = 0.75;
-const HELM_DRUM_RADIUS_M: f64 = 0.10;
 const TILLER_SWEEP_RADIUS_M: f64 = 3.0;
-// Match the existing brig's steering authority with crew effort at the wheel rim.
-const HELM_HAND_FORCE_N: f64 = 800.0;
+// Practical Shipbuilding, p. 202, gives 3½ wheel turns to hard over.
+// An effective drum radius folds the purchase into the direct sweep.
+// https://boatregister.net/Library/Maritime%20History/PracticalShipbuilding_SailingShips.pdf#page=17
+const HELM_DRUM_RADIUS_M: f64 = TILLER_SWEEP_RADIUS_M / 42.0;
+// BR 67, Admiralty Manual of Seamanship, Fig 3-165 and preceding tackle
+// calculations: use the 25 kgf working pull as a stall estimate. Assume a
+// brisk walking pace unloaded, neglecting fatigue and regripping.
+const HAND_PULL_N: f64 = 245.0;
+const HAND_SPEED_M_S: f64 = 1.2;
+const HELMSMEN: f64 = 2.0;
 const HULL_LENGTH_M: f64 = 37.49;
 // Deck plate beam is 504 texels over a 2080-texel stem-to-stern run.
 const HULL_BEAM_M: f64 = HULL_LENGTH_M * 504.0 / 2080.0;
@@ -71,10 +78,48 @@ pub fn parameters() -> BoatParameters {
         // The wheel drum puts its rim torque into the rope; the curved sweep
         // takes up the same rope at the tiller. See the c.1780 drawing, p.182:
         // https://www.nationalhistoricships.org.uk/sites/default/files/2023-02/c_fittings.compressed.pdf#page=107
-        max_tiller_hand_force_n: HELM_HAND_FORCE_N * HELM_WHEEL_RADIUS_M / HELM_DRUM_RADIUS_M,
+        max_tiller_hand_force_n: HELMSMEN * HAND_PULL_N * HELM_WHEEL_RADIUS_M / HELM_DRUM_RADIUS_M,
+        free_tiller_speed_m_s: Some(HAND_SPEED_M_S * HELM_DRUM_RADIUS_M / HELM_WHEEL_RADIUS_M),
         rudder_bearing_damping_n_m_s_rad: 800.0,
         draft_m: 3.2,
         ..crate::dinghy_parameters()
+    }
+}
+
+#[cfg(feature = "sailor-trial")]
+struct Tackle {
+    hands: u8,
+    parts: u8,
+}
+
+// Estimated fixed teams and perpendicular leads. One purchase stands in for
+// all braces on a mast. Niagara Seamanship describes two double blocks on
+// the spanker sheet; the quarter tackles mainly steady the boom.
+// https://brigniagara.files.wordpress.com/2015/04/niagara-seamanship-1st-edition-complete.pdf
+#[cfg(feature = "sailor-trial")]
+const BRACE: Tackle = Tackle { hands: 4, parts: 2 };
+#[cfg(feature = "sailor-trial")]
+const SHEETS: [Tackle; 2] = [Tackle { hands: 4, parts: 2 }, Tackle { hands: 3, parts: 4 }];
+
+#[cfg(feature = "sailor-trial")]
+impl Tackle {
+    fn haul(&self, error: f64, radius: f64, moment: impl Fn(f64) -> f64) -> f64 {
+        if error == 0.0 {
+            return 0.0;
+        }
+        // BR 67 allows a tenth of the load per sheave. Both purchases
+        // have as many sheaves as supporting parts.
+        let parts = f64::from(self.parts);
+        let stall = f64::from(self.hands) * HAND_PULL_N * parts * radius / (1.0 + 0.1 * parts);
+        let rate = error.signum() * HAND_SPEED_M_S / (parts * radius);
+        // Balance the linear crew curve against wind torque interpolated
+        // from rest to full speed at the current angle. Belaying holds
+        // overloads; yard inertia and wind-assisted overspeed are omitted.
+        let start = moment(0.0) * error.signum();
+        let end = moment(rate) * error.signum();
+        let fraction = ((stall + start) / (stall + start - end)).clamp(0.0, 1.0);
+        let step = rate.abs() * fraction * simulation::DT_SECONDS;
+        error.clamp(-step, step)
     }
 }
 
@@ -86,10 +131,7 @@ pub struct Yard {
     pub(crate) brace_rate_rad_s: f64,
 }
 
-// About 1.2 m/s at each yardarm estimates a prepared crew's bracing speed,
-// including help from wind and tension in the braces.
-// Niagara Seamanship, pp. 68–69:
-// https://brigniagara.files.wordpress.com/2015/04/niagara-seamanship-1st-edition-complete.pdf
+// The controller estimates unloaded travel at the yardarm.
 pub const YARDS: [Yard; 2] = [
     Yard {
         station_m: 7.4,
@@ -575,15 +617,10 @@ impl BrigRig {
             let wind =
                 center_wind - Vector::new(0.0, yard.station_m * motion.angular_velocity_rad_s);
             let remaining = targets[index].angle_rad.unwrap_or(angle) - angle;
-            let (_, wind_moment) =
-                yard.wind_load(wind, angle, motion.angular_velocity_rad_s, canvas);
-            // A brace holds the yard between pulls. About 1.5 kN of effective
-            // crew pull at a yardarm gives this quasi-static load limit,
-            // standing in for the yard's inertia and the work of its tackle.
-            let capacity = 12_000.0;
-            let available = (1.0 + wind_moment * remaining.signum() / capacity).clamp(0.0, 1.0);
-            let maximum_step = available * yard.brace_rate_rad_s * simulation::DT_SECONDS;
-            let rotation = remaining.clamp(-maximum_step, maximum_step);
+            let rotation = BRACE.haul(remaining, yard.span_m * 0.5, |rate| {
+                yard.wind_load(wind, angle, motion.angular_velocity_rad_s + rate, canvas)
+                    .1
+            });
             self.angles_rad[index] = angle + rotation;
             let (load, yaw_moment) = yard.wind_load(
                 wind,
@@ -598,25 +635,23 @@ impl BrigRig {
             let canvas = self.sail_canvas(index + YARDS.len());
             let target = targets[index + YARDS.len()].angle_rad;
             let angle = &mut self.fore_and_aft_angles_rad[index];
-            let (arm, load) = sail.wind_load(
-                center_wind,
-                *angle,
-                motion.angular_velocity_rad_s,
-                0.0,
-                canvas,
-            );
-            let hinge_moment = (arm - sail.pressure_luff()).perp_dot(load);
-            let pull_capacity = 1_500.0 * sail.chord_m[0];
+            let moment_at = |rate| {
+                let (arm, load) = sail.wind_load(
+                    center_wind,
+                    *angle,
+                    motion.angular_velocity_rad_s,
+                    rate,
+                    canvas,
+                );
+                (arm - sail.pressure_luff()).perp_dot(load)
+            };
             let rotation = if let Some(target) = target {
-                let error = target - *angle;
-                let available =
-                    (1.0 + hinge_moment * error.signum() / pull_capacity).clamp(0.0, 1.0);
-                let step_limit = available * 1.2 / sail.chord_m[0] * simulation::DT_SECONDS;
-                error.clamp(-step_limit, step_limit)
+                SHEETS[index].haul(target - *angle, sail.chord_m[0], moment_at)
             } else {
-                // A released sail uses the wind moment to swing about its luff.
-                // The same finite travel keeps this quasi-static rig bounded.
-                let drift = (hinge_moment / pull_capacity).clamp(-1.0, 1.0) * 1.2 / sail.chord_m[0]
+                // Approximate free swing with a damped clew reaching
+                // 1.2 m/s at 1.5 kN, independent of the hauling tackle.
+                let drift = (moment_at(0.0) / (1_500.0 * sail.chord_m[0])).clamp(-1.0, 1.0) * 1.2
+                    / sail.chord_m[0]
                     * simulation::DT_SECONDS;
                 drift.clamp(-sail.trim_limit_rad - *angle, sail.trim_limit_rad - *angle)
             };

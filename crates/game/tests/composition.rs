@@ -216,3 +216,78 @@ fn force_trim_reports_the_geometric_target_before_load_compensation() {
     assert!(orders.sails[0].angle_rad.unwrap().abs() < 1e-12);
     assert!(orders.motor.unwrap() < 0.);
 }
+
+#[test]
+fn brig_wheel_travel_limits_actual_rudder_speed() {
+    use game::brig::{HELM_WHEEL_RADIUS_M, wheel_angle_rad};
+    let mut sim = simulation::SharedSimulation::new();
+    let p = game::brig::parameters();
+    let turns = wheel_angle_rad(-p.max_rudder_angle_rad) / std::f64::consts::TAU;
+    assert!((turns - 3.5).abs() < 1e-6, "{turns} turns to hard over");
+    assert!((p.max_rudder_actuator_torque_n_m() - 15_435.).abs() < 1e-6);
+    sim.add_boat(p, pose(0.));
+    let target = p.max_rudder_angle_rad / 4.;
+    for _ in 0..4 * simulation::TICKS_PER_SECOND {
+        sim.advance_playground_rig(wind(0., 0.), None, target, 0., None);
+        let speed =
+            wheel_angle_rad(sim.motion(0).rudder_angular_velocity_rad_s) * HELM_WHEEL_RADIUS_M;
+        assert!(speed.abs() <= 1.2, "{speed} m/s at the rim");
+    }
+    assert!((sim.motion(0).rudder_angle_rad - target).abs() < 1e-5);
+}
+
+#[test]
+fn brig_tackle_limits_yardarm_and_clew_travel() {
+    use game::brig::{FORE_AND_AFT_SAILS, YARDS};
+    let mut sim = simulation::SharedSimulation::new();
+    let motion = pose(0.);
+    let mut c =
+        Controller::new(HullShape::Brig, Settings::default(), motion, wind(0., 0.)).unwrap();
+    sim.add_boat(c.parameters(), motion);
+    let initial = c.brig().unwrap().angles();
+    let orders = c.step(
+        &mut sim,
+        wind(90., 0.1),
+        MotionIntent {
+            forward: 1.,
+            turn: 0.,
+        },
+    );
+    let angles = c.brig().unwrap().angles();
+    let radii = [
+        YARDS[0].span_m / 2.,
+        YARDS[1].span_m / 2.,
+        FORE_AND_AFT_SAILS[0].chord_m[0],
+        FORE_AND_AFT_SAILS[1].chord_m[0],
+    ];
+    for (i, parts) in [2., 2., 2., 4.].into_iter().enumerate() {
+        let travel = (angles[i] - initial[i]) * radii[i] * parts;
+        assert!(travel * (orders.sails[i].angle_rad.unwrap() - initial[i]) > 0.);
+        assert!(
+            travel.abs() <= 1.2 * simulation::DT_SECONDS + 1e-12,
+            "line {i} travelled {travel} m"
+        );
+    }
+}
+
+#[test]
+fn bracing_against_air_resistance_slows_a_symmetric_yard() {
+    let travel = |speed| {
+        let motion = pose(0.);
+        let mut sim = simulation::SharedSimulation::new();
+        let mut c =
+            Controller::new(HullShape::Brig, Settings::default(), motion, wind(0., 0.)).unwrap();
+        sim.add_boat(c.parameters(), motion);
+        let before = c.brig().unwrap().angles()[0];
+        c.step(
+            &mut sim,
+            wind(90., speed),
+            MotionIntent {
+                forward: 1.,
+                turn: 0.,
+            },
+        );
+        (c.brig().unwrap().angles()[0] - before).abs()
+    };
+    assert!(travel(11.) < travel(1.));
+}
