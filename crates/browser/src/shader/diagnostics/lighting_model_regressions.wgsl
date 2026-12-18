@@ -695,6 +695,40 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
         }
         return vec4<f32>(linear_material_color(color), 1.0);
     }
+    if LIGHTING_MODEL_REGRESSION_OUTPUT == 67u {
+        // Sand ripples of `SAND_RIPPLE_LENGTH_M` and unit slope amplitude,
+        // their gradient moved by the refracted view: at phase
+        // 0.1 + 2π (column % 16) / 16, and by blocks of 16 columns, along
+        // 0.3, 1.9 and 4.0 rad, moved 0.1, 0.25 and 0.5 ripple lengths toward
+        // 0, 0.7 and 2.5 rad from the ripples' axis. The moved gradient's x in the top row,
+        // its y in the middle and the ripples' mean squared gradient in the
+        // bottom, in 0.0001 offset by 32768, its high byte in red and its
+        // low in green.
+        let column = u32(input.position.x);
+        let block = min(column / 16u, 2u);
+        var directions = array<f32, 3>(0.3, 1.9, 4.0);
+        var shifts = array<f32, 3>(0.1, 0.25, 0.5);
+        var turns = array<f32, 3>(0.0, 0.7, 2.5);
+        let phase = 0.1 + TAU * f32(column % 16u) / 16.0;
+        let axis = vec2<f32>(cos(directions[block]), sin(directions[block]));
+        let towards = directions[block] + turns[block];
+        let offset_m = shifts[block] * SAND_RIPPLE_LENGTH_M * vec2<f32>(cos(towards), sin(towards));
+        let k = TAU / SAND_RIPPLE_LENGTH_M;
+        let curvature = -k * sin(phase);
+        let moved = ripple_phase_shifted_gradient(
+            cos(phase) * axis,
+            mat2x2<f32>(curvature * axis.x * axis, curvature * axis.y * axis),
+            offset_m,
+        );
+        var values = array<f32, 3>(moved.gradient.x, moved.gradient.y, moved.mean_square);
+        let value = values[min(u32(input.position.y), 2u)];
+        let units = u32(round(clamp(10000.0 * value + 32768.0, 0.0, 65535.0)));
+        return vec4<f32>(linear_material_color(vec3<f32>(
+            f32(units / 256u) / 255.0,
+            f32(units % 256u) / 255.0,
+            0.0,
+        )), 1.0);
+    }
     if LIGHTING_MODEL_REGRESSION_OUTPUT == 65u {
         // The density of the kelp's rest pose in red, at positions 3.7 m
         // apart along x by column from the view centre, streaming along x:

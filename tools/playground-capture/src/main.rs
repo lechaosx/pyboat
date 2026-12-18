@@ -1734,6 +1734,11 @@ fn parse_diagnostic(value: &str) -> Result<ShaderSelection, String> {
             "lighting_model_regressions",
             &[("LIGHTING_MODEL_REGRESSION_OUTPUT", 66.0)],
         ),
+        "lighting_ripple_phase_shift" => diagnostic(
+            value,
+            "lighting_model_regressions",
+            &[("LIGHTING_MODEL_REGRESSION_OUTPUT", 67.0)],
+        ),
         "lighting_wave_excursion" => diagnostic(
             value,
             "lighting_model_regressions",

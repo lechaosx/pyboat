@@ -15,8 +15,8 @@ glints in sunlight and moonlight off short wind chop that travels across
 it, duller where gusts or rain roughen it; its depth, its bed, rippled by
 waves where it is sand and covered by seaweed and coral where it is rock, and
 the sediment waves stir set its color, and with caustics on the waves focus
-sunlight into moving caustics across clear beds and floating kelp mats sway
-and shade the bed over cool rocky coasts; rocky shores
+sunlight into moving caustics across clear beds and wobble the beds' ripples,
+and floating kelp mats sway and shade the bed over cool rocky coasts; rocky shores
 carry seaweed between the tides and black lichen above them, and ground
 darkens where tide, waves, dew, or humid and rainy weather wet it. Boats
 cast and receive shadows, including on their wooden mast and rigging and

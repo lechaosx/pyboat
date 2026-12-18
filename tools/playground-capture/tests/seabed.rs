@@ -3,6 +3,7 @@
 //! what it holds. The shore's rock covers follow the tide and the waves.
 //! Kelp grows where its bed suits it, sways by the surface water's
 //! excursion and shades the bed where the refracted beam crossed it.
+//! The view refracted through the waves moves sand ripples by their phase.
 
 use std::{
     fs,
@@ -775,4 +776,37 @@ fn the_wave_grid_holds_linear_theorys_surface_excursion() {
         (excursions / heights - 1.0).abs() <= 0.05,
         "mean square excursion {excursions}, height {heights}, summed over points",
     );
+}
+
+/// The refracted view moves sand ripples by their phase: on a sinusoid of
+/// the ripple length the view assumes, the gradient moved 0.1, 0.25 and 0.5
+/// ripple lengths, along and across the ripples' axis, is the sinusoid's gradient there,
+/// and the ripples' mean squared gradient is half the squared amplitude at
+/// every phase, each within 0.2% of the squared amplitude, at 16 phases and
+/// 3 directions.
+#[test]
+fn the_refracted_view_moves_sand_ripples_by_their_phase() {
+    let rows = sixteen_bit_pixels("lighting_ripple_phase_shift", 48, 3);
+    for (column, ((&x, &y), &square)) in rows[0].iter().zip(&rows[1]).zip(&rows[2]).enumerate() {
+        let block = column / 16;
+        let direction = [0.3_f64, 1.9, 4.0][block];
+        let towards = direction + [0.0, 0.7, 2.5][block];
+        let shift = [0.1, 0.25, 0.5][block];
+        let phase = 0.1 + std::f64::consts::TAU * (column % 16) as f64 / 16.0;
+        let along = shift * (towards - direction).cos();
+        let expected = (phase + std::f64::consts::TAU * along).cos();
+        for (value, component) in [(x, direction.cos()), (y, direction.sin())] {
+            let moved = (value - 32768.0) / 10000.0;
+            assert!(
+                (moved - expected * component).abs() <= 0.002,
+                "column {column}: moved {moved}, expected {}",
+                expected * component,
+            );
+        }
+        let mean_square = (square - 32768.0) / 10000.0;
+        assert!(
+            (mean_square - 0.5).abs() <= 0.002,
+            "column {column}: mean square {mean_square}, expected 0.5",
+        );
+    }
 }

@@ -34,6 +34,12 @@ fn kelp_drawn() -> bool {
     return bed_light_draw_arguments[13] != 0u;
 }
 
+// Whether the pass gathers caustics this frame, and so whether the view
+// refracts through the drawn waves to the bed's ripples and light.
+fn bed_view_refracts() -> bool {
+    return bed_light_draw_arguments[13] != 0u;
+}
+
 // The Sun's light on the bed at camera-relative `relative_m` per unit of
 // level water's, then that light as the boats and the kelp leave it,
 // averaged over a normal spread of `sigma_m`. The map's mips
