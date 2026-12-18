@@ -234,6 +234,7 @@ pub struct BoatParameters {
     pub rudder_base_drag_coefficient: f64,
     pub max_sail_actuator_torque_n_m: f64,
     pub max_tiller_hand_force_n: f64,
+    pub free_tiller_speed_m_s: Option<f64>,
     pub sail_bearing_damping_n_m_s_rad: f64,
     pub rudder_bearing_damping_n_m_s_rad: f64,
     pub draft_m: f64,
@@ -1073,9 +1074,24 @@ fn set_rudder_target(
         .unwrap()
         .data;
     let maximum_torque = parameters.max_rudder_actuator_torque_n_m();
-    let stiffness = maximum_torque / (parameters.max_rudder_angle_rad / 10.0);
-    let damping = 2.0 * (stiffness * rudder_hinge_moment_of_inertia_kg_m2(parameters)).sqrt();
-    actuator.set_motor_position(JointAxis::AngX, target.unwrap_or(0.0), stiffness, damping);
+    if let Some(speed) = parameters.free_tiller_speed_m_s {
+        // A force-based velocity motor gives a linear torque-speed curve.
+        // Water can still drive the helm faster than the crew can turn it.
+        let rate = speed / parameters.tiller_length_m;
+        let hull = &world.bodies[boat.hull.body];
+        let rudder = &world.bodies[boat.rudder];
+        let angle = relative_angle(rudder.rotation().angle(), hull.rotation().angle());
+        let requested = (target.unwrap_or(angle) - angle) / DT_SECONDS;
+        actuator.set_motor_velocity(
+            JointAxis::AngX,
+            requested.clamp(-rate, rate),
+            maximum_torque / rate,
+        );
+    } else {
+        let stiffness = maximum_torque / (parameters.max_rudder_angle_rad / 10.0);
+        let damping = 2.0 * (stiffness * rudder_hinge_moment_of_inertia_kg_m2(parameters)).sqrt();
+        actuator.set_motor_position(JointAxis::AngX, target.unwrap_or(0.0), stiffness, damping);
+    }
     actuator.set_motor_max_force(
         JointAxis::AngX,
         if target.is_some() {

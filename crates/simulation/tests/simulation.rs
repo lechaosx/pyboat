@@ -40,6 +40,7 @@ fn reference_parameters() -> BoatParameters {
         rudder_base_drag_coefficient: 0.02,
         max_sail_actuator_torque_n_m: 375.0,
         max_tiller_hand_force_n: 60.0,
+        free_tiller_speed_m_s: None,
         tiller_length_m: 1.0,
         rudder_position_m: Vector::new(-1.8, 0.0),
         max_rudder_angle_rad: PI / 6.0,

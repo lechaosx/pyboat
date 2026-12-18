@@ -2360,6 +2360,7 @@ pub fn dinghy_parameters() -> BoatParameters {
         max_sail_actuator_torque_n_m: f64::from(375.0_f32),
         // Nominal ideal-sailor effort, applied perpendicular to the tiller at its tip.
         max_tiller_hand_force_n: f64::from(75.0_f32),
+        free_tiller_speed_m_s: None,
         sail_bearing_damping_n_m_s_rad: f64::from(20.0_f32),
         rudder_bearing_damping_n_m_s_rad: f64::from(2.0_f32),
         draft_m: f64::from(0.6_f32),

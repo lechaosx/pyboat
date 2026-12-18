@@ -42,6 +42,7 @@ fn parameters() -> BoatParameters {
         rudder_base_drag_coefficient: 0.02,
         max_sail_actuator_torque_n_m: 375.0,
         max_tiller_hand_force_n: 60.0,
+        free_tiller_speed_m_s: None,
         sail_bearing_damping_n_m_s_rad: 20.0,
         rudder_bearing_damping_n_m_s_rad: 2.0,
         draft_m: 0.6,
