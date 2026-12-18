@@ -545,11 +545,72 @@ fn caustics_unseen_depth_m() -> f32 {
     );
 }
 
-// The Sun's light on the bed `depth_m` beneath `receiver_m` where
-// `bed_shows`, per unit of level water's, as the boats, and where `kelp`
-// grows the kelp, leave it and the drawn waves focus it, then the share the
-// boats leave in the column above it toward `view`, where the beam enters
-// through the drawn `surface`. The bed-light map holds the bed's light.
+// The length of every sand ripple the refracted view moves and blurs: the
+// table's ripple length 4 m down.
+const SAND_RIPPLE_LENGTH_M: f32 = SAND_RIPPLES[32].x;
+
+// Where the view, refracted through the drawn facet, meets the bed beneath
+// the water the scene last sampled, from the point beneath the pixel, then
+// the variance per axis by which the view's spread blurs the bed there.
+var<private> bed_view_offset_m: vec2<f32> = vec2<f32>(0.0);
+var<private> bed_view_blur_variance_m2: f32 = 0.0;
+
+// The relief gradient `offset_m` away from a point of sand ripples whose
+// gradient is `gradient` and its derivatives along x and y `jacobian`, then
+// the relief's mean squared gradient over a ripple.
+struct ShiftedRipples {
+    gradient: vec2<f32>,
+    mean_square: f32,
+};
+
+// Locally the ripples are a sinusoid of wavenumber k along û, whose gradient
+// A k cos θ û has the derivative ûᵀ J û = -A k² sin θ along û, so the
+// gradient Δ along û is g·û cos(kΔ) + (ûᵀ J û / k) sin(kΔ), and its mean
+// square A² k² / 2 is half the sum of the two terms' squared factors; the
+// gradient across û adds its square. û is the principal axis of
+// g gᵀ + J Jᵀ / k², which a sinusoid holds at every phase. Compromises: one
+// ripple length stands for every ripple, so the table's shortest and
+// longest ripples' phase errs by up to half a radian at a 10 cm shift, about
+// 10 m deep, where the blur has faded most ripples; forks and ends do not
+// move; and where the axis turns quickly isolated dark specks appear.
+fn ripple_phase_shifted_gradient(
+    gradient: vec2<f32>,
+    jacobian: mat2x2<f32>,
+    offset_m: vec2<f32>,
+) -> ShiftedRipples {
+    let k = TAU / SAND_RIPPLE_LENGTH_M;
+    let held = (1.0 / (k * k)) * (jacobian * transpose(jacobian));
+    let spread = vec3<f32>(
+        gradient.x * gradient.x + held[0][0],
+        gradient.y * gradient.y + held[1][1],
+        gradient.x * gradient.y + held[1][0],
+    );
+    // The principal axis of the symmetric `spread`, without trigonometry.
+    let split = spread.x - spread.y;
+    let root = sqrt(split * split + 4.0 * spread.z * spread.z);
+    let principal = select(
+        vec2<f32>(2.0 * spread.z, root - split),
+        vec2<f32>(split + root, 2.0 * spread.z),
+        split >= 0.0,
+    );
+    let axis = principal * inverseSqrt(max(dot(principal, principal), 1e-30));
+    let along = dot(gradient, axis);
+    let phase = k * dot(offset_m, axis);
+    let across = dot(axis, jacobian * axis) / k;
+    let moved = along * cos(phase) + across * sin(phase);
+    let crossing = gradient - along * axis;
+    return ShiftedRipples(
+        gradient + (moved - along) * axis,
+        0.5 * (along * along + across * across) + dot(crossing, crossing),
+    );
+}
+
+// The Sun's light on the bed `depth_m` beneath `receiver_m`, where the view
+// meets it (`bed_view_offset_m`), where `bed_shows`, per unit of level
+// water's, as the boats, and where `kelp` grows the kelp, leave it and the
+// drawn waves focus it, then the share the boats leave in the column above it
+// toward `view`, where the beam enters through the drawn `surface`. The
+// bed-light map holds the bed's light.
 // Compromises: in the column, and for
 // the spread on the bed, the pixel's own facet stands in for the one the beam
 // entered through, and the 531.2 nm band, nearest the eye's luminous peak,
@@ -588,7 +649,9 @@ fn underwater_sun_boat_shadow(
         let forward = OCEAN_PARTICLE_FORWARD_SCATTERING_531
             + max(inherent.backscattering.low.w - WATER_BACKSCATTERING.low.w, 0.0)
                 * (1.0 / PARTICLE_BACKSCATTERED_SHARE - 1.0);
-        let uv = boat_sun_coverage_uv(receiver_m + vec3<f32>(depth_m * beam.xy / mu, 0.0), sun);
+        // The bed where the view meets it, which the view's spread blurs.
+        let bed_m = receiver_m + vec3<f32>(bed_view_offset_m, 0.0);
+        let uv = boat_sun_coverage_uv(bed_m + vec3<f32>(depth_m * beam.xy / mu, 0.0), sun);
         let covered = boats && bed_shows && all(uv > vec2<f32>(0.0)) && all(uv < vec2<f32>(1.0));
         let shaded = covered || kelp;
         let waves_m = waves * depth_m;
@@ -596,7 +659,8 @@ fn underwater_sun_boat_shadow(
         let wide = (1.0 - PARTICLE_PEAK_SHARE) * forward * path_m;
         let kept = exp(-wide);
         let sharp_variance = waves_m * waves_m
-            + PARTICLE_PEAK_SHARE * forward * PARTICLE_PEAK_ANGLE_SQUARED / 6.0 * path_m * path_m * path_m;
+            + PARTICLE_PEAK_SHARE * forward * PARTICLE_PEAK_ANGLE_SQUARED / 6.0 * path_m * path_m * path_m
+            + bed_view_blur_variance_m2;
         // The map holds the beam's light on the bed as the boats and the kelp
         // leave it and the drawn waves focus it.
         let caustics = mapped && depth_m < caustics_unseen_depth_m() && bed_light_shows_caustics();
@@ -608,14 +672,14 @@ fn underwater_sun_boat_shadow(
             // narrows by cos θ_a / (n cos θ_w) as it does the slopes; a
             // uniform disc of radius r spreads it by r / 2 along each axis.
             let disc_m = 0.5 * 0.00465 * sun.z / (n * mu) / (mu * mu) * depth_m;
-            let focused = bed_sunlight(receiver_m.xy, sqrt(sharp_variance + disc_m * disc_m)).y;
+            let focused = bed_sunlight(bed_m.xy, sqrt(sharp_variance + disc_m * disc_m)).y;
             // Light they scatter beyond it loses its caustics, so it keeps
             // the shadows' cover of the light over its spread.
             var spread = 1.0;
             if shaded || EVALUATE_ALL_BRANCHES {
                 let wide_variance = PARTICLE_WIDE_ANGLE_SQUARED / 6.0 * path_m * path_m
                     * select(1.0, wide / (1.0 - kept), wide > 1e-4);
-                let light = bed_sunlight(receiver_m.xy, sqrt(sharp_variance + wide_variance));
+                let light = bed_sunlight(bed_m.xy, sqrt(sharp_variance + wide_variance));
                 spread = select(1.0, light.y / max(light.x, 1e-6), shaded);
             }
             shadow.x = select(1.0, mix(spread, focused, kept), read);

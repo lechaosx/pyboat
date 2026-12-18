@@ -110,13 +110,15 @@ See [README.md](README.md) for what is playable now and
   boat by the water's depth, and moves with the waves; in turbid water it
   fades into the water near the hull.
 - **[Explicit]** In clear water with caustics on, sunlight the waves focus
-  plays over the bed as moving caustics, and the shadows of boats and kelp on
-  the bed sway and break up within that light.
+  plays over the bed as moving caustics, the shadows of boats and kelp on the
+  bed sway and break up within that light, and the bed's ripples wobble
+  beneath the waves.
 - **[Explicit]** Water changes continuously with depth and distinctly at the
   moving shoreline. Tinted shallow water reveals bottom relief, reefs, and
-  the ripples waves leave in sand;
-  moving open-water structure responds to shared waves and wind. Fine detail
-  stays stable at boat zoom and filters away at wider scales.
+  the ripples waves leave in sand, which the waves above can blur into a
+  mottle; moving open-water structure responds to shared waves and wind.
+  Fine detail stays stable at boat zoom, apart from the waves' refraction,
+  and filters away at wider scales.
 - **[Explicit]** Beach, vegetation, rock, snow, and ice remain recognizable.
 - **[Explicit]** Relief shading and landform shadows add depth without moving
   physical shorelines.

@@ -587,8 +587,20 @@ and verification details.
 - **[Explicit]** The caustics setting's detail trades the size of the map's
   grid cells, which the faintest net of caustics needs small, against the
   map's cost.
-- **[Explicit]** The view meets the bed beneath the pixel, a compromise: the
-  drawn waves refract it, which wobbles rippled sand visibly.
+- **[Explicit]** The view meets the bed's ripples, and the light and shadows
+  on the bed, where the eye ray refracted through the pixel's drawn facet
+  reaches the bed; the bed's colour, depth and cover stay beneath the pixel, a
+  compromise.
+- **[Implicit]** The view refracts to the bed only with caustics, the drawn
+  waves' other refraction at the bed, so the caustics setting carries it
+  rather than a fine setting of its own.
+- **[Implicit]** The ripples the refracted view meets are those beneath the
+  pixel moved in phase, as a sinusoid of one ripple length whose phase the
+  relief's gradient and its derivative give, so the bed is read only beneath
+  the pixel; ripple forks and ends stay in place, a compromise.
+- **[Implicit]** The slopes no pixel draws blur the bed's relief and light
+  by (1 − 1/n) of the depth times their spread, so ripples beyond the waves'
+  focal depth fade into a mottle.
 - **[Implicit]** A boat's shadow removes each beam's glint where it falls on
   the water's surface; the water's body takes the beam the bed and the column
   receive.
@@ -1136,7 +1148,6 @@ and verification details.
 | Whitecap coverage fit | Whether to adopt Holthuijsen et al.'s own whitecap and streak fits once their coefficients are available |
 | Rain damping | Whether rain damps short wind waves: laboratory measurements at high rain rates disagree on its dependence on rate, and field evidence is thin |
 | Land footprint | How the pixel footprint accounts for slope, and the baked-surface and terrain-cache levels for land height and slope: the levels follow the sea-level view, so land at height z seen from height H is sampled 1/(1 − z/H) more coarsely than its pixels. In lab views, land above about 260 m keeps about 0.6 of the finest texture that direct composition shows; the game's view is unaffected. Composing such pixels directly costs about 9 ns per pixel on the Radeon 780M, 10–20 ms for a view of raised land |
-| Bed wobble | Whether the view refracted through the drawn facet, visible on rippled sand (p95 ΔE 2–6 at 2–10 m), fits the frame budget: it cost 1.2–4.7 ms on views with a visible bed |
 | Current ripples | Whether tidal and coastal currents ripple sand where they outrun the waves' motion at the bed, as in tidal channels |
 | Sheltered shores | Whether rocky shores follow each coast's own wave exposure once waves have fetch: sheltered rock would trade barnacles for fucoids, and the lichen band would narrow |
 | Bed albedo | Whether sand beds need albedo texture, such as shell and heavy-mineral lag in ripple troughs or burrow mounds, which would keep its contrast inside a boat's shadow where relief shading fades |

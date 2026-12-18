@@ -308,16 +308,34 @@ fn scene_surface_at(
     // which water reads only where its bed shows.
     let bed_shows = !is_land
         && water_shows_bed(water_height_m - baked_elevation.value, SEAWATER_OPTICS);
+    let refracts = bed_view_refracts();
+    let refracted = bed_shows && refracts;
     var lit_gradient = elevation.gradient;
     var lighting = vec4<f32>(0.0);
+    var detail_jacobian = mat2x2<f32>(vec2<f32>(0.0), vec2<f32>(0.0));
     if bare_land || bed_shows || EVALUATE_ALL_BRANCHES {
         let layer = BAKED_SURFACE_COLOR_LAYERS * scene.baked_surface_level.x + 5u;
-        lighting = baked_bilinear(baked_corners(baked_color, cell, layer), cell.fraction);
+        let corners = baked_corners(baked_color, cell, layer);
+        lighting = baked_bilinear(corners, cell.fraction);
         lit_gradient = select(
             lit_gradient,
             lit_gradient + decode_detail_gradient(lighting.xy, BAKED_LIGHTING_GRADIENT_RANGE),
             bare_land || bed_shows,
         );
+        if refracted || (refracts && EVALUATE_ALL_BRANCHES) {
+            // The detail gradient's derivatives along x and y, across the
+            // cell from its decoded corners.
+            let range = BAKED_LIGHTING_GRADIENT_RANGE;
+            let lower_left = decode_detail_gradient(corners.lower_left.xy, range);
+            let lower_right = decode_detail_gradient(corners.lower_right.xy, range);
+            let upper_left = decode_detail_gradient(corners.upper_left.xy, range);
+            let upper_right = decode_detail_gradient(corners.upper_right.xy, range);
+            let f = cell.fraction;
+            detail_jacobian = mat2x2<f32>(
+                mix(lower_right - lower_left, upper_right - upper_left, f.y) / cell.spacing_m.x,
+                mix(upper_left - lower_left, upper_right - lower_right, f.x) / cell.spacing_m.y,
+            );
+        }
     }
     var surface: TerrainSurface;
     if sea_ice || EVALUATE_ALL_BRANCHES {
@@ -339,6 +357,41 @@ fn scene_surface_at(
             visual_water_surface(position_m, color.rgb, baked_elevation.value, atmosphere),
             !is_land,
         );
+    }
+    var bed_unresolved_slope = BAKED_DETAIL_GRADIENT_RANGE * color.a * color.a;
+    if refracted || (refracts && EVALUATE_ALL_BRANCHES) {
+        // The eye ray, refracted through a drawn facet of slope s, meets the
+        // bed (1 - 1/n) d s uphill of the point beneath the pixel, to first
+        // order in the slope. The bed is read beneath the pixel; its
+        // sand's ripples move there in phase, and the scene reads the
+        // bed-light map where the ray meets the bed. The slopes no pixel
+        // draws, which hold the drawn waves' variation across the pixel too,
+        // spread its rays on the bed by (1 - 1/n) d times their spread. A
+        // normal blur of variance σ² keeps e^(-k² σ² / 2) of the ripples'
+        // relief, and the slope variance it loses, of the ripples' mean
+        // square, joins the bed's unresolved slope, as the pixel takes the
+        // mean relief light of the bed it spreads over.
+        // Compromises: the camera stands straight above, which leaves out
+        // level water's parallax, a uniform shrink of the bed's image by under
+        // 1% from the game's camera; the bed's colour, depth and cover stay
+        // beneath the pixel, so rock cover does not wobble; and one ripple
+        // length sets the blur's share for every detail the relief holds.
+        let reach_m = (1.0 - 1.0 / WATER_REFRACTIVE_INDEX) * (water_height_m - baked_elevation.value);
+        let offset_m = reach_m * surface.detail_gradient;
+        let detail = decode_detail_gradient(lighting.xy, BAKED_LIGHTING_GRADIENT_RANGE);
+        let ripples = ripple_phase_shifted_gradient(detail, detail_jacobian, offset_m);
+        let seen = mix(detail, ripples.gradient, lighting.z);
+        let variance_m2 = 0.5 * reach_m * reach_m * surface.unresolved_slope * surface.unresolved_slope;
+        let k = TAU / SAND_RIPPLE_LENGTH_M;
+        let kept = exp(-0.5 * k * k * variance_m2);
+        lit_gradient = select(lit_gradient, lit_gradient - detail + kept * seen, refracted);
+        bed_unresolved_slope = select(
+            bed_unresolved_slope,
+            sqrt(bed_unresolved_slope * bed_unresolved_slope + (1.0 - kept * kept) * ripples.mean_square),
+            refracted,
+        );
+        bed_view_offset_m = select(vec2<f32>(0.0), offset_m, refracted);
+        bed_view_blur_variance_m2 = select(0.0, variance_m2, refracted);
     }
     var wettable = 0.0;
     if bare_land || EVALUATE_ALL_BRANCHES {
@@ -364,7 +417,7 @@ fn scene_surface_at(
         lighting.w,
         lighting.z,
         length(baked_elevation.gradient),
-        BAKED_DETAIL_GRADIENT_RANGE * color.a * color.a,
+        bed_unresolved_slope,
         baked_height.kelp,
     );
 }
