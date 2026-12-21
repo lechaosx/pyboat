@@ -497,8 +497,9 @@ and verification details.
 - **[Explicit]** Foam drifts with the whole surface drift and the current.
 - **[Explicit]** Foam is lit on the water's surface like land: its sides are
   lit and shaded, and it takes every shadow.
-- **[Explicit]** Fresh foam hides the water's reflection and body beneath it,
-  and aging foam lets them through the holes that open in it.
+- **[Explicit]** Fresh foam hides the water's reflection and body beneath it;
+  aging foam lets them through the holes that open in it and partly through
+  the thin film it leaves.
 - **[Explicit]** At close zoom, foam casts a short shadow that removes the
   glint beside it.
 - **[Implicit]** The client keeps each known boat's recent track through the
@@ -509,8 +510,20 @@ and verification details.
   displacement when it was taken, and the wake is drawn with the present one
   at the boat's bow, so its foam rides the waves as the boats do.
 - **[Implicit]** A wake's foam is a closed form of the time since the hull
-  passed and the distance from its track, so it stays where the boat left it,
-  drifts with the water, and fades.
+  passed and the distance from its track, so it drifts with the water.
+- **[Implicit]** A wake's foam fades in two stages: dense foam as its bubbles
+  rise, and a thin film, which the sea's surface films hold, about ten times
+  slower.
+- **[Implicit]** A wake's dense foam reflects as fresh foam does and its film
+  as thin foam does, so its whiteness falls as the film takes over.
+- **[Implicit]** The eddies behind a hull spread its wake's foam as the
+  turbulent wake widens with the distance the hull has gone since, keeping
+  the foam's amount.
+- **[Implicit]** The eddies swirl the net a wake's foam gathers into as they
+  spread it.
+- **[Implicit]** The white water beside a hull lies along the hull as it is
+  now and eases onto the bow's track behind it, so it stays beside the hull
+  as the stern skids in a turn.
 - **[Implicit]** A hull's white water follows the share of its wave-making
   power that breaks, through the energy breaking dissipates per volume of
   bubbly water; the pressure patch carrying its weight gives that power.
@@ -518,8 +531,9 @@ and verification details.
   compromise: at a dinghy's speeds it rises centimetres and lasts under a
   second.
 - **[Implicit]** A per-frame wake pass draws every known boat's track into a
-  view-anchored field at half the scene's resolution, where overlapping white
-  water covers the union of its shares; the scene reads that field.
+  view-anchored field at half the scene's resolution, where white water over
+  other white water passes its light as it passes the water's; the scene
+  reads that field.
 - **[Implicit]** Intertidal ground keeps its composition as the tide covers
   it; below the beach the bed is rock and sand, which covers it in proportion
   to the beach's sediment against the share of time the wave climate moves it,
@@ -1170,6 +1184,7 @@ and verification details.
 | Current ripples | Whether tidal and coastal currents ripple sand where they outrun the waves' motion at the bed, as in tidal channels |
 | Sheltered shores | Whether rocky shores follow each coast's own wave exposure once waves have fetch: sheltered rock would trade barnacles for fucoids, and the lichen band would narrow |
 | Wake foam amount | Which measured relation sets the share of a hull's wave-making power that breaks into white water, now a provisional value chosen against photographs |
-| Wake cost | Where the wake's scene cost lies and how to pay it only near the wakes: with a reaching dinghy in view the scene costs up to about 0.5 ms more at 1080p on a Radeon 780M, and the share of reads versus shading varies between sessions |
+| Wake film life | How long the thin film a wake's dense foam leaves lasts in the sea's surface films; its life is chosen against photographs of sailing boats' trails |
+| Wake cost | Where the wake's scene cost lies and how to pay it only near the wakes: with a reaching dinghy in view the scene costs up to about 0.8 ms more at 1080p on a Radeon 780M, and the share of reads versus shading varies between sessions |
 | Wake waves | Whether a boat's Kelvin waves and the smooth band of its turbulent wake read as a wake in motion; still frames show them only as a disturbance of the glint on calm water under a high Sun |
 | Bed albedo | Whether sand beds need albedo texture, such as shell and heavy-mineral lag in ripple troughs or burrow mounds, which would keep its contrast inside a boat's shadow where relief shading fades |

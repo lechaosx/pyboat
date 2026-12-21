@@ -101,8 +101,8 @@ See [README.md](README.md) for what is playable now and
 - **[Explicit]** Procedural graphics communicate physical scale and environment,
   including waves around islands and moving ships.
 - **[Implicit]** Moving boats leave white water at the bow and foam behind
-  them that stays in the water where it was left, drifting and riding the
-  waves with it, and fades.
+  them that drifts and rides the waves with the water, spreads and breaks
+  into lace, and slowly fades.
 - **[Explicit]** Wakes are drawn only; they push, turn, and tilt no boat, and
   the server neither computes nor sends them.
 - **[Explicit]** Authored sprites are appropriate for discrete detail such as

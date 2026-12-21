@@ -1,9 +1,10 @@
 use crate::wake::{WakeFieldFrame, WakeVertex};
 
-const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg8Unorm;
 
-/// The share of the water's surface the boats' white water covers over the
-/// view, which the scene reads through `SCENE_LAYOUT_ENTRIES`.
+/// The shares of the water's surface the boats' dense foam and thin film
+/// cover over the view, which the scene reads through
+/// `SCENE_LAYOUT_ENTRIES`.
 pub struct WakeField {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -55,9 +56,12 @@ impl WakeField {
                         0 => Float32x2,
                         1 => Float32,
                         2 => Float32,
-                        3 => Float32x3,
+                        3 => Float32x2,
                         4 => Float32x2,
                         5 => Float32,
+                        6 => Float32x2,
+                        7 => Float32,
+                        8 => Float32,
                     ],
                 })],
                 compilation_options: Default::default(),
@@ -65,19 +69,19 @@ impl WakeField {
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
                 entry_point: Some("fragment_wake"),
-                // Covers combine as the union of independent shares,
-                // 1 − (1 − a)(1 − b).
+                // White water passes the white water beneath it in the share
+                // of light it does not hide, its alpha.
                 targets: &[Some(wgpu::ColorTargetState {
                     format: FORMAT,
                     blend: Some(wgpu::BlendState {
                         color: wgpu::BlendComponent {
                             src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::OneMinusSrc,
+                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
                             operation: wgpu::BlendOperation::Add,
                         },
                         alpha: wgpu::BlendComponent::REPLACE,
                     }),
-                    write_mask: wgpu::ColorWrites::RED,
+                    write_mask: wgpu::ColorWrites::RED | wgpu::ColorWrites::GREEN,
                 })],
                 compilation_options: Default::default(),
             }),

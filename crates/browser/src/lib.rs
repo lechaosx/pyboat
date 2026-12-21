@@ -111,7 +111,7 @@ mod wake_field;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 pub use vision::{VISION_COLOR_FORMAT, VISION_LUMINANCE_FORMAT, VisionPass, VisionTargets};
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
-pub use wake::{WakeFieldFrame, WakeVertex};
+pub use wake::{WakeFieldFrame, WakeVertex, foam_shares};
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 pub use wake_field::WakeField;
 pub const VISION_SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/vision.wgsl"));

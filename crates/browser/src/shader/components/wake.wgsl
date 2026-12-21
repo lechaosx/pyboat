@@ -1,27 +1,50 @@
 @group(0) @binding(31) var wake_field: texture_2d<f32>;
 @group(0) @binding(32) var wake_field_sampler: sampler;
 
-// Fresh foam's reflectance, about 0.55 and grey across the visible
+// Dense foam's reflectance, about 0.55 and grey across the visible
 // (Whitlock, Bartlett and Gurganus 1982, Geophys. Res. Lett. 9).
 const WAKE_FOAM_ALBEDO: f32 = 0.55;
-// Foam stands about this thick when fresh, within Reul and Chapron's (2003,
-// J. Geophys. Res. 108) 1–4 cm. Compromise: aging foam keeps it.
+// The film aged foam leaves reflects about 0.18, as thin foam does
+// (Dierssen 2019, Front. Earth Sci. 7).
+const WAKE_FILM_ALBEDO: f32 = 0.18;
+// Foam scatters and barely absorbs, so in two-stream terms a film that
+// reflects A passes 1 − A of the light crossing it; the water's light
+// crosses it down and back up, so the film hides 1 − (1 − 0.18)² of it.
+// Dense foam hides the water. Compromises: the film passes the water's
+// glint as it passes its diffuse light, though its bubbles would spread
+// the glint; and light reflected between film and water is left out, as
+// the water returns only a few percent. Keep synchronized with
+// wake-field.wgsl.
+const WAKE_FILM_HIDING: f32 = 0.328;
+// Dense foam stands about this thick, within Reul and Chapron's (2003,
+// J. Geophys. Res. 108) 1–4 cm; the film lies flat. Compromise: dense foam
+// keeps its height as it ages.
 const WAKE_FOAM_HEIGHT_M: f32 = 0.02;
 // Keep synchronized with `FOAM_SHADOW_REACH_M` in wake.rs.
 const WAKE_FOAM_SHADOW_REACH_M: f32 = 0.12;
 
-// The share of the water's surface `offset_m` from the view centre that the
-// boats' white water covers.
-fn wake_foam_cover(offset_m: vec2<f32>) -> f32 {
+// The shares of the water's surface `offset_m` from the view centre that
+// the boats' dense foam and film cover.
+fn wake_foam_cover(offset_m: vec2<f32>) -> vec2<f32> {
     let field = boat_shadow_frame.wake;
     let drawn = field.z != 0.0;
     if !drawn && !EVALUATE_ALL_BRANCHES {
-        return 0.0;
+        return vec2<f32>(0.0);
     }
     let uv = (offset_m - field.xy) * field.zw;
     let inside = all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0));
-    let cover = textureSampleLevel(wake_field, wake_field_sampler, uv, 0.0).r;
-    return select(0.0, cover, drawn && inside);
+    let cover = textureSampleLevel(wake_field, wake_field_sampler, uv, 0.0).rg;
+    return select(vec2<f32>(0.0), cover, drawn && inside);
+}
+
+// The share of the water's light that foam covering `cover` hides.
+fn wake_foam_hiding(cover: vec2<f32>) -> f32 {
+    return cover.x + WAKE_FILM_HIDING * cover.y;
+}
+
+// The reflectance foam covering `cover` adds over the water.
+fn wake_foam_white(cover: vec2<f32>) -> f32 {
+    return WAKE_FOAM_ALBEDO * cover.x + WAKE_FILM_ALBEDO * cover.y;
 }
 
 // Where, from a point, the foam lies whose short shadow falls on it under a
@@ -36,15 +59,15 @@ fn wake_foam_shadow_offset_m(direction: vec3<f32>) -> vec2<f32> {
 }
 
 // Water whose light `water` gives under foam covering `cover` of it, with
-// `sunward_cover` covered `sunward_m` toward the Sun. The foam is lit like
-// land on the water's surface `surface`, its sides rising and falling with
-// its cover toward the Sun, and it takes the boats' shadow `sun_boat_shadow`
-// on the Sun's beam. It hides the water beneath it. Compromise: its sides
-// face only the Sun, so the Moon lights its top alone.
+// `sunward_dense` covered by dense foam `sunward_m` toward the Sun. The foam
+// is lit like land on the water's surface `surface`, its sides rising and
+// falling with its dense cover toward the Sun, and it takes the boats'
+// shadow `sun_boat_shadow` on the Sun's beam. Compromise: its sides face
+// only the Sun, so the Moon lights its top alone.
 fn wake_foam_light_response(
     water: SurfaceLightResponse,
-    cover: f32,
-    sunward_cover: f32,
+    cover: vec2<f32>,
+    sunward_dense: f32,
     sunward_m: vec2<f32>,
     surface: TerrainSurface,
     direct_light: CelestialReceiverLight,
@@ -54,7 +77,7 @@ fn wake_foam_light_response(
     let reach_m = length(sunward_m);
     let side = select(
         vec2<f32>(0.0),
-        sunward_m * (WAKE_FOAM_HEIGHT_M * (sunward_cover - cover) / (reach_m * reach_m)),
+        sunward_m * (WAKE_FOAM_HEIGHT_M * (sunward_dense - cover.x) / (reach_m * reach_m)),
         reach_m > 1.0e-3,
     );
     let relief = landform_light_grade(
@@ -63,12 +86,14 @@ fn wake_foam_light_response(
         direct_light,
         vec2<f32>(1.0),
     );
-    let diffuse = vec3<f32>(WAKE_FOAM_ALBEDO * relief.x);
+    let white = wake_foam_white(cover);
+    let passes = 1.0 - wake_foam_hiding(cover);
+    let diffuse = vec3<f32>(white * relief.x);
     return SurfaceLightResponse(
-        mix(water.clear_sky, diffuse, cover),
-        mix(water.canopy, diffuse, cover),
-        mix(water.bounce, diffuse, cover),
-        mix(water.sun, vec3<f32>(WAKE_FOAM_ALBEDO * relief.y * normal_light.x * sun_boat_shadow), cover),
-        mix(water.moon, vec3<f32>(WAKE_FOAM_ALBEDO * relief.z * normal_light.y), cover),
+        water.clear_sky * passes + diffuse,
+        water.canopy * passes + diffuse,
+        water.bounce * passes + diffuse,
+        water.sun * passes + vec3<f32>(white * relief.y * normal_light.x * sun_boat_shadow),
+        water.moon * passes + vec3<f32>(white * relief.z * normal_light.y),
     );
 }
