@@ -311,23 +311,25 @@ export class BoatPass {
     this.coverageSampler = device.createSampler({ magFilter: "linear", minFilter: "linear", mipmapFilter: "linear" });
     this.coverageSmearSampler = device.createSampler({ magFilter: "linear", minFilter: "linear", mipmapFilter: "linear", maxAnisotropy: 16 });
     this.coverage = this.createCoverage(false);
-    this.wakeField = device.createTexture({ size: [1, 1], format: "r8unorm", usage: 0x10 | 0x04 });
+    this.wakeField = device.createTexture({ size: [1, 1], format: "rg8unorm", usage: 0x10 | 0x04 });
     this.wakeSampler = device.createSampler({ magFilter: "linear", minFilter: "linear" });
     const wakeShader = device.createShaderModule({ code: playground_wake_field_shader_source() });
-    // Covers combine as the union of independent shares, 1 − (1 − a)(1 − b).
+    // White water passes the white water beneath it in the share of light it does not hide, its alpha.
     this.wakePipeline = device.createRenderPipeline({
       layout: "auto",
-      vertex: { module: wakeShader, entryPoint: "vertex_wake", buffers: [{ arrayStride: 40, attributes: [
+      vertex: { module: wakeShader, entryPoint: "vertex_wake", buffers: [{ arrayStride: 52, attributes: [
         { shaderLocation: 0, offset: 0, format: "float32x2" }, { shaderLocation: 1, offset: 8, format: "float32" },
-        { shaderLocation: 2, offset: 12, format: "float32" }, { shaderLocation: 3, offset: 16, format: "float32x3" },
-        { shaderLocation: 4, offset: 28, format: "float32x2" }, { shaderLocation: 5, offset: 36, format: "float32" },
+        { shaderLocation: 2, offset: 12, format: "float32" }, { shaderLocation: 3, offset: 16, format: "float32x2" },
+        { shaderLocation: 4, offset: 24, format: "float32x2" }, { shaderLocation: 5, offset: 32, format: "float32" },
+        { shaderLocation: 6, offset: 36, format: "float32x2" }, { shaderLocation: 7, offset: 44, format: "float32" },
+        { shaderLocation: 8, offset: 48, format: "float32" },
       ] }] },
-      fragment: { module: wakeShader, entryPoint: "fragment_wake", targets: [{ format: "r8unorm", writeMask: 0x1, blend: {
-        color: { srcFactor: "one", dstFactor: "one-minus-src", operation: "add" },
+      fragment: { module: wakeShader, entryPoint: "fragment_wake", targets: [{ format: "rg8unorm", writeMask: 0x3, blend: {
+        color: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
         alpha: { srcFactor: "one", dstFactor: "zero", operation: "add" },
       } }] },
     });
-    this.wakeVertex = device.createBuffer({ size: 40, usage: 0x20 | 0x08 });
+    this.wakeVertex = device.createBuffer({ size: 52, usage: 0x20 | 0x08 });
     this.sceneEntries = [{ binding: 0, resource: { buffer: sceneBuffer } }, { binding: 7, resource: adaptation },
       { binding: 1, resource: environment }, { binding: 2, resource: occluders }, { binding: 3, resource: occluderSampler }];
     this.scene = device.createBindGroup({ layout: this.sceneLayout, entries: [...this.sceneEntries, ...this.shadowMapEntries(), ...this.lanternEntries()] });
@@ -455,7 +457,7 @@ export class BoatPass {
     const replaced = this.wakeField.width !== width || this.wakeField.height !== height;
     if (replaced) {
       this.wakeField.destroy();
-      this.wakeField = this.device.createTexture({ size: [width!, height!], format: "r8unorm", usage: 0x10 | 0x04 });
+      this.wakeField = this.device.createTexture({ size: [width!, height!], format: "rg8unorm", usage: 0x10 | 0x04 });
     }
     if (vertices.byteLength > this.wakeVertex.size) {
       this.wakeVertex.destroy();
@@ -465,7 +467,7 @@ export class BoatPass {
     const pass = encoder.beginRenderPass({ colorAttachments: [{
       view: this.wakeField.createView(), loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 0],
     }] });
-    pass.setPipeline(this.wakePipeline); pass.setVertexBuffer(0, this.wakeVertex); pass.draw(vertices.byteLength / 40); pass.end();
+    pass.setPipeline(this.wakePipeline); pass.setVertexBuffer(0, this.wakeVertex); pass.draw(vertices.byteLength / 52); pass.end();
     return replaced;
   }
   private drawShadow(pass: GPURenderPassEncoder, projection: number): void {

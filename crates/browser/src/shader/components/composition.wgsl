@@ -818,7 +818,7 @@ fn lantern_scene_light(
     let gradient = scene_surface.surface.detail_gradient;
     let facet = normalize(vec3<f32>(-gradient, 1.0));
     let water = !scene_surface.is_land && !illumination;
-    var foam = 0.0;
+    var foam = vec2<f32>(0.0);
     if water && range.x < range.y {
         foam = wake_foam_cover(position.xy);
     }
@@ -828,10 +828,10 @@ fn lantern_scene_light(
         if source.irradiance.x == 0.0 { continue; }
         var response = albedo * max(dot(normal, source.direction), 0.0);
         if water {
-            response = vec3<f32>(mix(water_material_color_visibility().z * water_glint(view, source.direction,
+            response = vec3<f32>((1.0 - wake_foam_hiding(foam)) * water_material_color_visibility().z * water_glint(view, source.direction,
                 gradient, unresolved_slope_covariance(scene_surface.surface), sampled_water_slope_covariance,
-                LANTERN_RADIUS_M / max(distance(position, lantern_frame.sources[lantern_cells[entry]].light.xyz), LANTERN_RADIUS_M)),
-                WAKE_FOAM_ALBEDO * max(dot(facet, source.direction), 0.0), foam));
+                LANTERN_RADIUS_M / max(distance(position, lantern_frame.sources[lantern_cells[entry]].light.xyz), LANTERN_RADIUS_M))
+                + wake_foam_white(foam) * max(dot(facet, source.direction), 0.0));
         }
         total += source.irradiance * response;
     }
@@ -1039,9 +1039,9 @@ fn lit_scene_surface(
                 mix(body.moon, kelp.moon, canopy.cover),
             );
         }
-        // Foam toward the Sun casts its short shadow on the glint. The foam
-        // itself reads the field again, so no cover stays live across the
-        // water's surface.
+        // Dense foam toward the Sun casts its short shadow on the glint. The
+        // foam itself reads the field again, so no cover stays live across
+        // the water's surface.
         let foam_offset_m = camera_relative_position_m(position_m);
         let sunward_m = wake_foam_shadow_offset_m(surface_direct_light.sun_direction);
         response = water_surface_response(
@@ -1051,14 +1051,14 @@ fn lit_scene_surface(
             surface_direct_light,
             ambient_light,
             visibility.z,
-            vec2<f32>(boat_shadow.x * (1.0 - wake_foam_cover(foam_offset_m + sunward_m)), 1.0),
+            vec2<f32>(boat_shadow.x * (1.0 - wake_foam_cover(foam_offset_m + sunward_m).x), 1.0),
         );
         let foam = wake_foam_cover(foam_offset_m);
-        if foam > 0.0 || EVALUATE_ALL_BRANCHES {
+        if foam.x + foam.y > 0.0 || EVALUATE_ALL_BRANCHES {
             response = wake_foam_light_response(
                 response,
                 foam,
-                wake_foam_cover(foam_offset_m + sunward_m),
+                wake_foam_cover(foam_offset_m + sunward_m).x,
                 sunward_m,
                 surface,
                 surface_direct_light,
