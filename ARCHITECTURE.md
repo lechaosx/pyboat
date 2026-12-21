@@ -501,6 +501,25 @@ and verification details.
   and aging foam lets them through the holes that open in it.
 - **[Explicit]** At close zoom, foam casts a short shadow that removes the
   glint beside it.
+- **[Implicit]** The client keeps each known boat's recent track through the
+  water.
+- **[Implicit]** A boat first seen is taken to have sailed straight through
+  the water at its present velocity, so its wake is whole on the first frame.
+- **[Implicit]** Each track sample leaves out the waves' orbital
+  displacement when it was taken, and the wake is drawn with the present one
+  at the boat's bow, so its foam rides the waves as the boats do.
+- **[Implicit]** A wake's foam is a closed form of the time since the hull
+  passed and the distance from its track, so it stays where the boat left it,
+  drifts with the water, and fades.
+- **[Implicit]** A hull's white water follows the share of its wave-making
+  power that breaks, through the energy breaking dissipates per volume of
+  bubbly water; the pressure patch carrying its weight gives that power.
+- **[Implicit]** Bow spray is drawn as foam on the water at the bow, a
+  compromise: at a dinghy's speeds it rises centimetres and lasts under a
+  second.
+- **[Implicit]** A per-frame wake pass draws every known boat's track into a
+  view-anchored field at half the scene's resolution, where overlapping white
+  water covers the union of its shares; the scene reads that field.
 - **[Implicit]** Intertidal ground keeps its composition as the tide covers
   it; below the beach the bed is rock and sand, which covers it in proportion
   to the beach's sediment against the share of time the wave climate moves it,
@@ -1150,4 +1169,7 @@ and verification details.
 | Land footprint | How the pixel footprint accounts for slope, and the baked-surface and terrain-cache levels for land height and slope: the levels follow the sea-level view, so land at height z seen from height H is sampled 1/(1 − z/H) more coarsely than its pixels. In lab views, land above about 260 m keeps about 0.6 of the finest texture that direct composition shows; the game's view is unaffected. Composing such pixels directly costs about 9 ns per pixel on the Radeon 780M, 10–20 ms for a view of raised land |
 | Current ripples | Whether tidal and coastal currents ripple sand where they outrun the waves' motion at the bed, as in tidal channels |
 | Sheltered shores | Whether rocky shores follow each coast's own wave exposure once waves have fetch: sheltered rock would trade barnacles for fucoids, and the lichen band would narrow |
+| Wake foam amount | Which measured relation sets the share of a hull's wave-making power that breaks into white water, now a provisional value chosen against photographs |
+| Wake cost | Where the wake's scene cost lies and how to pay it only near the wakes: with a reaching dinghy in view the scene costs up to about 0.5 ms more at 1080p on a Radeon 780M, and the share of reads versus shading varies between sessions |
+| Wake waves | Whether a boat's Kelvin waves and the smooth band of its turbulent wake read as a wake in motion; still frames show them only as a disturbance of the glint on calm water under a high Sun |
 | Bed albedo | Whether sand beds need albedo texture, such as shell and heavy-mineral lag in ripple troughs or burrow mounds, which would keep its contrast inside a boat's shadow where relief shading fades |

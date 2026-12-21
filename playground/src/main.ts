@@ -1051,6 +1051,8 @@ function createPlaygroundPipeline(
         { binding: 15, visibility: 2, sampler: {} },
         { binding: 16, visibility: 2, sampler: {} },
         ...lanternLayoutEntries,
+        { binding: 31, visibility: 2, texture: {} },
+        { binding: 32, visibility: 2, sampler: {} },
       ] }),
       device.createBindGroupLayout({ entries: [{ binding: 0, visibility: 2, buffer: { type: "uniform" } }] }),
     ] }) : "auto",

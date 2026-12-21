@@ -107,6 +107,7 @@ impl SpriteBatch {
 /// scene's first bind group.
 pub struct BoatSprites {
     pub shadows: crate::boat_shadows::BoatShadowMaps,
+    wake_tracks: crate::wake::WakeTracks,
     prepared: Option<(Vec<Vertex>, Vec<SpriteBatch>)>,
     sprite_pipeline: wgpu::RenderPipeline,
     sail_depth_pipeline: wgpu::RenderPipeline,
@@ -451,6 +452,7 @@ impl BoatSprites {
         });
         Ok(Self {
             shadows: crate::boat_shadows::BoatShadowMaps::new(device),
+            wake_tracks: Default::default(),
             prepared: None,
             sprite_pipeline: pipeline(
                 if vision {
@@ -532,7 +534,7 @@ impl BoatSprites {
             0.0,
         );
         let positions: Vec<_> = vertices.iter().map(|v| v.position).collect();
-        let frame = crate::boat_shadows::boat_shadow_uniforms(
+        let mut frame = crate::boat_shadows::boat_shadow_uniforms(
             &positions,
             [directions.0, directions.1],
             [
@@ -540,7 +542,33 @@ impl BoatSprites {
                 world_geometry.height_m() as f32,
             ],
         );
-        let resized = self.shadows.update(device, queue, &frame);
+        let keys: Vec<_> = scenes
+            .iter()
+            .enumerate()
+            .map(|(index, scene)| scene.id.clone().unwrap_or_else(|| format!("#{index}")))
+            .collect();
+        let boats: Vec<_> = scenes
+            .iter()
+            .map(|scene| {
+                crate::wake::WakeBoat::of_scene(scene, world_geometry, match_seed, time_seconds)
+            })
+            .collect();
+        self.wake_tracks
+            .update(world_geometry, time_seconds, &keys, &boats, |boat| {
+                crate::wake::water_motion(world_geometry, match_seed, time_seconds, boat)
+            });
+        let wake = self.wake_tracks.field(
+            world_geometry,
+            camera_m.as_dvec2(),
+            [
+                crate::view_width_m(output_size.0 as f32 / output_size.1 as f32, view_height_m),
+                view_height_m,
+            ],
+            scene_footprint_m,
+        );
+        frame.wake = wake.mapping;
+        let wake_resized = self.shadows.wake.encode(device, queue, encoder, &wake);
+        let resized = self.shadows.update(device, queue, &frame) || wake_resized;
         self.upload_geometry(device, queue, &vertices, &batches);
         self.shadows.encode(
             encoder,

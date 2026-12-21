@@ -2,7 +2,7 @@ import {
   controller_error, PlaygroundBoatDriver, PlaygroundBoatImage, playground_boat_image_count,
   playground_boat_shader_source, playground_boat_composite_shader_source, playground_boat_shadow_shader_source,
   playground_boat_shadow_coverage_shader_source,
-  playground_lantern_layout,
+  playground_lantern_layout, playground_wake_field_shader_source,
 } from "browser/playground";
 
 import {
@@ -232,6 +232,10 @@ export class BoatPass {
   private readonly coverageLevelSampler: GPUSampler;
   private coverage: { texture: GPUTexture; inputs: GPUBindGroup[] };
   private coverageInUse = false;
+  private wakeField: GPUTexture;
+  private readonly wakeSampler: GPUSampler;
+  private readonly wakePipeline: GPURenderPipeline;
+  private wakeVertex: GPUBuffer;
   private vertices: Uint8Array = new Uint8Array();
   private batches: Uint32Array = new Uint32Array();
   private readonly sceneEntries: GPUBindGroupEntry[];
@@ -273,7 +277,7 @@ export class BoatPass {
       { binding: 2, visibility: 2, texture: { sampleType: "unfilterable-float" } },
     ] });
     this.compositeShader = device.createShaderModule({ code: playground_boat_composite_shader_source() });
-    this.shadowFrame = device.createBuffer({ size: 160, usage: 0x40 | 0x08 });
+    this.shadowFrame = device.createBuffer({ size: 176, usage: 0x40 | 0x08 });
     this.shadowProjections = device.createBuffer({ size: (2 + 6) * 256, usage: 0x40 | 0x08 });
     const [texels, sourceBytes, cellBytes] = playground_lantern_layout();
     this.lanternTexels = texels!;
@@ -307,6 +311,23 @@ export class BoatPass {
     this.coverageSampler = device.createSampler({ magFilter: "linear", minFilter: "linear", mipmapFilter: "linear" });
     this.coverageSmearSampler = device.createSampler({ magFilter: "linear", minFilter: "linear", mipmapFilter: "linear", maxAnisotropy: 16 });
     this.coverage = this.createCoverage(false);
+    this.wakeField = device.createTexture({ size: [1, 1], format: "r8unorm", usage: 0x10 | 0x04 });
+    this.wakeSampler = device.createSampler({ magFilter: "linear", minFilter: "linear" });
+    const wakeShader = device.createShaderModule({ code: playground_wake_field_shader_source() });
+    // Covers combine as the union of independent shares, 1 − (1 − a)(1 − b).
+    this.wakePipeline = device.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: wakeShader, entryPoint: "vertex_wake", buffers: [{ arrayStride: 40, attributes: [
+        { shaderLocation: 0, offset: 0, format: "float32x2" }, { shaderLocation: 1, offset: 8, format: "float32" },
+        { shaderLocation: 2, offset: 12, format: "float32" }, { shaderLocation: 3, offset: 16, format: "float32x3" },
+        { shaderLocation: 4, offset: 28, format: "float32x2" }, { shaderLocation: 5, offset: 36, format: "float32" },
+      ] }] },
+      fragment: { module: wakeShader, entryPoint: "fragment_wake", targets: [{ format: "r8unorm", writeMask: 0x1, blend: {
+        color: { srcFactor: "one", dstFactor: "one-minus-src", operation: "add" },
+        alpha: { srcFactor: "one", dstFactor: "zero", operation: "add" },
+      } }] },
+    });
+    this.wakeVertex = device.createBuffer({ size: 40, usage: 0x20 | 0x08 });
     this.sceneEntries = [{ binding: 0, resource: { buffer: sceneBuffer } }, { binding: 7, resource: adaptation },
       { binding: 1, resource: environment }, { binding: 2, resource: occluders }, { binding: 3, resource: occluderSampler }];
     this.scene = device.createBindGroup({ layout: this.sceneLayout, entries: [...this.sceneEntries, ...this.shadowMapEntries(), ...this.lanternEntries()] });
@@ -366,7 +387,8 @@ export class BoatPass {
   coverageUsed(): boolean { return this.coverageInUse; }
   shadowEntries(): GPUBindGroupEntry[] {
     return [...this.shadowMapEntries(), { binding: 14, resource: this.coverage.texture.createView() }, { binding: 15, resource: this.coverageSampler },
-      { binding: 16, resource: this.coverageSmearSampler }, ...this.lanternEntries()];
+      { binding: 16, resource: this.coverageSmearSampler }, ...this.lanternEntries(),
+      { binding: 31, resource: this.wakeField.createView() }, { binding: 32, resource: this.wakeSampler }];
   }
   // The Sun's coverage map, and the bind group the pass writing each of its levels reads.
   private createCoverage(occupied: boolean): { texture: GPUTexture; inputs: GPUBindGroup[] } {
@@ -381,7 +403,7 @@ export class BoatPass {
     return { texture, inputs };
   }
   prepareShadows(encoder: GPUCommandEncoder, driver: PlaygroundBoatDriver | undefined, view: BoatView): boolean {
-    let frame: Float32Array = new Float32Array(40);
+    let frame: Float32Array = new Float32Array(44);
     if (driver) {
       driver.prepare_mesh(view.x, view.y, view.outputWidth, view.outputHeight, view.sceneHeight, view.height, view.cameraHeight, view.time);
       this.vertices = driver.vertices(); this.batches = driver.batches();
@@ -423,7 +445,28 @@ export class BoatPass {
       });
     }
     this.prepareLantern(encoder, driver);
-    return changed;
+    return this.prepareWake(encoder, driver) || changed;
+  }
+  // Draws the boat's wake into the wake field. Returns whether the field was replaced.
+  private prepareWake(encoder: GPUCommandEncoder, driver: PlaygroundBoatDriver | undefined): boolean {
+    const vertices = driver?.wake_vertices();
+    if (!vertices?.byteLength) return false;
+    const [width, height] = driver!.wake_texels();
+    const replaced = this.wakeField.width !== width || this.wakeField.height !== height;
+    if (replaced) {
+      this.wakeField.destroy();
+      this.wakeField = this.device.createTexture({ size: [width!, height!], format: "r8unorm", usage: 0x10 | 0x04 });
+    }
+    if (vertices.byteLength > this.wakeVertex.size) {
+      this.wakeVertex.destroy();
+      this.wakeVertex = this.device.createBuffer({ size: vertices.byteLength, usage: 0x20 | 0x08 });
+    }
+    this.device.queue.writeBuffer(this.wakeVertex, 0, vertices);
+    const pass = encoder.beginRenderPass({ colorAttachments: [{
+      view: this.wakeField.createView(), loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 0],
+    }] });
+    pass.setPipeline(this.wakePipeline); pass.setVertexBuffer(0, this.wakeVertex); pass.draw(vertices.byteLength / 40); pass.end();
+    return replaced;
   }
   private drawShadow(pass: GPURenderPassEncoder, projection: number): void {
     pass.setPipeline(this.shadowPipeline);

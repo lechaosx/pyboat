@@ -24,6 +24,9 @@ pub struct BoatShadowUniforms {
     /// The Sun's coverage map's level plane: its origin's x and y, the inverse
     /// of its span, and its height; zero while the map is unused.
     pub coverage: [f32; 4],
+    /// The wake field's corner from the view centre and its inverse width
+    /// and height in metres; zero while it holds no foam.
+    pub wake: [f32; 4],
 }
 
 pub fn boat_shadow_uniforms(
@@ -156,6 +159,7 @@ pub struct BoatShadowMaps {
     coverage_smear_sampler: wgpu::Sampler,
     coverage_used: bool,
     lanterns: crate::lantern_maps::LanternMaps,
+    pub(crate) wake: crate::wake_field::WakeField,
 }
 
 // The Sun's coverage map: the whole mip chain, each level as a render target,
@@ -168,7 +172,7 @@ struct Coverage {
 }
 
 impl BoatShadowMaps {
-    pub const SCENE_LAYOUT_ENTRIES: [wgpu::BindGroupLayoutEntry; 9] = [
+    pub const SCENE_LAYOUT_ENTRIES: [wgpu::BindGroupLayoutEntry; 11] = [
         wgpu::BindGroupLayoutEntry {
             binding: 9,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -215,6 +219,8 @@ impl BoatShadowMaps {
         crate::lantern_maps::LanternMaps::ENTRIES[1],
         crate::lantern_maps::LanternMaps::ENTRIES[2],
         crate::lantern_maps::LanternMaps::ENTRIES[3],
+        crate::wake_field::WakeField::SCENE_LAYOUT_ENTRIES[0],
+        crate::wake_field::WakeField::SCENE_LAYOUT_ENTRIES[1],
     ];
 
     pub fn new(device: &wgpu::Device) -> Self {
@@ -413,6 +419,7 @@ impl BoatShadowMaps {
             coverage_smear_sampler,
             coverage_used: false,
             lanterns: crate::lantern_maps::LanternMaps::new(device, &input_layout),
+            wake: crate::wake_field::WakeField::new(device),
         }
     }
 
@@ -550,13 +557,14 @@ impl BoatShadowMaps {
         )
     }
 
-    pub fn scene_entries(&self) -> [wgpu::BindGroupEntry<'_>; 9] {
+    pub fn scene_entries(&self) -> [wgpu::BindGroupEntry<'_>; 11] {
         let [
             lantern_sources,
             lantern_atlas,
             lantern_cells,
             lantern_sampler,
         ] = self.lanterns.scene_entries();
+        let [wake_field, wake_field_sampler] = self.wake.scene_entries();
         [
             wgpu::BindGroupEntry {
                 binding: 9,
@@ -582,6 +590,8 @@ impl BoatShadowMaps {
             lantern_atlas,
             lantern_cells,
             lantern_sampler,
+            wake_field,
+            wake_field_sampler,
         ]
     }
 }

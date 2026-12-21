@@ -74,9 +74,13 @@ struct Scenario {
     render_scale: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     quality: Option<String>,
-    /// Boats at rest, each at x and y metres, heading in degrees from world x.
+    /// Boats, each at x and y metres, heading in degrees from world x.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     boats: Vec<[f32; 3]>,
+    /// The boats' speed along their heading, with the wake of a straight
+    /// course behind them; at rest without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    boat_speed_m_s: Option<f32>,
 }
 
 impl Scenario {
@@ -150,6 +154,7 @@ impl Sequence {
             render_scale: self.render_scale,
             quality: self.quality.clone(),
             boats: Vec::new(),
+            boat_speed_m_s: None,
         }
     }
 }
@@ -1367,6 +1372,7 @@ fn scenario_options(scenario: &Scenario, width: u32, height: u32) -> Result<Opti
         seed: parse_seed(&scenario.seed)?,
         world_time_seconds: scenario.world_time_seconds,
         detail: scenario.graphics_quality()?.detail(),
+        boat_speed_m_s: scenario.boat_speed_m_s.unwrap_or(0.0),
         ..default_options()
     })
 }

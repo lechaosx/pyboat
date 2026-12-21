@@ -2,8 +2,8 @@ use game::{
     OCEAN_WAVE_BANDS_PER_OCTAVE, OCEAN_WAVE_LONGEST_M, OceanWaveForcing, Swell, Waterplane,
     background_swell, dinghy_parameters, hull_wave_fit, ocean_wave_state,
     procedural_match_environment, procedural_world_environment,
-    procedural_world_environment_interpolated, sea_orbital_displacement_m, swell_climate_knots,
-    wind_sea, wind_sea_components, wind_sea_slope_variance,
+    procedural_world_environment_interpolated, sea_orbital_displacement_m, surface_drift_m_s,
+    swell_climate_knots, wind_sea, wind_sea_components, wind_sea_slope_variance,
 };
 use physics::glamx::Vec2 as Vector;
 use simulation::{TICKS_PER_SECOND, WorldGeometry};
@@ -1539,4 +1539,28 @@ fn a_free_boat_surges_with_the_water() {
         "Hs {height_m} m: water surge variance {} m²/s², boat's gain {gain}",
         water_variance / count
     );
+}
+
+/// The surface drift is the fully developed sea's Stokes drift along the
+/// wind, 1.58% of the wind at 19.5 m by Pierson and Moskowitz's spectrum, and
+/// a wind drift of 0.6% of the wind turned to its right in the north (y
+/// north), to its left in the south, and along it at the equator.
+#[test]
+fn surface_drift_is_the_stokes_drift_and_a_turned_wind_drift() {
+    let wind_m_s = 11.0;
+    let peak_frequency = (9.81 * wind_sea(wind_m_s).peak_wavenumber_per_m).sqrt();
+    let wind_at_19_5_m_s = 0.877 * 9.81 / peak_frequency;
+    // y toward the left of the wind: negative turns it right.
+    for (latitude, turn) in [(45.0, -1.0), (0.0, 0.0), (-45.0, 1.0)] {
+        let [x, y] = surface_drift_m_s([wind_m_s, 0.0], latitude);
+        // With the wind along x, the Stokes drift lies along x alone.
+        let wind_drift = [x - 0.0158 * wind_at_19_5_m_s, y];
+        let share = wind_drift[0].hypot(wind_drift[1]) / wind_m_s;
+        assert!(
+            (share - 0.006).abs() < 0.0002,
+            "wind drift {share} of the wind at {latitude}°"
+        );
+        let turned = if y.abs() < 1.0e-9 { 0.0 } else { y.signum() };
+        assert_eq!(turned, turn, "turn at {latitude}°: {y}");
+    }
 }
