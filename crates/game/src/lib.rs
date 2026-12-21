@@ -9,8 +9,8 @@ pub use ocean::{
     OCEAN_WAVE_DIRECTIONS, OCEAN_WAVE_LONGEST_M, OceanWaveForcing, OceanWaveMode, OceanWaveTable,
     SeaComponents, SurfaceFit, Swell, SwellClock, Waterplane, WaveComponent, WindSea,
     background_swell, hull_wave_fit, hull_wave_fit_of_sea, ocean_wave_state, ocean_wave_table,
-    sea_components, sea_orbital_displacement_m, swell_climate_knots, wind_sea, wind_sea_components,
-    wind_sea_slope_variance,
+    sea_components, sea_orbital_displacement_m, surface_drift_m_s, swell_climate_knots, wind_sea,
+    wind_sea_components, wind_sea_slope_variance,
 };
 use physics::glamx::Vec2 as Vector;
 use physics::prelude::Vector as PhysicsVector;
@@ -2415,6 +2415,27 @@ pub fn procedural_boat_environment(
     heading_rad: f64,
     hull: simulation::HullParameters,
 ) -> Environment {
+    procedural_boat_world_environment(
+        world_geometry,
+        match_seed,
+        tick,
+        position_m,
+        heading_rad,
+        hull,
+    )
+    .1
+}
+
+/// The world's environment at a boat, and the environment its hull takes
+/// there, as `procedural_boat_environment` gives it.
+pub fn procedural_boat_world_environment(
+    world_geometry: WorldGeometry,
+    match_seed: u64,
+    tick: u64,
+    position_m: PhysicsVector,
+    heading_rad: f64,
+    hull: simulation::HullParameters,
+) -> (WorldEnvironment, Environment) {
     let (sample, hull) = world_environment_and_hull_fit(
         world_geometry,
         match_seed,
@@ -2424,9 +2445,9 @@ pub fn procedural_boat_environment(
         Some(Waterplane::of_hull(hull, heading_rad)),
     );
     let Some(hull) = hull else {
-        return sample.environment;
+        return (sample, sample.environment);
     };
-    Environment {
+    let environment = Environment {
         true_water_velocity_m_s: sample.ocean.current_velocity_m_s.as_dvec2()
             + hull.orbital_velocity_m_s
             + hull.drift_velocity_m_s,
@@ -2434,7 +2455,8 @@ pub fn procedural_boat_environment(
         wave_acceleration_m_s2: hull.water_acceleration_m_s2,
         wave_yaw_moment_m2_s2: hull.yaw_moment_m2_s2,
         ..sample.environment
-    }
+    };
+    (sample, environment)
 }
 
 pub fn procedural_world_environment(

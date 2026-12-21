@@ -4,6 +4,9 @@ struct BoatShadowFrame {
     // The Sun's coverage map's level plane: its origin's x and y, the inverse
     // of its span, and its height. An inverse span of zero leaves it unused.
     coverage: vec4<f32>,
+    // The wake field's corner from the view centre and its inverse width and
+    // height in metres. An inverse width of zero leaves it unread.
+    wake: vec4<f32>,
 };
 @group(0) @binding(9) var boat_shadow_maps: texture_depth_2d_array;
 @group(0) @binding(10) var<uniform> boat_shadow_frame: BoatShadowFrame;

@@ -70,7 +70,8 @@ a fast pan does. A cold-start column times shipped frames from empty caches
 until they settle, as after a teleport.
 Scenarios with a `renderScale` render the scene below the output size and report
 cost per output pixel; scenarios with a `quality` use that graphics preset;
-scenarios with `boats` draw those boats at rest, shadows included:
+scenarios with `boats` draw those boats, shadows included, at rest unless
+`boatSpeedMS` sails them with the wake of a straight course:
 
 ```sh
 cargo run --release -p playground-capture -- --bench --output-dir /tmp/bench-before

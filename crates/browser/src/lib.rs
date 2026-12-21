@@ -62,7 +62,7 @@ use protocol::{BoatSnapshot, ClientMessage, ServerMessage};
 use rapier2d_f64::glamx::Vec2 as Vector;
 use rapier2d_f64::prelude::{Rotation as PhysicsRotation, Vector as PhysicsVector};
 use simulation::{
-    BoatMotion, BoatParameters, DT_SECONDS, Environment, HullContact, MotionIntent,
+    BoatMotion, BoatParameters, DT_SECONDS, Environment, HullContact, HullParameters, MotionIntent,
     SharedSimulation, TICKS_PER_SECOND, WorldGeometry, apparent_flow, hull_outline_m,
 };
 
@@ -105,7 +105,15 @@ pub use wave_tiles::{WaveTileUniforms, WaveTiles, wave_tile_buffer_sizes, wave_t
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 mod vision;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
+mod wake;
+#[cfg(any(target_arch = "wasm32", feature = "playground"))]
+mod wake_field;
+#[cfg(any(target_arch = "wasm32", feature = "playground"))]
 pub use vision::{VISION_COLOR_FORMAT, VISION_LUMINANCE_FORMAT, VisionPass, VisionTargets};
+#[cfg(any(target_arch = "wasm32", feature = "playground"))]
+pub use wake::{WakeFieldFrame, WakeVertex};
+#[cfg(any(target_arch = "wasm32", feature = "playground"))]
+pub use wake_field::WakeField;
 pub const VISION_SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/vision.wgsl"));
 #[cfg(target_arch = "wasm32")]
 mod web;
@@ -516,7 +524,9 @@ pub fn sample_view_cloud_state(
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoatScene {
     pub id: Option<String>,
+    pub hull: HullParameters,
     pub hull_m: [Vector; 15],
+    pub velocity_m_s: Vector,
     pub sail_m: [Vector; 2],
     pub sail_luff_m: f32,
     #[cfg(feature = "playground")]
@@ -1522,7 +1532,9 @@ pub fn boat_scene(parameters: BoatParameters, motion: BoatMotion) -> BoatScene {
             .transform_vector(PhysicsVector::new(-parameters.rudder_draw_length_m, 0.0));
     BoatScene {
         id: None,
+        hull: parameters.hull,
         hull_m: hull_m.map(|point| point.as_vec2()),
+        velocity_m_s: motion.velocity_m_s.as_vec2(),
         sail_m: [mast_m.as_vec2(), sail_end_m.as_vec2()],
         sail_luff_m: (2.0 * parameters.sail_area_m2 / parameters.boom_length_m) as f32,
         #[cfg(feature = "playground")]

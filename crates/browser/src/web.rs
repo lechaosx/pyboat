@@ -1690,6 +1690,8 @@ fn scene_bind_group(
         lantern_atlas,
         lantern_cells,
         lantern_sampler,
+        wake_field,
+        wake_field_sampler,
     ] = boat_shadows.scene_entries();
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Scene bind group"),
@@ -1740,6 +1742,8 @@ fn scene_bind_group(
             lantern_atlas,
             lantern_cells,
             lantern_sampler,
+            wake_field,
+            wake_field_sampler,
             wave_tile_texture,
             wave_tile_sampler,
             wave_tile_uniforms,
@@ -2062,6 +2066,8 @@ impl Renderer {
                 crate::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[6],
                 crate::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[7],
                 crate::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[8],
+                crate::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[9],
+                crate::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[10],
                 WaveTiles::SCENE_LAYOUT_ENTRIES[0],
                 WaveTiles::SCENE_LAYOUT_ENTRIES[1],
                 WaveTiles::SCENE_LAYOUT_ENTRIES[2],

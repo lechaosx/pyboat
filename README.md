@@ -21,8 +21,10 @@ carry seaweed between the tides and black lichen above them, and ground
 darkens where tide, waves, dew, or humid and rainy weather wet it. Boats
 cast and receive shadows, including on their wooden mast and rigging and
 under water: on the bed through clear water, moving with the waves, and near
-the hull where the water is turbid. Storm lightning lights the clouds, whose
-glow lights the scene and shows in the water.
+the hull where the water is turbid. Moving boats leave white water at the
+bow and a trail of foam that rides the waves, drifts and fades. Storm
+lightning lights the clouds, whose glow lights the scene and shows in the
+water.
 
 The intended game adds varied ships, mostly automatic weapons, and progression.
 [Product decisions](PRODUCT.md) describe that scope.

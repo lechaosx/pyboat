@@ -108,6 +108,46 @@ pub fn wind_sea(surface_wind_speed_m_s: f64) -> WindSea {
     }
 }
 
+/// The surface water's drift under a sustained wind at a latitude, beside
+/// the current: the whole wind sea's surface Stokes drift, which for Pierson
+/// and Moskowitz's spectrum is 2αg Γ(5/4) (4/5)^¼ / ω_p, about 1.6% of the
+/// wind at 19.5 m, along the wind; and Ardhuin et al.'s (2009, J. Phys.
+/// Oceanogr. 39) Eulerian wind drift of 0.4–0.8% of the wind, 45–70° to its
+/// right in the northern hemisphere. Compromises: the Stokes drift leaves
+/// out the waves' spreading, which shortens it by a few percent, the swell's
+/// drift and the depth's limit; and the wind drift turns as the boundary
+/// layer turns the wind, atan(f / r), which runs continuously through the
+/// equator, scaled to 55° at 45° of latitude.
+pub fn surface_drift_m_s(wind_m_s: [f64; 2], latitude_degrees: f64) -> [f64; 2] {
+    const PIERSON_MOSKOWITZ_ALPHA: f64 = 0.0081;
+    // Γ(5/4) (4/5)^¼.
+    const SPECTRAL_INTEGRAL: f64 = 0.857_2;
+    const WIND_DRIFT_SHARE: f64 = 0.006;
+    const MIDLATITUDE_TURN_RAD: f64 = 55.0 * std::f64::consts::PI / 180.0;
+    let speed = wind_m_s[0].hypot(wind_m_s[1]);
+    if speed <= 0.0 {
+        return [0.0; 2];
+    }
+    let direction = wind_m_s.map(|component| component / speed);
+    let peak_frequency = libm::sqrt(GRAVITY_M_S2 * wind_sea(speed).peak_wavenumber_per_m);
+    let stokes = 2.0 * PIERSON_MOSKOWITZ_ALPHA * GRAVITY_M_S2 * SPECTRAL_INTEGRAL / peak_frequency;
+    let friction_per_s =
+        f64::from(super::BOUNDARY_LAYER_FRICTION_VELOCITY_M_S / super::BOUNDARY_LAYER_DEPTH_M);
+    let turn = |latitude: f64| {
+        libm::atan2(
+            2.0 * f64::from(super::EARTH_ROTATION_RATE_RAD_S) * libm::sin(latitude.to_radians()),
+            friction_per_s,
+        )
+    };
+    let angle = -MIDLATITUDE_TURN_RAD * turn(latitude_degrees) / turn(45.0);
+    let (sine, cosine) = libm::sincos(angle);
+    let drift = WIND_DRIFT_SHARE * speed;
+    [
+        stokes * direction[0] + drift * (cosine * direction[0] - sine * direction[1]),
+        stokes * direction[1] + drift * (sine * direction[0] + cosine * direction[1]),
+    ]
+}
+
 /// A table mode and its amplitude in the wind sea at a point.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WaveComponent {

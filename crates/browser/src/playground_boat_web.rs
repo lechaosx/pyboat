@@ -16,6 +16,8 @@ pub struct PlaygroundBoatDriver {
     lantern_sources: Vec<u8>,
     lantern_cells: Vec<u32>,
     lantern_projections: Vec<u8>,
+    wake_tracks: crate::wake::WakeTracks,
+    wake: crate::wake::WakeFieldFrame,
 }
 
 #[wasm_bindgen]
@@ -56,6 +58,12 @@ impl PlaygroundBoatDriver {
             lantern_sources: Vec::new(),
             lantern_cells: Vec::new(),
             lantern_projections: Vec::new(),
+            wake_tracks: Default::default(),
+            wake: crate::wake::WakeFieldFrame {
+                vertices: Vec::new(),
+                texels: [1, 1],
+                mapping: [0.0; 4],
+            },
         })
     }
     pub fn rebase(&mut self, width: f64, height: f64, seed: u64, tick: u64) -> Result<(), JsValue> {
@@ -154,9 +162,24 @@ impl PlaygroundBoatDriver {
                 Some(&mut lights),
             )
         };
+        let width = crate::view_width_m(output_width as f32 / output_height as f32, view_height);
+        let (geometry, seed) = (self.boat.geometry, self.boat.seed);
+        self.wake_tracks.update(
+            geometry,
+            time_seconds,
+            &["playground-boat".to_owned()],
+            &[crate::wake::WakeBoat::of_scene(
+                &self.boat.scene_near_camera(camera),
+                geometry,
+                seed,
+                time_seconds,
+            )],
+            |boat| crate::wake::water_motion(geometry, seed, time_seconds, boat),
+        );
+        self.wake = self
+            .wake_tracks
+            .field(geometry, camera, [width, view_height], footprint);
         if let Some(light) = lights.first() {
-            let width =
-                crate::view_width_m(output_width as f32 / output_height as f32, view_height);
             (self.lantern_sources, self.lantern_cells) =
                 light_lists(&lights, Vec2::new(width, view_height));
             self.lantern_projections = projection_rows(&face_projections(light));
@@ -212,7 +235,7 @@ impl PlaygroundBoatDriver {
                 std::array::from_fn(|i| f32::from_ne_bytes(v[i * 4..i * 4 + 4].try_into().unwrap()))
             })
             .collect();
-        let frame = crate::boat_shadow_uniforms(
+        let mut frame = crate::boat_shadow_uniforms(
             &positions,
             [directions.0, directions.1],
             [
@@ -220,7 +243,15 @@ impl PlaygroundBoatDriver {
                 self.boat.geometry.height_m() as f32,
             ],
         );
+        frame.wake = self.wake.mapping;
         bytemuck::cast_slice(bytemuck::bytes_of(&frame)).to_vec()
+    }
+    /// The wake pass's ribbons, as `WakeVertex` bytes.
+    pub fn wake_vertices(&self) -> Vec<u8> {
+        bytemuck::cast_slice(&self.wake.vertices).to_vec()
+    }
+    pub fn wake_texels(&self) -> Vec<u32> {
+        self.wake.texels.to_vec()
     }
     pub fn batches(&self) -> Vec<u32> {
         self.batches.clone()
@@ -258,6 +289,11 @@ pub fn playground_boat_shadow_shader_source() -> String {
 #[wasm_bindgen]
 pub fn playground_boat_shadow_coverage_shader_source() -> String {
     include_str!(concat!(env!("OUT_DIR"), "/boat-shadow-coverage.wgsl")).to_owned()
+}
+
+#[wasm_bindgen]
+pub fn playground_wake_field_shader_source() -> String {
+    include_str!("shader/wake-field.wgsl").to_owned()
 }
 
 #[wasm_bindgen]

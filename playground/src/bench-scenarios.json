@@ -53,6 +53,16 @@
     "boats": [[-7872, 960, 30]]
   },
   {
+    "id": "boat-wake",
+    "exercises": "A boat reaching at 4.5 m/s in a 13 m/s breeze in the game's default 15 m view under a high Sun: the wake pass and the white water it leaves",
+    "seed": "0x5eed",
+    "cameraM": [-23200, -3750],
+    "viewHeightM": 15,
+    "worldTimeSeconds": 3913200,
+    "boats": [[-23200, -3750, 30]],
+    "boatSpeedMS": 4.5
+  },
+  {
     "id": "kelp-coast",
     "exercises": "Floating kelp beside sandy shallows on a cool coast in the game's default 15 m view, the Sun 30 degrees high: the kelp layer, its sway reads and its shadow on the bed",
     "seed": "0x5eed",

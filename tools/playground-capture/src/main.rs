@@ -6,6 +6,8 @@ mod boat_depth_tests;
 mod boat_lighting_tests;
 #[cfg(test)]
 mod lantern_tests;
+#[cfg(test)]
+mod wake_tests;
 
 use browser::{
     ADAPTING_FIELD_TEXELS, AdaptingField, BakedSurface, BakedSurfaceFrame, BakedSurfacePass,
@@ -118,6 +120,8 @@ struct Options {
     /// A boat's x and y in metres and its heading in degrees from world x.
     boat: Option<[f32; 3]>,
     extra_boats: Vec<[f32; 3]>,
+    /// Every boat's speed along its heading; its track behind it is straight.
+    boat_speed_m_s: f32,
     lightning_override: Option<[f32; 4]>,
     /// Draw only the boat's hull.
     boat_hull_only: bool,
@@ -289,6 +293,8 @@ impl CaptureFields {
                 browser::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[6],
                 browser::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[7],
                 browser::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[8],
+                browser::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[9],
+                browser::BoatShadowMaps::SCENE_LAYOUT_ENTRIES[10],
                 WaveTiles::SCENE_LAYOUT_ENTRIES[0],
                 WaveTiles::SCENE_LAYOUT_ENTRIES[1],
                 WaveTiles::SCENE_LAYOUT_ENTRIES[2],
@@ -549,6 +555,8 @@ impl CaptureFields {
             lantern_atlas,
             lantern_cells,
             lantern_sampler,
+            wake_field,
+            wake_field_sampler,
         ] = boat_shadows
             .unwrap_or(&self.empty_boat_shadows)
             .scene_entries();
@@ -620,6 +628,8 @@ impl CaptureFields {
                     lantern_atlas,
                     lantern_cells,
                     lantern_sampler,
+                    wake_field,
+                    wake_field_sampler,
                     wave_tile_texture,
                     wave_tile_sampler,
                     wave_tile_uniforms,
@@ -859,6 +869,7 @@ struct CaptureReport {
     derived: DerivedOutput,
     image_metrics: ImageMetrics,
     boats: Vec<[f32; 3]>,
+    boat_speed_m_s: f32,
     lightning_sources: [[f32; 4]; 4],
 }
 
@@ -916,6 +927,7 @@ fn default_options() -> Options {
         camera_height_m: None,
         boat: None,
         extra_boats: Vec::new(),
+        boat_speed_m_s: 0.0,
         lightning_override: None,
         boat_hull_only: false,
         boat_unhidden: false,
@@ -1105,6 +1117,13 @@ fn parse_options() -> Result<Command, String> {
                     );
                 }
                 options.lightning_override = Some(light);
+            }
+            "--boat-speed" => {
+                let speed_m_s: f32 = parse(&value(&mut arguments)?, &argument)?;
+                if !speed_m_s.is_finite() {
+                    return Err("--boat-speed must be finite".to_owned());
+                }
+                options.boat_speed_m_s = speed_m_s;
             }
             "--boat-hull-only" => options.boat_hull_only = true,
             "--boat-unhidden" => options.boat_unhidden = true,
@@ -2106,6 +2125,8 @@ fn print_help() {
                                   compositions only\n\
            --boat X,Y,HEADING     draw the game's boat at rest at X,Y metres, heading HEADING\n\
                                   degrees from world x; repeat for more boats; scene_production only\n\
+           --boat-speed M_S       sail every boat at M_S metres per second along its heading, with\n\
+                                  the wake of a straight course behind it (default 0)\n\
            --lightning X,Y,Z,I   override flashes with one camera-relative flash whose light leaves\n\
                                   a cloud base Z metres up, above terrain, with luminous\n\
                                   intensity I in scene light at 1 m\n\
@@ -2379,8 +2400,10 @@ async fn render(options: &Options) -> Result<(), String> {
     if !production && options.boat.is_some() {
         return Err("--boat applies only to scene_production".to_owned());
     }
-    if options.boat.is_none() && (options.boat_hull_only || options.boat_unhidden) {
-        return Err("--boat-hull-only and --boat-unhidden need --boat".to_owned());
+    if options.boat.is_none()
+        && (options.boat_hull_only || options.boat_unhidden || options.boat_speed_m_s != 0.0)
+    {
+        return Err("--boat-hull-only, --boat-unhidden and --boat-speed need --boat".to_owned());
     }
     let whole_view_vision = options.diagnostic.module.is_none()
         && options.diagnostic.id != "scene_neutral"
@@ -3724,6 +3747,7 @@ fn capture_report(
             .chain(&options.extra_boats)
             .copied()
             .collect(),
+        boat_speed_m_s: options.boat_speed_m_s,
         lightning_sources: capture_lightning_sources(options),
         image: path.display().to_string(),
         width: options.width,
@@ -3907,12 +3931,14 @@ fn capture_boat_scene(
     y_m: f32,
     heading_degrees: f32,
 ) -> (browser::BoatScene, browser::ClothPose) {
+    let heading_rad = f64::from(heading_degrees).to_radians();
+    let velocity_m_s = f64::from(options.boat_speed_m_s) * PhysicsVector::from_angle(heading_rad);
     let mut scene = boat_scene(
         dinghy_parameters(),
         BoatMotion {
             position_m: PhysicsVector::new(f64::from(x_m), f64::from(y_m)),
-            velocity_m_s: PhysicsVector::ZERO,
-            angle_rad: f64::from(heading_degrees).to_radians(),
+            velocity_m_s,
+            angle_rad: heading_rad,
             angular_velocity_rad_s: 0.0,
             sail_angle_rad: 0.0,
             sail_angular_velocity_rad_s: 0.0,
@@ -3929,7 +3955,8 @@ fn capture_boat_scene(
         Vector::new(x_m, y_m),
     );
     scene.sea = Some(environment.sea);
-    scene.apparent_wind_velocity_m_s = environment.environment.true_wind_velocity_m_s.as_vec2();
+    scene.apparent_wind_velocity_m_s =
+        (environment.environment.true_wind_velocity_m_s - velocity_m_s).as_vec2();
     let cloth = ClothMotion::new(&scene).pose();
     (scene, cloth)
 }
