@@ -29,6 +29,14 @@ pub struct VisionTargets {
     scene_luminance_input: Option<wgpu::BindGroup>,
 }
 
+impl VisionTargets {
+    pub fn destroy(&self) {
+        self.color.destroy();
+        self.luminance.destroy();
+        self.scene_luminance_view.texture().destroy();
+    }
+}
+
 impl VisionPass {
     /// An SDR `output_format` must be 8-bit without sRGB conversion: the finish
     /// pass encodes sRGB itself to dither in the encoded steps.

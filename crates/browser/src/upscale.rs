@@ -23,6 +23,13 @@ pub struct UpscaleTargets {
     rcas_input: wgpu::BindGroup,
 }
 
+impl UpscaleTargets {
+    pub fn destroy(&self) {
+        self.scene_view.texture().destroy();
+        self.easu_output.texture().destroy();
+    }
+}
+
 impl Upscaler {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {

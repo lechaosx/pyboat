@@ -2369,6 +2369,7 @@ impl Renderer {
             self.bed_light_map.caustics(),
         ) != (scene_size, caustics)
         {
+            self.bed_light_map.destroy();
             self.bed_light_map =
                 BedLightMap::new(&self.device, &self.bed_light, scene_size, caustics);
             resized = true;
@@ -2576,12 +2577,12 @@ impl Renderer {
                     pass.draw(0..terrain_vertex_count, 0..1);
                 });
         }
-        if !upscaled {
-            self.upscale_targets = None;
-        } else if self.upscale_targets.as_ref().is_none_or(|targets| {
-            (targets.scene_size, targets.output_size) != (scene_size, output_size)
+        if let Some(targets) = self.upscale_targets.take_if(|targets| {
+            !upscaled || (targets.scene_size, targets.output_size) != (scene_size, output_size)
         }) {
-            self.upscale_targets = None;
+            targets.destroy();
+        }
+        if upscaled && self.upscale_targets.is_none() {
             self.upscale_targets = Some(self.upscaler.targets(
                 &self.device,
                 scene_size,
@@ -2590,10 +2591,12 @@ impl Renderer {
             ));
         }
         let scene_pass_size = if upscaled { scene_size } else { output_size };
-        if self.vision_targets.as_ref().is_none_or(|targets| {
+        if let Some(targets) = self.vision_targets.take_if(|targets| {
             (targets.output_size, targets.scene_size) != (output_size, scene_pass_size)
         }) {
-            self.vision_targets = None;
+            targets.destroy();
+        }
+        if self.vision_targets.is_none() {
             self.vision_targets = Some(self.vision.targets(
                 &self.device,
                 output_size,
@@ -2602,6 +2605,7 @@ impl Renderer {
         }
         let vision = self.vision_targets.as_ref().unwrap();
         if self.surface_height.0 != scene_pass_size {
+            self.surface_height.1.texture().destroy();
             self.surface_height = (
                 scene_pass_size,
                 surface_height_texture(&self.device, scene_pass_size)

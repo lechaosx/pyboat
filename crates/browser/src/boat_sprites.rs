@@ -666,7 +666,9 @@ impl BoatSprites {
         });
         let Some(rect) = occupied_rect(&vertices, output_size, view_height_m, camera_height_m)
         else {
-            self.targets = None;
+            if let Some(targets) = self.targets.take() {
+                targets.destroy();
+            }
             return;
         };
         if !uploaded {
@@ -685,6 +687,9 @@ impl BoatSprites {
                 || targets.size.0 > output_size.0
                 || targets.size.1 > output_size.1
         }) {
+            if let Some(targets) = self.targets.take() {
+                targets.destroy();
+            }
             self.targets = Some(BoatTargets::new(
                 device,
                 size,
@@ -960,6 +965,19 @@ impl BoatTargets {
             depth,
             sail_depth,
             composite,
+        }
+    }
+
+    fn destroy(&self) {
+        let auxiliary = self
+            .auxiliary
+            .iter()
+            .flat_map(|(view, resolved)| [view, resolved]);
+        for view in [&self.color, &self.resolved, &self.depth, &self.sail_depth]
+            .into_iter()
+            .chain(auxiliary)
+        {
+            view.texture().destroy();
         }
     }
 }

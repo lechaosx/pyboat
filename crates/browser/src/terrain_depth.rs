@@ -117,13 +117,13 @@ impl TerrainDepth {
         &self.texture
     }
 
-    /// Reallocates the depth at a new scene size; the scene's bind group must
-    /// then take the new `view`. Returns whether it did.
+    /// Reallocates the depth at a new scene size, releasing the old one; the
+    /// scene's bind group must then take the new `view`. Returns whether it did.
     pub fn resize(&mut self, device: &wgpu::Device, size: (u32, u32)) -> bool {
         if (self.texture.width(), self.texture.height()) == size {
             return false;
         }
-        self.texture = depth_texture(device, size);
+        std::mem::replace(&mut self.texture, depth_texture(device, size)).destroy();
         self.view = self
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
