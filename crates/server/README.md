@@ -38,13 +38,14 @@ On Unix, SIGTERM stops the match.
 This repository deploys one backend, on a Raspberry Pi. Anyone else may host
 their own server, with or without their own frontend.
 
-The frontend deploys to GitHub Pages on every push to `master`. Set the
-repository's Pages source to **GitHub Actions** and its Actions variable
-`WEBTRANSPORT_HOST` to the backend's public hostname or IPv4 address, for example
-`boats.dlabaja.eu`. That address needs a matching browser-trusted certificate.
-It is embedded during the frontend build; changing it requires redeployment.
-Production uses UDP 443; local builds retain UDP 8765 unless `WEBTRANSPORT_PORT`
-is set at build time or `webtransportPort` is supplied in the browser URL.
+The frontend deploys to GitHub Pages on every push to `master` that passes the
+workflow's checks. Set the repository's Pages source to **GitHub Actions** and
+its Actions variable `WEBTRANSPORT_HOST` to the backend's public hostname or IPv4
+address, for example `boats.dlabaja.eu`. That address needs a matching
+browser-trusted certificate. It is embedded during the frontend build; changing
+it requires redeployment. Production uses UDP 443; local builds retain UDP 8765
+unless `WEBTRANSPORT_PORT` is set at build time or `webtransportPort` is supplied
+in the browser URL.
 
 The backend runs with socketless `podman-compose` in rootless Podman on NixOS.
 Run **Deploy backend (discard current match)** from `master` and set `revision`

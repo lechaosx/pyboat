@@ -15,6 +15,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
     env:
       WEBTRANSPORT_HOST: ${{ vars.WEBTRANSPORT_HOST }}
       WEBTRANSPORT_PORT: "443"
@@ -32,16 +33,36 @@ jobs:
           node-version: 24.21.0
           cache: npm
       - run: npm install --global npm@11.19.0
-      - name: Install Rust and build tools
+      - name: Install Rust
         run: |
           rustup toolchain install 1.98.1 --profile minimal --target wasm32-unknown-unknown
           rustup default 1.98.1
+      # Holds the tools and the compiled dependencies. Cargo still rebuilds this
+      # repository's own crates, because a checkout makes their files newer. The
+      # key covers every version, so changing one starts a new cache.
+      - uses: actions/cache@v6
+        id: compiled
+        with:
+          path: |
+            ~/.cargo/bin/wasm-pack
+            ~/.cargo/bin/cargo-about
+            target
+          key: build-${{ hashFiles('Cargo.lock', '.github/workflows/frontend.yml') }}
+      - name: Install build tools
+        if: steps.compiled.outputs.cache-hit != 'true'
+        run: |
           cargo install --locked wasm-pack --version 0.15.0
           cargo install --locked cargo-about --version 0.9.0 --features cli
-      - run: cargo test --locked -p browser --lib webtransport_url
       - run: npm ci
       - name: Build game, playground, and third-party notices
         run: npm run build:web
+      # package-lock.json fixes the version of playwright-core, which fixes the
+      # Chromium it installs. `npm update playwright-core` raises both.
+      - name: Install Chromium
+        run: npx playwright-core install --no-shell chromium
+      - name: Open the built game and playground in Chromium
+        timeout-minutes: 20
+        run: npm run test:browser
       - uses: actions/upload-pages-artifact@v5
         with:
           path: web/dist
