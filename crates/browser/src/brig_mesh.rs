@@ -701,9 +701,11 @@ mod tests {
 
         let surface = |point: Vector| {
             mesh.parts[Material::Rig as usize]
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .filter_map(|triangle| {
-                    let [a, b, c] = std::array::from_fn(|i| Vec3::from_array(triangle[i].position));
+                    let [a, b, c] = triangle.map(|vertex| Vec3::from_array(vertex.position));
                     let [a_xy, b_xy, c_xy] = [a, b, c].map(Vec3::truncate);
                     let denominator = (b_xy - a_xy).perp_dot(c_xy - a_xy);
                     if denominator.abs() < 1e-6 {
@@ -750,7 +752,7 @@ mod tests {
         let texels = Vector::new(image.width as f32, image.height as f32);
         let deck = &vertices[deck.vertices.start as usize..deck.vertices.end as usize];
         let mut scales = Vec::new();
-        for triangle in deck.chunks_exact(3) {
+        for triangle in deck.as_chunks::<3>().0 {
             for (a, b) in [(0, 1), (1, 2), (2, 0)] {
                 let [a, b] = [triangle[a], triangle[b]];
                 let distance = Vec3::from_array(a.position).distance(Vec3::from_array(b.position));
