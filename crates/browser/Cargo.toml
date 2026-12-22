@@ -24,6 +24,7 @@ wgpu = { version = "30.0.1", default-features = false, features = ["std", "wgsl"
 
 [build-dependencies]
 naga = { version = "30.0.1", features = ["wgsl-in", "wgsl-out"] }
+png = "0.18"
 
 [dev-dependencies]
 naga = { version = "30.0.1", features = ["wgsl-in"] }

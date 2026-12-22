@@ -13,11 +13,13 @@ use crate::{BoatScene, ClothMotion, ClothPose, Windsock, windsock_extension};
 // Estimated common attachment region around the painted mast head.
 pub const MAST_FITTING_RADIUS_M: f32 = 0.08;
 
-pub const HULL_IMAGE: &[u8] = include_bytes!("../assets/wooden-dinghy-painted.png");
-pub const RIG_IMAGE: &[u8] = include_bytes!("../assets/boat-rig-painted.png");
-const BOOM_IMAGE: &[u8] = include_bytes!("../assets/boat-boom-painted.png");
-const STEERING_IMAGE: &[u8] = include_bytes!("../assets/boat-steering-painted.png");
-const RUDDER_IMAGE: &[u8] = include_bytes!("../assets/boat-rudder-painted.png");
+pub const HULL_IMAGE: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/wooden-dinghy-painted.png"));
+pub const RIG_IMAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/boat-rig-painted.png"));
+const BOOM_IMAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/boat-boom-painted.png"));
+const STEERING_IMAGE: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/boat-steering-painted.png"));
+const RUDDER_IMAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/boat-rudder-painted.png"));
 pub const BOAT_IMAGES: [&[u8]; 5] = [
     HULL_IMAGE,
     RIG_IMAGE,

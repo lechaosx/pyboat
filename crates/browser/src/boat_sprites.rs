@@ -200,13 +200,7 @@ impl BoatSprites {
             let info = reader
                 .next_frame(&mut pixels)
                 .map_err(|error| error.to_string())?;
-            let mut mips = sprite_mip_chain(info.width, info.height, &pixels[..info.buffer_size()]);
-            // The finest level is left out to save memory: at the game's
-            // fixed zoom it reaches only scattered pixels, at most 50 above
-            // ΔE00 1 in 1080p and 4K boat views.
-            if mips.len() > 1 {
-                mips.remove(0);
-            }
+            let mips = sprite_mip_chain(info.width, info.height, &pixels[..info.buffer_size()]);
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("Wooden dinghy sprite"),
                 size: wgpu::Extent3d {

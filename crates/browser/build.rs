@@ -1,7 +1,23 @@
-use std::{env, fmt::Write as _, fs, path::PathBuf};
+use std::{env, fmt::Write as _, fs, io::BufReader, path::PathBuf};
 
 #[path = "src/diagnostics.rs"]
 mod diagnostics;
+
+#[path = "src/boat_texture.rs"]
+mod boat_texture;
+
+/// The boat pictures and how many times each is halved before it is built in.
+/// At full size they would be most of what a player downloads. A screen 2160
+/// pixels high shows 144 pixels per metre in the game's 15 m view; the hull
+/// keeps 193 texels per metre, and the boom, tiller and rudder about 500.
+/// Compromise: the sail's canvas keeps 106, so it is slightly soft there.
+const BOAT_PICTURES: [(&str, usize); 5] = [
+    ("wooden-dinghy-painted", 1),
+    ("boat-rig-painted", 1),
+    ("boat-boom-painted", 1),
+    ("boat-steering-painted", 2),
+    ("boat-rudder-painted", 3),
+];
 
 const SCENE_COMPONENTS: &[&str] = &[
     "src/shader/components/scene-state.wgsl",
@@ -28,6 +44,9 @@ const SCENE_COMPONENTS: &[&str] = &[
 ];
 
 fn main() {
+    for (name, halvings) in BOAT_PICTURES {
+        write_boat_picture(name, halvings);
+    }
     let scene_without_water_surface = read_components(SCENE_COMPONENTS);
     let scene = compose(&[
         &scene_without_water_surface,
@@ -442,6 +461,37 @@ fn read_component(path: &str) -> String {
 
 fn compose(components: &[&str]) -> String {
     components.join("\n")
+}
+
+fn write_boat_picture(name: &str, halvings: usize) {
+    let source = format!("assets/{name}.png");
+    println!("cargo::rerun-if-changed={source}");
+    let mut reader = png::Decoder::new(BufReader::new(fs::File::open(source).unwrap()))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut pixels).unwrap();
+    let mut picture =
+        boat_texture::sprite_mip_chain(info.width, info.height, &pixels).swap_remove(halvings);
+    // The chain's colours are premultiplied by alpha; a PNG's are not.
+    for [red, green, blue, alpha] in picture.rgba.as_chunks_mut::<4>().0 {
+        let coverage = f32::from((*alpha).max(1)) / 255.0;
+        for channel in [red, green, blue] {
+            *channel = boat_texture::encode(boat_texture::linear(*channel) / coverage);
+        }
+    }
+    let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join(format!("{name}.png"));
+    let mut encoder = png::Encoder::new(
+        fs::File::create(output).unwrap(),
+        picture.width,
+        picture.height,
+    );
+    encoder.set_color(png::ColorType::Rgba);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&picture.rgba)
+        .unwrap();
 }
 
 fn write_shader(source: &str, entry_points: &[&str], output_name: &str) {
