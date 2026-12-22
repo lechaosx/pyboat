@@ -2233,7 +2233,6 @@ impl Renderer {
         if self.terminal_error.load(Ordering::Acquire) {
             return Err(JsValue::from_str("WebGPU device was lost"));
         }
-        self.resize();
         let valid_world = match_seed.is_some() && render_clock.is_some();
         let scenes = if valid_world { scenes } else { &[] };
         if self.cloth_match_seed != match_seed {
@@ -2285,6 +2284,8 @@ impl Renderer {
         let Some(frame_permit) = self.frame_queue.try_acquire() else {
             return Ok(());
         };
+        // Resizing clears the canvas, so it waits for a frame that draws.
+        self.resize();
         let frame = match self.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(frame) => frame,
             CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Occluded => return Ok(()),
@@ -2764,7 +2765,9 @@ impl Renderer {
         pass.draw(0..terrain_vertex_count, 0..1);
     }
 
-    fn resize(&mut self) {
+    /// Follows the canvas's size and pixel ratio in the scene resolution, and
+    /// returns the output size they call for.
+    fn follow_output_size(&mut self) -> (u32, u32) {
         let (width, height) = canvas_dimensions(
             &self.canvas,
             self.device.limits().max_texture_dimension_2d,
@@ -2777,6 +2780,11 @@ impl Renderer {
         if self.graphics.render_scale != old_scale {
             self.reset_resolution();
         }
+        (width, height)
+    }
+
+    fn resize(&mut self) {
+        let (width, height) = self.follow_output_size();
         if self.config.width == width && self.config.height == height {
             return;
         }
@@ -2800,7 +2808,7 @@ impl Renderer {
         self.graphics = graphics;
         self.frame_pacer = FramePacer::default();
         self.reset_resolution();
-        self.resize();
+        self.follow_output_size();
     }
 
     /// Reallocates the bake once the canvas size it needs has settled; until
