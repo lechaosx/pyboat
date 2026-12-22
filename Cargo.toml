@@ -25,3 +25,10 @@ opt-level = 0
 
 [profile.test.package.playground-capture]
 opt-level = 0
+
+# The browser crate's build script checks the shaders with naga after each edit.
+[profile.dev.package.naga]
+opt-level = 1
+
+[profile.release.package.naga]
+opt-level = 1

@@ -47,7 +47,7 @@ jobs:
             ~/.cargo/bin/wasm-pack
             ~/.cargo/bin/cargo-about
             target
-          key: build-${{ hashFiles('Cargo.lock', '.github/workflows/frontend.yml') }}
+          key: build-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.github/workflows/frontend.yml') }}
       - name: Install build tools
         if: steps.compiled.outputs.cache-hit != 'true'
         run: |
@@ -103,7 +103,7 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: target
-          key: lint-${{ hashFiles('Cargo.lock', '.github/workflows/frontend.yml') }}
+          key: lint-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.github/workflows/frontend.yml') }}
       - run: cargo clippy --locked --workspace --all-targets --all-features
       - run: cargo clippy --locked -p browser --target wasm32-unknown-unknown --all-features
 
