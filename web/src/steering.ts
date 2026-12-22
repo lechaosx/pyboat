@@ -3,6 +3,16 @@ export function pointerVector(dx: number, dy: number): [number, number] {
   return [dx / scale, dy === 0 ? 0 : -dy / scale];
 }
 
+/**
+ * The left stick without its dead zone: a circle, as in Microsoft's XInput
+ * guide, with the travel beyond its edge rescaled to start from zero.
+ */
+export function withDeadZone([x = 0, y = 0]: readonly number[], deadZone: number): [number, number] {
+  const length = Math.hypot(x, y);
+  const scale = length > deadZone ? (length - deadZone) / (1 - deadZone) / length : 0;
+  return [x * scale, y * scale];
+}
+
 export function worldSteering(
   gamepadAxes: readonly number[] | undefined,
   pointer: [number, number],

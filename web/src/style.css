@@ -202,7 +202,7 @@ button.primary:hover:not(:disabled) {
   display: grid;
   gap: 1.3rem;
 }
-legend, .sound-controls h3 {
+legend, .sound-controls h3, #gamepad-settings h3 {
   color: var(--brass);
   font-size: .7rem;
   text-transform: uppercase;
@@ -213,7 +213,7 @@ legend, .sound-controls h3 {
 fieldset:disabled {
   opacity: .55;
 }
-#graphics-form select, #graphics-form input[type="number"] {
+#graphics-form select, #gamepad-settings select, #graphics-form input[type="number"] {
   width: 100%;
   background: #0a1824;
   font-size: .9rem;
@@ -224,7 +224,7 @@ fieldset:disabled {
   gap: 1rem;
   align-items: center;
 }
-#graphics-form label {
+#graphics-form label, #gamepad-settings label {
   color: #eee9df;
   font-size: .9rem;
   font-weight: 500;
@@ -288,6 +288,14 @@ small, .hint {
 #graphics-reset {
   font-size: .8rem;
   white-space: nowrap;
+}
+#gamepad-settings {
+  border-top: 1px solid var(--line);
+  margin-top: 1.5rem;
+  padding-top: 1.1rem;
+}
+#gamepad-settings h3 {
+  margin-top: 0;
 }
 #settings .sound-controls {
   display: flex;

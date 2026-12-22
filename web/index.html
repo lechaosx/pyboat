@@ -76,6 +76,14 @@
               <div class="settings-actions"><p id="graphics-note" class="hint" role="status">Changes apply immediately and save on this device.</p><button id="graphics-reset" class="quiet" type="button">Reset graphics</button></div>
             </fieldset>
           </form>
+          <section id="gamepad-settings">
+            <h3>Gamepad</h3>
+            <div class="setting-row">
+              <div><label for="stick-dead-zone">Stick dead zone</label><p class="hint" id="stick-dead-zone-hint">How far the stick moves before it steers. Raise it if the boat turns by itself.</p></div>
+              <!-- The default lies between Unity's 12.5% and the 24% XInput suggests for Xbox sticks. -->
+              <select id="stick-dead-zone" aria-describedby="stick-dead-zone-hint"><option value="0">Off</option><option value="0.05">5%</option><option value="0.1">10%</option><option value="0.15" selected>15%</option><option value="0.2">20%</option><option value="0.25">25%</option><option value="0.3">30%</option></select>
+            </div>
+          </section>
           <div id="sound-settings"></div>
         </div>
       </section>

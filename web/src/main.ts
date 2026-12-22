@@ -1,4 +1,4 @@
-import { pointerVector, SteeringKeys, worldSteering } from "./steering";
+import { pointerVector, SteeringKeys, withDeadZone, worldSteering } from "./steering";
 import "./style.css";
 import { SailingAudio } from "./audio";
 
@@ -39,6 +39,15 @@ const scaleLine = document.querySelector<HTMLElement>("#scale-line")!;
 const graphicsStorageKey = "graphics-settings";
 let savedGraphics = new URLSearchParams();
 try { savedGraphics = new URLSearchParams(localStorage.getItem(graphicsStorageKey) ?? ""); } catch { /* Session settings still work without storage. */ }
+const stickDeadZone = document.querySelector<HTMLSelectElement>("#stick-dead-zone")!;
+const stickDeadZoneStorageKey = "stick-dead-zone";
+try {
+  const saved = localStorage.getItem(stickDeadZoneStorageKey);
+  if ([...stickDeadZone.options].some(option => option.value === saved)) stickDeadZone.value = saved!;
+} catch { /* The default still works without storage. */ }
+stickDeadZone.addEventListener("change", () => {
+  try { localStorage.setItem(stickDeadZoneStorageKey, stickDeadZone.value); } catch { /* The choice still applies this visit. */ }
+});
 const graphicsOverrides = new URLSearchParams(location.search);
 const keys = new SteeringKeys();
 const gameCanvas = canvas;
@@ -426,7 +435,7 @@ try {
     previousTimeMs = timeMs;
     try {
       const gamepad = inputEnabled() ? firstGamepad() : null;
-      const [worldX, worldY] = worldSteering(gamepad?.axes, pointer?.vector ?? [0, 0]);
+      const [worldX, worldY] = worldSteering(gamepad ? withDeadZone(gamepad.axes, Number(stickDeadZone.value)) : undefined, pointer?.vector ?? [0, 0]);
       game.set_player_input(keys.axis("KeyW", "KeyS"), keys.axis("KeyA", "KeyD"), worldX, worldY);
       game.frame(elapsedSeconds);
       updateSession();
