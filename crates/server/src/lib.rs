@@ -36,6 +36,10 @@ pub type ServerResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 const PHYSICS_BUBBLE_RADIUS_M: f64 = 8.0;
 const DEFAULT_VISIBILITY_RADIUS_M: f64 = 24.0;
 const MAX_PENDING_INPUT_COMMANDS: usize = 15;
+// Commands left waiting without a break for this long are a standing delay,
+// which a connection hiccup leaves behind. A page that draws slowly also leaves
+// several waiting, but only until its next frame, at most 0.25 s later.
+const STANDING_DELAY_TICKS: u64 = TICKS_PER_SECOND / 2;
 const MAX_PENDING_CONNECTION_EVENTS: usize = 256;
 // Counts wrecks until they founder. A view of any size takes in every boat it
 // covers, so only this count bounds the simulation, the snapshots and what
@@ -236,6 +240,7 @@ struct Player {
     acknowledged_input: i64,
     last_received_input: i64,
     pending_inputs: VecDeque<(i64, MotionIntent)>,
+    caught_up_tick: u64,
     health: f32,
     last_hit_tick: Option<u64>,
     wreck: bool,
@@ -425,6 +430,7 @@ impl GameMatch {
             acknowledged_input: 0,
             last_received_input: 0,
             pending_inputs: VecDeque::new(),
+            caught_up_tick: self.tick,
             health: BOAT_MAX_HEALTH,
             last_hit_tick: None,
             wreck: false,
@@ -499,6 +505,13 @@ impl GameMatch {
             if let Some((sequence, intent)) = player.pending_inputs.pop_front() {
                 player.intent = intent;
                 player.acknowledged_input = sequence;
+            }
+            // One command may wait, so that the next can arrive a little late.
+            let waiting = player.pending_inputs.len();
+            if waiting <= 1 {
+                player.caught_up_tick = self.tick;
+            } else if self.tick - player.caught_up_tick >= STANDING_DELAY_TICKS {
+                player.pending_inputs.drain(..waiting - 1);
             }
             targets.push(Some(sailor_targets(
                 self.parameters,
@@ -1112,6 +1125,7 @@ mod tests {
                 acknowledged_input: 0,
                 last_received_input: 0,
                 pending_inputs: VecDeque::new(),
+                caught_up_tick: 0,
                 health: BOAT_MAX_HEALTH,
                 last_hit_tick: None,
                 wreck: false,
@@ -1177,6 +1191,7 @@ mod tests {
                     acknowledged_input: 0,
                     last_received_input: 0,
                     pending_inputs: VecDeque::new(),
+                    caught_up_tick: 0,
                     health: BOAT_MAX_HEALTH,
                     last_hit_tick: None,
                     wreck: false,
@@ -1742,6 +1757,40 @@ mod tests {
         game_match.apply_hull_contacts(&[ram]);
 
         assert_eq!(player(&game_match, "player-1").health, after_ram);
+    }
+
+    #[test]
+    fn steering_is_prompt_again_soon_after_a_connection_hiccup() {
+        let mut game_match = game_match_with_boats(WorldGeometry::default(), &[Vector::ZERO]);
+        let mut sent = 0;
+        for tick in 1..=90 {
+            // The network delivers the commands of ticks 20 to 32 together.
+            if !(20..32).contains(&tick) {
+                while sent < tick {
+                    sent += 1;
+                    game_match.set_input("player-1", sent, MotionIntent::default());
+                }
+            }
+            game_match.advance();
+        }
+
+        let late = sent - player(&game_match, "player-1").acknowledged_input;
+        assert!(late <= 1, "commands apply {late} ticks late");
+    }
+
+    #[test]
+    fn a_page_that_draws_five_frames_a_second_loses_no_commands() {
+        let mut game_match = game_match_with_boats(WorldGeometry::default(), &[Vector::ZERO]);
+        for tick in 0..120 {
+            if tick % 12 == 0 {
+                for sequence in tick + 1..=tick + 12 {
+                    game_match.set_input("player-1", sequence, MotionIntent::default());
+                }
+            }
+            game_match.advance();
+
+            assert_eq!(player(&game_match, "player-1").acknowledged_input, tick + 1);
+        }
     }
 
     #[test]
