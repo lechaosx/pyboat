@@ -153,6 +153,7 @@ try {
   let nextRosterMs = 0;
   let lastRoster = "";
   let selectedPlayer: string | undefined;
+  let shownPlayers: string[] = [];
 
   function endSession(): void {
     if (pageEnded) return;
@@ -267,6 +268,9 @@ try {
     const key = JSON.stringify([players, own, currentState, selectedPlayer]);
     if (key === lastRoster) return;
     lastRoster = key;
+    const focused = [...spectatorList.children].indexOf(document.activeElement!);
+    const focusedId = shownPlayers[focused];
+    shownPlayers = players.map(([id]) => id);
     spectatorList.replaceChildren(); livePlayerList.replaceChildren();
     document.querySelector("#fleet-count")!.textContent = String(players.length);
     for (const [id, name] of players) {
@@ -277,6 +281,10 @@ try {
       if (id !== own) { const row = document.createElement("span"); row.textContent = name; livePlayerList.append(row); }
     }
     spectatorSection.hidden = currentState === "playing" || currentState === "leaving" || currentState === "disconnected" || !players.length;
+    if (focusedId === undefined) return;
+    // A captain who left passes the focus to the one now in that place.
+    const next = shownPlayers.includes(focusedId) ? shownPlayers.indexOf(focusedId) : Math.min(focused, players.length - 1);
+    ((spectatorList.children[next] as HTMLElement | undefined) ?? joinButton).focus({ preventScroll: true });
   }
   joinForm.addEventListener("submit", event => {
     event.preventDefault();
