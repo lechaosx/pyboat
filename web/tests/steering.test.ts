@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { pointerVector, SteeringKeys, worldSteering } from "../src/steering.ts";
+import { pointerVector, SteeringKeys, withDeadZone, worldSteering } from "../src/steering.ts";
 
 test("pointer drag preserves fractional magnitude and maps screen up to world up", () => {
   assert.deepEqual(pointerVector(0, 0), [0, 0]);
@@ -38,4 +38,21 @@ test("a key let go while Cmd is held, which macOS does not report, stops steerin
   assert.equal(keys.axis("KeyW", "KeyS"), 1);
   keys.press({ ...plain, code: "MetaLeft", metaKey: true });
   assert.equal(keys.axis("KeyW", "KeyS"), 0);
+});
+
+test("a stick steers from zero at its dead zone's edge to full at full deflection", () => {
+  assert.deepEqual(withDeadZone([0.06, 0.04], 0.15), [0, 0]);
+  assert.deepEqual(withDeadZone([0, -0.25], 0.25), [0, -0]);
+  assert.deepEqual(withDeadZone([0, -0.625], 0.25), [0, -0.5]);
+  assert.deepEqual(withDeadZone([1, 0], 0.15), [1, 0]);
+});
+
+test("a dead zone keeps the stick's direction", () => {
+  const [x, y] = withDeadZone([0.3, -0.4], 0.1);
+  assert.ok(Math.abs(y / x + 4 / 3) < 1e-12);
+});
+
+test("a zero dead zone changes nothing", () => {
+  assert.deepEqual(withDeadZone([0.06, -0.04], 0), [0.06, -0.04]);
+  assert.deepEqual(withDeadZone([0, 0], 0), [0, 0]);
 });

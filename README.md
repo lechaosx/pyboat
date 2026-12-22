@@ -60,8 +60,8 @@ again, or reload the page if its version differs from the server's.
 The gear opens Settings, before joining and during play. Presets set the visual
 detail, and each part of it can be changed on its own. Touch screens start with
 lower detail, a frame-rate cap and a resolution that adapts. Displays with HDR
-show brighter highlights where the browser supports it. There is no sound at the
-moment.
+show brighter highlights where the browser supports it. A stick dead zone keeps a
+gamepad that rests off centre from steering. There is no sound at the moment.
 
 The address can override settings at startup: `quality` (`low`, `medium`,
 `high`), `waves` and `material` (the same), `caustics` (`off`, `soft`,
