@@ -164,6 +164,17 @@ impl LoadCurve {
         }
     }
 
+    // Compromise: leave an eighth of the estimated angular margin to zero drive.
+    // The local wind can still change while the sail moves.
+    pub(crate) fn project(&self, sail: &mut DriveTrim, base: DriveTrim) {
+        if let (Some(a), Some(target)) = (base.angle_rad, sail.angle_rad) {
+            let trough = self.half_phase - if self.square { FRAC_PI_2 } else { 0. };
+            let distance = ((self.side * a - trough + FRAC_PI_2).rem_euclid(PI) - FRAC_PI_2).abs();
+            let room = 0.875 * (0.5 * libm::acos(self.offset.clamp(-1., 1.)) - distance).max(0.);
+            sail.angle_rad = Some(target.clamp(a - room, a + room));
+        }
+    }
+
     pub(crate) fn gather_on_path(&self, sail: &mut DriveTrim, angle: f64, exposed: f64) {
         let Some(target) = sail.angle_rad.map(|a| a * self.side) else {
             return;

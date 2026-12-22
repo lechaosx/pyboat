@@ -82,7 +82,9 @@ pub(crate) fn configuration(id: &str) -> Result<(HullShape, Settings), &'static 
             switching, Switching, None, Physical, Remembered, Travel, MemoryCost
         ),
         gate: field!(gate, Gate, Off, Zero, Naive, Quadrant, Always),
-        assist: field!(assist, Assist, Blend, Transfer, Bounded, TurnTrim, Quartic),
+        assist: field!(
+            assist, Assist, Blend, Transfer, Bounded, TurnTrim, Quartic, Forward, Projected, Astern
+        ),
         horizon_s: horizon.parse().map_err(|_| "Invalid switching horizon.")?,
         ..Settings::default()
     };
