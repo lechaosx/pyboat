@@ -1,4 +1,4 @@
-import { pointerVector, worldSteering } from "./steering";
+import { pointerVector, SteeringKeys, worldSteering } from "./steering";
 import "./style.css";
 import { SailingAudio } from "./audio";
 
@@ -40,8 +40,7 @@ const graphicsStorageKey = "graphics-settings";
 let savedGraphics = new URLSearchParams();
 try { savedGraphics = new URLSearchParams(localStorage.getItem(graphicsStorageKey) ?? ""); } catch { /* Session settings still work without storage. */ }
 const graphicsOverrides = new URLSearchParams(location.search);
-const pressedKeys = new Set<string>();
-const controlKeys = new Set(["KeyW", "KeyS", "KeyA", "KeyD"]);
+const keys = new SteeringKeys();
 const gameCanvas = canvas;
 const audio = new SailingAudio();
 audio.setActive(false);
@@ -67,9 +66,6 @@ window.addEventListener("keydown", event => {
 window.addEventListener("click", firstInteraction);
 window.addEventListener("keydown", firstInteraction);
 window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
-function keyboardAxis(positive: string, negative: string): number {
-  return Number(pressedKeys.has(positive)) - Number(pressedKeys.has(negative));
-}
 function firstGamepad(): Gamepad | null {
   if (!document.hasFocus() || document.hidden) return null;
   return [...navigator.getGamepads()].find(gamepad => gamepad?.connected && gamepad.axes.length >= 2) ?? null;
@@ -336,7 +332,7 @@ try {
   }
 
   function clearInput(): void {
-    pressedKeys.clear();
+    keys.clear();
     releasePointer();
     game.set_player_input(0, 0, 0, 0);
   }
@@ -347,16 +343,10 @@ try {
       if (!event.repeat) setMenu(Boolean(welcome.hidden));
       return;
     }
-    if (inputEnabled() && controlKeys.has(event.code)) {
-      pressedKeys.add(event.code);
-      event.preventDefault();
-    }
+    if (inputEnabled() && keys.press(event)) event.preventDefault();
   });
   window.addEventListener("keyup", (event) => {
-    if (controlKeys.has(event.code)) {
-      pressedKeys.delete(event.code);
-      if (inputEnabled()) event.preventDefault();
-    }
+    if (keys.release(event.code) && inputEnabled()) event.preventDefault();
   });
   window.addEventListener("blur", clearInput);
   window.addEventListener("resize", clearInput);
@@ -400,7 +390,7 @@ try {
     try {
       const gamepad = inputEnabled() ? firstGamepad() : null;
       const [worldX, worldY] = worldSteering(gamepad?.axes, pointer?.vector ?? [0, 0]);
-      game.set_player_input(keyboardAxis("KeyW", "KeyS"), keyboardAxis("KeyA", "KeyD"), worldX, worldY);
+      game.set_player_input(keys.axis("KeyW", "KeyS"), keys.axis("KeyA", "KeyD"), worldX, worldY);
       game.frame(elapsedSeconds);
       updateSession();
       audio.setActive(!["connecting", "loading", "disconnected"].includes(currentState));
