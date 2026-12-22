@@ -35,6 +35,9 @@ On Unix, SIGTERM stops the match.
 
 ## Hosting
 
+This repository deploys one backend, on a Raspberry Pi. Anyone else may host
+their own server, with or without their own frontend.
+
 The frontend deploys to GitHub Pages on every push to `master`. Set the
 repository's Pages source to **GitHub Actions** and its Actions variable
 `WEBTRANSPORT_HOST` to the backend's public hostname or IPv4 address, for example
@@ -60,8 +63,8 @@ the selected commit does not need to contain a deployment workflow. It must supp
 current server arguments and browser protocol. Revisions predating certificate
 polling do not reload renewed certificates automatically.
 
-Frontend releases proceed independently. A frontend protocol change can require
-a deliberate backend deployment before multiplayer works again.
+Frontend releases proceed independently. After one that changes the protocol
+version, multiplayer stays down until the backend is deployed too.
 
 Create these variables and secret in the `production` GitHub environment:
 
@@ -104,7 +107,8 @@ After installing NixOS, verify the Pi's new SSH host key locally and update
 key must match `DEPLOY_SSH_KEY`. Bootstrap requests a certificate before the
 first deployment, so DNS and HTTP forwarding must already work. Certificates
 use Let's Encrypt's short-lived profile and an ACME account without an email
-address. acme.sh's daemon schedules renewal independently of game deployments.
+address. They are issued on the Pi itself, so private keys never leave it.
+acme.sh's daemon schedules renewal independently of game deployments.
 Its persistent account state stays in `~/.local/share/pyboat/acme`; only exported
 certificates in `tls` are mounted read-only into the game.
 

@@ -1,85 +1,109 @@
-# Engineering Guidelines
+# Working on pyboat
 
-## Project Documentation
+A browser multiplayer sailing game. One Rust simulation runs on the server and,
+as WebAssembly, in the browser; WGSL shaders draw the world; TypeScript runs the
+page around it. One owner directs the project, and agents write nearly all of it.
 
-- Read [PRODUCT.md](PRODUCT.md), [ARCHITECTURE.md](ARCHITECTURE.md), and
-  [MAINTAINERS.md](MAINTAINERS.md) before planning or implementing changes.
-- Follow the documentation ownership map in
-  [README.md](README.md#project-guide).
-- Keep decision records durable: general enough to survive routine commits,
-  specific enough to verify, and focused on constraints and rationale that are
-  hard to recover from code, tests, manifests, or tool help. Do not record a
-  changing inventory of algorithms, constants, controls, or delivered features.
-  Keep tuning notes out of decision records; calibration values and their
-  rationale belong beside the governing code.
-- Make all documentation human-skimmable: plain language, short passages, and
-  useful headings. Trim repetition without dropping unique information or
-  packing it into dense lists or feature-catalogue sentences.
-- Transform the canonical decision passage in the same change that introduces,
-  changes, or removes a decision. Revise it in place so it positively describes
-  the current snapshot; do not append migration history or frame the decision
-  against removed or otherwise irrelevant alternatives. Retain a contrast only
-  when rejecting that alternative is enduring rationale needed to apply the
-  decision correctly.
-- Mark a decision **[Explicit]** when the user requests or clearly endorses it,
-  including when that endorsement happens after an agent first selected it. Mark
-  agent-selected decisions **[Implicit]** until then; passive acceptance alone
-  does not reclassify them.
-- Keep one decision per marked list item so its classification and future updates
-  remain unambiguous.
-- Flag a proposed decision change to the user before making it. An agent may
-  change an **[Implicit]** decision after flagging it, but must receive the
-  user's explicit acknowledgement before changing an **[Explicit]** decision.
-  Human-authored decisions are always **[Explicit]**.
-- Keep unresolved matters as open questions rather than decisions.
-- Keep delivery status out of decision records. `README.md` is the sole concise
-  summary of current playable behavior; transform its existing summary instead
-  of accumulating parallel status passages.
-- Apply a staleness test before adding documentation: identify its canonical
-  owner and the event that requires an update. If correctness depends on
-  periodically comparing prose with code, and the prose adds no durable decision,
-  rationale, or indispensable workflow, do not add it.
-- Prefer sources that stay correct by construction: manifests for requirements,
-  CLI help for options, tests for accepted behavior, and generator metadata on
-  generated artifacts.
-- Include implementation detail in docs only when essential to their purpose.
-  Keep valuable non-obvious rationale, invariants, calibration provenance, and
-  synchronization constraints beside the relevant code. Before removing unique
-  information, preserve it at its canonical owner; link to that owner instead of
-  repeating it. Do not add task context, reasoning history, absence
-  justifications, or restatements as comments.
-- Avoid duplicated instructions, implementation inventories, delivery matrices,
-  and explanations of behavior that code states plainly.
-- Treat unimplemented target behavior as future scope, not a contradiction. When
-  implemented behavior contradicts a recorded decision, resolve both together.
+These two pages load with this file; if you see only their names, read both.
 
-## Defer Abstraction
+@PRODUCT.md
 
-- Start at the lowest practical level of abstraction and keep code concrete and local while requirements are still changing.
-- Let patterns emerge before introducing abstractions. An abstraction must have demonstrated semantic merit, not merely make the current code look organized.
-- Make architectural decisions at the latest practical moment, when concrete constraints justify them.
+@ARCHITECTURE.md
 
-## Prefer WET Until Reuse Is Established
+The loaded copies can be older than your checkout. Read the file there before you
+edit any of the three pages or rely on its exact wording.
 
-- Keep an implementation local until the same reusable need appears more than twice.
-- Extract shared code only when the functionality is semantically general and valuable on its own, not merely because two places currently look alike.
-- Account for the coupling introduced by shared code. Common components should represent stable concepts that are unlikely to change with any one caller.
+## Building
 
-## Fake Physics Faithfully
+- Look for how the code already solves a problem before you build a new way. Take
+  the same approach, or say why it doesn't fit in a comment beside your code and
+  in your report.
+- When a simulation feature can be shown, build a visible slice of it first.
+- Node stays on the latest LTS line, in `package.json`, `flake.nix` and
+  `.github/workflows/frontend.yml` alike.
 
-- Default to a fake that follows physics well enough to look and play right, for gameplay and weather physics as well as visuals, and most of all for visual-only effects. Find out, rather than assume, how realistic or simple each model must be: what players would notice, what gameplay needs, and what each option costs.
-- Record each fake's known shortcomings as compromises beside its code, even when the fake is good enough, so they are known if it later falls short.
-- When a model falls short, make it more physical, simpler, or both. When neither works, flag the compromise instead of adding a correction term or tuned constant.
-- When proposing a model or a change to one, state its positive and negative implications for realism, cost, and gameplay, so the owner can judge the trade.
+## Checking
 
-## Test Observable Risk
+- Rust: `cargo clippy --workspace --all-targets --all-features`, then
+  `cargo test --workspace`
+- Rust in the browser:
+  `cargo clippy -p browser --target wasm32-unknown-unknown --all-features`
+- TypeScript, page lengths and links in documents: `npm test`
+- The shipped build: `npm run build`
 
-- Use red-green TDD for bug fixes and for behavior or contracts that can be exercised through a stable interface at reasonable cost. Confirm that the new test fails for the intended reason before implementing the change.
-- Treat a failing test as evidence to investigate, not proof that production code is wrong. Check the assertion, setup, measurement, and claimed contract before changing implementation. If the test is wrong, fix it; flag ambiguity or any material change to a user-approved contract before proceeding.
-- Treat agent-authored tests as provisional hypotheses, especially tests of tuning or visual quality. Do not tune production merely to satisfy an arbitrary threshold: verify that the metric measures the intended property, is insensitive to unrelated scale or representation changes, and is supported by broader calibration or visual evidence where practical.
-- Add tests for observable behavior, compatibility boundaries, deterministic calculations, and regressions that are likely to recur.
-- Do not add tests whose primary assertion searches source text, pins private names or structure, or encodes subjective visual tuning. Such tests obstruct implementation changes without protecting product behavior.
-- Do not test thin delivery adapters, command wrappers, or presentation formatting merely to prove that they forward to already-testable behavior. Test the underlying stable contract directly; verify the adapter with the smallest appropriate build, smoke check, or manual exercise.
-- For rendering and other changes whose meaningful result is visual, run the strongest practical automated checks, such as parser validation, compilation, and build verification. State when visual inspection is still required.
-- Documentation, formatting, metadata, and compile-only changes do not require a contrived failing test. Run the smallest relevant verification after the change.
-- Do not duplicate production logic in a test solely to make an implementation detail testable.
+Rendering tests need a hardware Vulkan GPU, and server tests need loopback UDP.
+For looks and rendering cost, [capture, bench or open the
+playground](tools/playground-capture/README.md), and say what still needs the
+owner's eye.
+
+A bug first gets a test that fails because of it. Tests check behavior; they
+don't search source text or private names.
+
+A test threshold an agent chose for tuning or looks is a guess. When it fails,
+first check that it measures the intended property, and never tune the game just
+to satisfy it. If a test is wrong, fix it and say so in your report. Don't test
+that a thin wrapper forwards; test what it calls.
+
+## Modelling
+
+- A fake that follows the physics well enough to look and play right is the
+  default, most of all for what is only seen. Find out how realistic it has to
+  be: what players would notice, what gameplay needs, what it costs.
+- Keep the structure of the real physics, with its dependencies and published
+  constants, so the model largely calibrates itself. Aim for the most realism per
+  complexity. A more physical model may replace a simpler one, even at a higher
+  cost, when it earns that cost.
+- Depart from the physics where the world lacks the physical cause, its small
+  scale makes the physics read wrongly, or the physics costs more than it gives.
+  Name each departure and known shortcoming as a `Compromise:` beside the code,
+  with what it stands in for, even when the fake is good enough.
+- When a model falls short, make it more physical, simpler, or both. If neither
+  works, name the compromise instead of adding a correction term or tuned
+  constant.
+- Judge cost against each graphics preset's budget for a frame and a simulation
+  tick, and on phones for battery and heat. Every preset stays within its budget
+  and every cost earns its keep; cheaper is not a goal in itself.
+- When you propose a model, say what it does to realism, cost and gameplay.
+
+## Deploying
+
+Every push to `master` publishes the page by itself. The server is deployed by
+hand, which ends the match for everyone, so never deploy or restart it unless the
+owner asks. After a push with a new `PROTOCOL_VERSION` nobody can play together
+until the server is deployed too; if your change raises it, say so in your
+report.
+
+## Writing things down
+
+Write each fact once, where whoever needs it will look:
+
+| What it is | Where it goes |
+| --- | --- |
+| What the owner decided the game is | [PRODUCT.md](PRODUCT.md) |
+| A settled way to solve a problem several parts share, or a rule someone elsewhere would break unknowingly | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| Wanted, undecided, or decided against | [ROADMAP.md](ROADMAP.md) |
+| How one part works: model, sources, tuned values, compromises | A comment beside its code |
+| Measurements, and alternatives that lost | The commit message |
+| How to run, host, capture or bench | The README nearest to it |
+
+Most changes touch neither of the first two; a new feature, model, setting or
+tuned value is no reason to. The repository is public, so leave out names, local
+paths and private notes.
+
+- **Implementers** correct every statement their change makes false, in the same
+  change. In PRODUCT.md and ROADMAP.md they report it instead. They also report
+  each changed ARCHITECTURE.md entry, old and new.
+- **Reviewers** flag an unexplained second solution to a solved problem, a
+  statement the change makes false, and an entry in the wrong place. A single
+  mechanism without an entry is not a finding.
+- **Orchestrators** write the owner's decisions into PRODUCT.md or ROADMAP.md
+  when they are made, remove ROADMAP.md items as they land, and tell the owner
+  afterwards about each changed ARCHITECTURE.md entry. They give implementers the
+  goal, not document wording.
+
+Implementers and reviewers can't ask the owner. They leave the part in question
+as it is, finish the rest and put the question in the report.
+
+`npm test` limits the length of the three loaded pages. An implementer who
+reaches a limit reports it instead of cutting other text, and the orchestrator
+prunes the page before landing.
