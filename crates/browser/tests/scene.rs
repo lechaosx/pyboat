@@ -1,14 +1,12 @@
-use std::f32::consts::PI;
-
 use browser::{
-    DEFAULT_VIEW_HEIGHT_M, Demo, PointOfSail, boat_scene, bounded_canvas_dimensions,
-    gameplay_view_height_m, point_of_sail, scale_bar, view_width_m, viewport_interest_radius_m,
-    windsock_extension, zoom_view_height_m,
+    DEFAULT_VIEW_HEIGHT_M, boat_scene, bounded_canvas_dimensions, gameplay_view_height_m,
+    player_motion_intent, scale_bar, view_width_m, viewport_interest_radius_m, windsock_extension,
+    zoom_view_height_m,
 };
 use game::dinghy_parameters;
 use rapier2d_f64::glamx::Vec2 as Vector;
 use rapier2d_f64::prelude::Vector as PhysicsVector;
-use simulation::{BoatMotion, DT_SECONDS, MotionIntent};
+use simulation::{BoatMotion, MotionIntent};
 
 const SCENE_SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/scene-production.wgsl"));
 
@@ -176,135 +174,39 @@ fn boat_sprite_shader_satisfies_webgpu_validation() {
 }
 
 #[test]
-fn demo_advances_the_real_simulation_at_fixed_ticks() {
-    let mut demo = Demo::new();
-    let initial = demo.motion();
-    demo.set_motion_intent(1.0, 0.0);
+fn player_input_maps_keyboard_and_world_relative_motion() {
+    let heading_rad = Some(135.0_f64.to_radians());
 
-    for _ in 0..360 {
-        demo.advance(DT_SECONDS as f32);
-    }
-
-    let advanced = demo.motion();
-    assert!((advanced.position_m - initial.position_m).length() > 0.5);
-    assert!(advanced.sail_angle_rad.abs() > 0.1);
-}
-
-#[test]
-fn demo_clamps_and_applies_player_motion_intent() {
-    let mut idle = Demo::new();
-    let mut straight = Demo::new();
-    let mut controlled = Demo::new();
-    straight.set_motion_intent(1.0, 0.0);
-    controlled.set_motion_intent(2.0, -2.0);
-
-    assert_eq!(
-        controlled.motion_intent(),
-        MotionIntent {
-            forward: 1.0,
-            turn: -1.0,
-        }
-    );
-    for _ in 0..360 {
-        idle.advance(DT_SECONDS as f32);
-        straight.advance(DT_SECONDS as f32);
-        controlled.advance(DT_SECONDS as f32);
-    }
-
-    let idle = idle.motion();
-    let controlled = controlled.motion();
-    assert!((controlled.position_m - idle.position_m).length() > 0.5);
-    assert!((controlled.angle_rad - straight.motion().angle_rad).abs() > 0.1);
-}
-
-#[test]
-fn demo_maps_keyboard_and_world_relative_motion() {
-    let mut demo = Demo::new();
-
-    demo.set_player_input(0.0, 0.0, 0.0, 1.0);
-    let gamepad = demo.motion_intent();
+    let gamepad = player_motion_intent(heading_rad, 0.0, 0.0, 0.0, 1.0);
     assert!((gamepad.forward - 1.0).abs() < 1.0e-5);
     assert!((gamepad.turn + 1.0).abs() < 1.0e-5);
 
-    demo.set_player_input(1.0, -1.0, 0.0, 0.0);
     assert_eq!(
-        demo.motion_intent(),
+        player_motion_intent(heading_rad, 1.0, -1.0, 0.0, 0.0),
         MotionIntent {
             forward: 1.0,
             turn: -1.0,
         }
     );
 
-    demo.set_player_input(0.0, 0.0, 0.1, 0.1);
-    let small_gamepad = demo.motion_intent();
+    let small_gamepad = player_motion_intent(heading_rad, 0.0, 0.0, 0.1, 0.1);
     let mapped_magnitude = small_gamepad.forward.abs().max(small_gamepad.turn.abs());
     assert!((mapped_magnitude - 0.02_f64.sqrt()).abs() < 1.0e-5);
 }
 
 #[test]
-fn demo_combines_keyboard_with_world_steering_in_boat_coordinates() {
-    let mut demo = Demo::new();
+fn player_input_combines_keyboard_with_world_steering_in_boat_coordinates() {
+    let heading_rad = Some(135.0_f64.to_radians());
 
-    demo.set_player_input(1.0, 0.0, 0.0, -0.5);
-    let intent = demo.motion_intent();
+    let intent = player_motion_intent(heading_rad, 1.0, 0.0, 0.0, -0.5);
     assert!((intent.forward - 0.5).abs() < 1.0e-5, "{intent:?}");
     assert!((intent.turn - 0.5).abs() < 1.0e-5, "{intent:?}");
 
-    demo.set_player_input(1.0, 1.0, 0.0, 2.0);
     assert_eq!(
-        demo.motion_intent(),
+        player_motion_intent(heading_rad, 1.0, 1.0, 0.0, 2.0),
         MotionIntent {
             forward: 1.0,
             turn: 0.0,
         }
     );
-}
-
-#[test]
-fn point_of_sail_matches_the_feedback_boundaries() {
-    assert_eq!(point_of_sail(0.0), PointOfSail::InIrons);
-    assert_eq!(
-        point_of_sail(25.0_f32.to_radians()),
-        PointOfSail::CloseHauled
-    );
-    assert_eq!(point_of_sail(65.0_f32.to_radians()), PointOfSail::BeamReach);
-    assert_eq!(
-        point_of_sail(120.0_f32.to_radians()),
-        PointOfSail::BroadReach
-    );
-    assert_eq!(point_of_sail(155.0_f32.to_radians()), PointOfSail::Run);
-    assert_eq!(point_of_sail(PI), PointOfSail::Run);
-}
-
-#[test]
-fn demo_view_reports_sailing_feedback() {
-    let mut demo = Demo::new();
-    let initial = demo.view();
-
-    assert_eq!(initial.speed_m_s, 0.0);
-    assert_eq!(initial.apparent_wind_speed_m_s, 6.0);
-    assert_eq!(initial.point_of_sail, PointOfSail::CloseHauled);
-
-    demo.set_motion_intent(1.0, 0.0);
-    for _ in 0..360 {
-        demo.advance(DT_SECONDS as f32);
-    }
-
-    let underway = demo.view();
-    assert_eq!(
-        underway.speed_m_s,
-        (demo.motion().velocity_m_s - game::match_environment().true_water_velocity_m_s).length()
-            as f32
-    );
-    assert!(underway.speed_m_s > 0.0);
-    assert!(underway.apparent_wind_speed_m_s.is_finite());
-}
-
-#[test]
-fn demo_contains_a_distinct_practice_boat() {
-    let demo = Demo::new();
-    let scenes = demo.scenes();
-
-    assert_eq!(scenes.len(), 2);
-    assert!((scenes[1].rudder_m[0] - scenes[0].rudder_m[0]).length() > 4.0);
 }

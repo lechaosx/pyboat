@@ -1,7 +1,5 @@
 use browser::{MultiplayerClient, boat_scene};
-use game::{
-    dinghy_parameters, procedural_match_environment, procedural_water_depth_m, sailor_targets,
-};
+use game::{dinghy_parameters, procedural_match_environment, sailor_targets};
 use protocol::{BoatSnapshot, ClientMessage, ServerMessage};
 use rapier2d_f64::glamx::Vec2 as Vector;
 use rapier2d_f64::prelude::Vector as PhysicsVector;
@@ -265,7 +263,7 @@ fn destroyed_player_spectates_the_match_once_their_wreck_founders() {
 }
 
 #[test]
-fn multiplayer_client_derives_camera_and_view_from_authoritative_state() {
+fn multiplayer_client_derives_camera_and_scenes_from_authoritative_state() {
     let mut client = MultiplayerClient::new();
     let world_geometry = WorldGeometry::new(80_000.0, 40_000.0).unwrap();
     client.accept(ServerMessage::Welcome {
@@ -294,10 +292,6 @@ fn multiplayer_client_derives_camera_and_view_from_authoritative_state() {
         client.camera_m().unwrap().as_dvec2(),
         0.5,
     );
-    assert_eq!(
-        client.view().unwrap().speed_m_s,
-        (PhysicsVector::new(3.0, 4.0) - environment.true_water_velocity_m_s).length() as f32,
-    );
     assert_ne!(
         environment,
         procedural_match_environment(
@@ -308,84 +302,15 @@ fn multiplayer_client_derives_camera_and_view_from_authoritative_state() {
             0.5,
         )
     );
+    let scenes = client.scenes();
+    assert_eq!(scenes.len(), 2);
     assert_eq!(
-        client.view().unwrap().apparent_wind_speed_m_s,
+        scenes[0].apparent_wind_velocity_m_s,
         apparent_flow(
             environment.true_wind_velocity_m_s,
             PhysicsVector::new(3.0, 4.0)
         )
-        .length() as f32,
-    );
-    assert_eq!(client.scenes().len(), 2);
-}
-
-#[test]
-fn multiplayer_client_reports_depth_clearance_and_bottom_contact() {
-    let match_seed = 42;
-    let depth_at = |position_m| {
-        procedural_water_depth_m(WorldGeometry::default(), match_seed, 9.0 / 60.0, position_m)
-    };
-    let mut position_m = None;
-    'search: for x in -64..64 {
-        for y in -64..=64 {
-            let start_m = Vector::new(x as f32 * 128.0, y as f32 * 128.0);
-            let end_m = start_m + Vector::new(128.0, 0.0);
-            let start_depth_m = depth_at(start_m);
-            let end_depth_m = depth_at(end_m);
-            if (start_depth_m < 0.3) == (end_depth_m < 0.3) {
-                continue;
-            }
-            let (mut shallow_m, mut deep_m) = if start_depth_m < end_depth_m {
-                (start_m, end_m)
-            } else {
-                (end_m, start_m)
-            };
-            for _ in 0..12 {
-                let middle_m = (shallow_m + deep_m) * 0.5;
-                if depth_at(middle_m) < 0.3 {
-                    shallow_m = middle_m;
-                } else {
-                    deep_m = middle_m;
-                }
-            }
-            position_m = Some((shallow_m + deep_m) * 0.5);
-            break 'search;
-        }
-    }
-    let position_m = position_m.expect("the representative terrain should contain dragging depth");
-    let mut client = MultiplayerClient::new();
-    client.accept(ServerMessage::Welcome {
-        player_id: "player-1".to_owned(),
-        match_seed,
-        world_geometry: WorldGeometry::default(),
-    });
-    let mut local = boat("player-1", f64::from(position_m.x));
-    local.y = f64::from(position_m.y);
-    client.accept(ServerMessage::Snapshot {
-        tick: 9,
-        controlled_boat_id: Some("player-1".into()),
-        focus_m: [0.0, 0.0],
-        players: None,
-        boats: vec![local],
-        removed_player_ids: Vec::new(),
-        impacts: Vec::new(),
-    });
-
-    let view = client.view().unwrap();
-    let expected_depth_m = procedural_match_environment(
-        WorldGeometry::default(),
-        match_seed,
-        9,
-        position_m.as_dvec2(),
-        0.5,
-    )
-    .water_depth_m;
-    let draft_m = game::dinghy_parameters().draft_m;
-    assert_eq!(view.water_depth_m, expected_depth_m as f32);
-    assert_eq!(view.bottom_clearance_m, (expected_depth_m - draft_m) as f32);
-    assert_eq!(
-        view.bottom_contact_fraction,
-        ((draft_m - expected_depth_m) / draft_m) as f32
+        .as_vec2(),
     );
 }
 
@@ -471,7 +396,7 @@ fn multiplayer_prediction_applies_seeded_grounding_resistance() {
         });
         let mut local = boat("player-1", f64::from(position_m.x));
         local.y = f64::from(position_m.y);
-        local.vx = 0.0;
+        local.vx = 1.0;
         local.vy = 0.0;
         local.angle = 0.0;
         local.forward = Some(0.0);
@@ -486,8 +411,8 @@ fn multiplayer_prediction_applies_seeded_grounding_resistance() {
             removed_player_ids: Vec::new(),
             impacts: Vec::new(),
         });
-        client.take_inputs(TICK_SECONDS);
-        client.view().unwrap().speed_m_s
+        client.take_inputs(0.25);
+        client.scenes()[0].velocity_m_s.length()
     }
 
     let match_seed = 42;
@@ -495,7 +420,6 @@ fn multiplayer_prediction_applies_seeded_grounding_resistance() {
         .flat_map(|x| (-128..=128).map(move |y| Vector::new(x as f32 * 128.0, y as f32 * 128.0)))
         .find(|&position_m| depth_m(match_seed, position_m) == 0.0)
         .expect("the representative terrain should contain land");
-    // Grounding holds a boat at rest, while wind and water start one afloat beside it moving.
     let deep_position_m = (1..=128)
         .flat_map(|step| {
             [-16.0, 16.0].map(|step_m| grounded_position_m + Vector::new(step_m * step as f32, 0.0))
@@ -503,10 +427,8 @@ fn multiplayer_prediction_applies_seeded_grounding_resistance() {
         .find(|&position_m| depth_m(match_seed, position_m) >= 1.5)
         .expect("open water should lie beside the grounded position");
 
-    assert!(
-        predicted_speed_m_s(match_seed, grounded_position_m)
-            < predicted_speed_m_s(match_seed, deep_position_m)
-    );
+    assert!(predicted_speed_m_s(match_seed, grounded_position_m) < 0.1);
+    assert!(predicted_speed_m_s(match_seed, deep_position_m) > 0.5);
 }
 
 #[test]
@@ -712,7 +634,7 @@ fn multiplayer_client_predicts_nearby_collision_in_one_physics_world() {
     solo.take_inputs(0.25);
     solo.take_inputs(0.25);
     assert!(client.camera_m().unwrap().x < solo.camera_m().unwrap().x);
-    assert!(client.view().unwrap().speed_m_s < solo.view().unwrap().speed_m_s);
+    assert!(client.scenes()[0].velocity_m_s.length() < solo.scenes()[0].velocity_m_s.length());
 }
 
 #[test]
@@ -763,7 +685,7 @@ fn multiplayer_prediction_matches_authoritative_cylinder_collision_rules() {
     client.take_inputs(0.25);
     client.take_inputs(0.25);
 
-    assert!(client.view().unwrap().speed_m_s < 3.0);
+    assert!(client.scenes()[0].velocity_m_s.length() < 3.0);
 }
 
 #[test]
