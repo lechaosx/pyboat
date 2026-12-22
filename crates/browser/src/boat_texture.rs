@@ -4,23 +4,25 @@ pub struct SpriteMip {
     pub rgba: Vec<u8>,
 }
 
+pub fn linear(srgb: u8) -> f32 {
+    let value = f32::from(srgb) / 255.0;
+    if value <= 0.04045 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+pub fn encode(linear: f32) -> u8 {
+    let srgb = if linear <= 0.0031308 {
+        12.92 * linear
+    } else {
+        1.055 * linear.powf(1.0 / 2.4) - 0.055
+    };
+    (srgb * 255.0).round() as u8
+}
+
 pub fn sprite_mip_chain(width: u32, height: u32, rgba: &[u8]) -> Vec<SpriteMip> {
-    let linear = |byte: u8| {
-        let value = f32::from(byte) / 255.0;
-        if value <= 0.04045 {
-            value / 12.92
-        } else {
-            ((value + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    let encode = |value: f32| {
-        let srgb = if value <= 0.0031308 {
-            12.92 * value
-        } else {
-            1.055 * value.powf(1.0 / 2.4) - 0.055
-        };
-        (srgb * 255.0).round() as u8
-    };
     // Filter premultiplied linear light so transparent padding adds neither
     // dark fringes nor its hidden RGB to a small hull's visible color.
     let mut pixels: Vec<[f32; 4]> = rgba
