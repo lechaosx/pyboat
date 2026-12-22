@@ -864,6 +864,13 @@ impl MultiplayerClient {
         inputs
     }
 
+    /// Neutral inputs to send at once: several, because datagrams can be lost
+    /// and the server keeps steering by the last one it got.
+    pub fn release_controls(&mut self) -> Vec<ClientMessage> {
+        self.set_motion_intent(0.0, 0.0);
+        self.take_inputs(3.0 * TICK_SECONDS)
+    }
+
     pub fn camera_m(&self) -> Option<Vector> {
         self.tick?;
         let position_m = self
@@ -1650,6 +1657,51 @@ mod tests {
             removed_player_ids: Vec::new(),
             impacts: Vec::new(),
         }
+    }
+
+    #[test]
+    fn released_controls_are_sent_without_waiting_for_a_tick() {
+        let mut client = MultiplayerClient::new();
+        client.accept(ServerMessage::Welcome {
+            player_id: "player".into(),
+            match_seed: 42,
+            world_geometry: WorldGeometry::default(),
+        });
+        client.accept(ServerMessage::Snapshot {
+            tick: 1,
+            controlled_boat_id: Some("player".into()),
+            focus_m: [0.0, 0.0],
+            players: None,
+            boats: vec![BoatSnapshot {
+                id: "player".into(),
+                nickname: "Sailor".into(),
+                health: 100.0,
+                last_hit_tick: None,
+                wreck: false,
+                x: 0.0,
+                y: 0.0,
+                vx: 0.0,
+                vy: 0.0,
+                angle: 0.0,
+                angular_velocity: 0.0,
+                sail: 0.0,
+                sail_angular_velocity: 0.0,
+                rudder: 0.0,
+                rudder_angular_velocity: 0.0,
+                forward: Some(0.0),
+                turn: Some(0.0),
+                acknowledged_input: Some(0),
+            }],
+            removed_player_ids: Vec::new(),
+            impacts: Vec::new(),
+        });
+        client.set_player_input(1.0, -1.0, 0.0, 0.0);
+
+        let Some(ClientMessage::Input { forward, turn, .. }) = client.release_controls().pop()
+        else {
+            panic!("released controls must reach the server");
+        };
+        assert_eq!([forward, turn], [0.0, 0.0]);
     }
 
     #[test]
