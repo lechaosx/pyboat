@@ -1,121 +1,76 @@
-# Sailing game
+# pyboat
 
-A browser sailing game with multiplayer naval combat. The prototype supports
-steering, ramming, collision damage, and foundering wrecks in a procedural
-world, whose islands a drone-like camera shows in perspective. Wooden hull
-sprites carry cloth sails that fill or luff with apparent wind. Day/night
-lighting models eye sensitivity and color as illumination changes; darkness
-can hide unlit boats and coasts. At sunset, active dinghies light flickering
-lanterns that cast soft shadows and glint on nearby water. Supported browsers
-and displays show HDR highlights. The local wind, stormier in each hemisphere's
-winter, raises a fully developed sea that lifts, tilts and carries boats; swell
-from distant storms isn't drawn, but it does the same
-and can ground them in its troughs. Water mirrors the sky and
-glints in sunlight and moonlight off short wind chop that travels across
-it, duller where gusts or rain roughen it; its depth, its bed, rippled by
-waves where it is sand and covered by seaweed and coral where it is rock, and
-the sediment waves stir set its color, and with caustics on the waves focus
-sunlight into moving caustics across clear beds and wobble the beds' ripples,
-and floating kelp mats sway and shade the bed over cool rocky coasts; rocky shores
-carry seaweed between the tides and black lichen above them, and ground
-darkens where tide, waves, dew, or humid and rainy weather wet it. Boats
-cast and receive shadows, including on their wooden mast and rigging and
-under water: on the bed through clear water, moving with the waves, and near
-the hull where the water is turbid. Moving boats leave white water at the
-bow and a trail of foam that rides the waves, drifts, breaks into lace and
-slowly fades. Storm lightning lights the clouds, whose glow lights the scene
-and shows in the water.
-
-The intended game adds varied ships, mostly automatic weapons, and progression.
-[Product decisions](PRODUCT.md) describe that scope.
+A browser sailing game with multiplayer naval combat, seen from above in a
+generated world with its own weather, tides, seasons and nights. Today you can
+sail a wooden dinghy with others, ram and sink each other, and watch other
+players. More kinds of ships and mostly automatic weapons are planned; see
+[what the game should be](PRODUCT.md) and [what comes next](ROADMAP.md).
 
 ## Start here
 
-You need Rust, its `wasm32-unknown-unknown` target, `wasm-pack`, `cargo-about`
-(for the web build's third-party notices), and Node.js/npm versions matching
-[package.json](package.json). On `x86_64-linux`, the optional
-Nix shell provides the toolchain:
+You need Rust with the `wasm32-unknown-unknown` target, `wasm-pack`,
+`cargo-about` (it collects the web build's third-party notices), `cargo-watch`,
+and the Node.js and npm versions named in [package.json](package.json). On
+`x86_64-linux`, the optional Nix shell provides the toolchain:
 
 ```sh
 nix develop       # optional
 npm ci
+npm run dev
 ```
 
-Run `npm run dev` to serve the game at `/` and the procedural playground at
-`/playground/`. The playground provides a live preview and controls for inspecting
-the world and tuning its appearance; it needs no backend.
-“Drive a boat” spawns a dinghy or brig in nearby safe water. Choose a starting
-course, then steer with the keyboard, gamepad, or pointer. Change controller
-settings while sailing or paused. Repeat start restores the starting course,
-position, and weather clock. Remove the boat to switch hulls or resume clock
-controls. Open the Controller Lab at `/playground/controller-lab/` to compare
-the same presets and individual settings with linked conditions, force maps,
-and held-input replays.
-
-For GitHub Pages and backend deployment, follow the
-[hosting setup](crates/server/README.md#hosting).
+This serves the game at `/` and the playground at `/playground/`. The playground
+needs no server: look around the world, change its weather, time and look, or
+sail a dinghy or a brig there. The Controller Lab at
+`/playground/controller-lab/` compares ways of controlling sail and rudder side
+by side.
 
 ### Browser multiplayer
 
+You need a browser with WebGPU and WebTransport.
+
 1. Run `cargo run -p server`.
 2. In another terminal, run `npm run dev`.
-3. Copy the server's complete `Browser certificate hash` into the browser URL:
+3. Copy the server's complete `Browser certificate hash` into the address and
+   open it:
 
    ```text
    http://localhost:5173/?webtransportCertificateHash=d7:3a:...:72:48
    ```
 
-4. Open the URL in a browser with WebGPU and WebTransport support.
+The hash changes with every server restart. TLS alert 42 usually means that it is
+missing or old. A server with a browser-trusted certificate needs no hash.
+[Running a server](crates/server/README.md) covers other addresses, certificates
+and hosting.
 
-Replace the hash and reload after every server restart. TLS alert 42 usually
-means the hash is missing or stale. Omit it when using a browser-trusted server
-certificate; the local Vite page can use HTTP, but WebTransport stays encrypted.
-
-The Settings gear opens from the menu and during play. Changes apply immediately
-and save on this device. Scene resolution follows CSS pixels by default, with
-a 2× upscale limit. Boats stay at display resolution. Visual detail presets
-set wave detail, material detail, and caustics, which can also be set one by
-one; a mix matching no preset shows as Custom. Touch screens default to lower
-detail, a frame-rate cap, and adaptive resolution.
-
-Sound is currently unavailable in the game and playground.
-
-Startup URL overrides remain available: `quality` (`low`, `medium`, or `high`)
-and its fine settings `waves` and `material` (the same levels) and `caustics`
-(`off`, `soft`, or `detailed`),
-`renderScale` (scene fraction of output resolution), `pixelRatio` (device pixel
-ratio cap), `fps` (frame-rate cap, 0 for none), and `autoResolution` (1 to lower
-the scale when frames run long).
-
-## Controls
+## Playing
 
 | Input | Action |
 | --- | --- |
-| `W` / `S`, `A` / `D` | Forward / reverse power, turn |
-| Gamepad left stick | World-relative movement |
-| Touch / left mouse drag | World-relative movement; floating wheel shows rudder position |
+| `W` / `S`, `A` / `D` | Power forward or in reverse, turn |
+| Gamepad left stick | Sail in the direction you push |
+| Touch or left mouse drag | The same; the wheel shows the rudder |
 
-The menu shows loading stages over the live sea. Keep the generated nickname
-or choose your own, then Join when ready; the camera moves to your spawned boat.
-Choose a live player to follow while spectating. Escape or the corner menu
-button opens the menu during play. Resume returns to your boat. Leave boat
-returns to spectating. Join spawns a new boat. Abandoned and destroyed boats
-stay at sea as wrecks for a few minutes, then founder. Destruction or
-connection failure returns to the menu with a reason and an action to join
-again or reconnect.
+Keep the generated nickname or choose your own, then Join. Until then you can
+follow any player. Escape or the corner button opens the menu during play, where
+you can leave the boat; it stays at sea as a wreck for a few minutes and then
+sinks. If you sink or lose the connection, the menu says why and lets you join
+again.
 
-Gameplay has a fixed zoom and a compact player list. The scale appears with the
-world view, and a tiny FPS counter appears at the top left once measured.
+The gear opens Settings, before joining and during play. Presets set the visual
+detail, and each part of it can be changed on its own. Touch screens start with
+lower detail, a frame-rate cap and a resolution that adapts. Displays with HDR
+show brighter highlights where the browser supports it. There is no sound at the
+moment.
 
-## Project guide
+The address can override settings at startup: `quality` (`low`, `medium`,
+`high`), `waves` and `material` (the same), `caustics` (`off`, `soft`,
+`detailed`), `renderScale` (share of the output resolution), `pixelRatio` (its
+cap), `fps` (cap, 0 for none) and `autoResolution` (1 lowers the resolution when
+frames run long).
 
-| Read | For |
-| --- | --- |
-| [Product decisions](PRODUCT.md) | Player experience, future scope, and open product questions |
-| [Architecture decisions](ARCHITECTURE.md) | Technical boundaries, contracts, and open technical questions |
-| [Maintainer guide](MAINTAINERS.md) | Checks, visual verification, and source navigation |
-| [Server guide](crates/server/README.md) | Listen address and deployed certificates |
-| [Engineering guidelines](AGENTS.md) | Change, documentation, and testing policy |
+## Working on the code
 
-Implementation details and calibration rationale live beside the relevant code;
-accepted behavior lives in tests. Use the maintainer guide to find those sources.
+[AGENTS.md](AGENTS.md) says how to check and document a change,
+[ARCHITECTURE.md](ARCHITECTURE.md) describes the solutions the code shares, and
+the [capture tool](tools/playground-capture/README.md) makes images and timings.
