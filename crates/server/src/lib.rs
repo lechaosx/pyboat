@@ -21,9 +21,10 @@ use simulation::{
     WorldGeometry,
 };
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::time::{interval, timeout};
+use tokio::time::{Instant, interval, timeout};
 use wtransport::{
     Connection, Endpoint, Identity, ServerConfig, VarInt,
+    config::QuicTransportConfig,
     endpoint::{IncomingSession, endpoint_side::Server},
     error::{SendDatagramError, StreamReadError},
     stream::RecvStream,
@@ -41,9 +42,15 @@ const MAX_PENDING_INPUT_COMMANDS: usize = 15;
 // several waiting, but only until its next frame, at most 0.25 s later.
 const STANDING_DELAY_TICKS: u64 = TICKS_PER_SECOND / 2;
 const MAX_PENDING_CONNECTION_EVENTS: usize = 256;
-// Counts wrecks until they founder. A view of any size takes in every boat it
-// covers, so only this count bounds the simulation, the snapshots and what
-// clients draw.
+// The widest view the game shows: the camera's pan after joining, from the boat
+// watched until then to one that spawned some 100 m away. While sailing the
+// view reaches about 20 m.
+const MAX_VISIBILITY_RADIUS_M: f64 = 200.0;
+// Room for the largest snapshot a datagram can hold, so that newer snapshots
+// push out those the connection has not taken yet.
+const DATAGRAM_SEND_BUFFER_BYTES: usize = 2048;
+// Counts wrecks until they founder. A view takes in every boat it covers, so
+// only this count bounds the simulation, the snapshots and what clients draw.
 const MAX_MATCH_BOATS: usize = 64;
 const MAX_ACTIVE_SESSIONS: usize = MAX_MATCH_BOATS;
 const MAX_PENDING_CONNECTION_MESSAGES: usize = 16;
@@ -185,7 +192,8 @@ impl SessionState {
     fn set_viewport(&mut self, sequence: i64, radius_m: f32, spectator_target: Option<String>) {
         if self.last_viewport.is_none_or(|last| sequence > last) {
             self.last_viewport = Some(sequence);
-            self.radius_m = f64::from(radius_m).max(PHYSICS_BUBBLE_RADIUS_M);
+            self.radius_m =
+                f64::from(radius_m).clamp(PHYSICS_BUBBLE_RADIUS_M, MAX_VISIBILITY_RADIUS_M);
             self.spectator_target = spectator_target;
         }
     }
@@ -220,8 +228,18 @@ impl SessionState {
             visible.push(index);
         }
         let mut snapshot = game_match.snapshot_for(self.boat_id.as_deref().unwrap_or(""), &visible);
-        if let ServerMessage::Snapshot { focus_m, .. } = &mut snapshot {
-            *focus_m = self.focus_m(game_match).into();
+        if let ServerMessage::Snapshot {
+            focus_m, impacts, ..
+        } = &mut snapshot
+        {
+            let viewer_m = self.focus_m(game_match);
+            *focus_m = viewer_m.into();
+            impacts.retain(|impact| {
+                let [x_m, y_m] = game_match.world_geometry.minimum_image_displacement_m(
+                    (Vector::from(impact.position_m) - viewer_m).into(),
+                );
+                x_m.hypot(y_m) <= protocol::IMPACT_HEARING_RADIUS_M
+            });
         }
         snapshot
     }
@@ -710,9 +728,11 @@ pub fn tls_config(address: SocketAddr, identity: Identity) -> ServerResult<Serve
         .with_no_client_auth()
         .with_single_cert(certificates, key)?;
     tls.alpn_protocols = vec![wtransport::tls::WEBTRANSPORT_ALPN.to_vec()];
+    let mut transport = QuicTransportConfig::default();
+    transport.datagram_send_buffer_size(DATAGRAM_SEND_BUFFER_BYTES);
     Ok(ServerConfig::builder()
         .with_bind_address(address)
-        .with_custom_tls(tls)
+        .with_custom_tls_and_transport(tls, transport)
         .keep_alive_interval(Some(Duration::from_secs(3)))
         .build())
 }
@@ -905,6 +925,9 @@ async fn handle_connection(
 
     let result: ConnectionResult<()> = async {
         let mut sent_players: Option<Arc<Vec<PlayerSummary>>> = None;
+        let mut streamed_snapshots = tokio::task::JoinSet::new();
+        let mut unacknowledged_bytes = 0;
+        let mut sent_at = Instant::now();
         loop {
             tokio::select! {
                 incoming = incoming_messages.recv() => match incoming {
@@ -949,6 +972,9 @@ async fn handle_connection(
                     Some(Err(error)) => break Err(error),
                     None => break Ok(()),
                 },
+                Some(streamed) = streamed_snapshots.join_next() => {
+                    unacknowledged_bytes -= streamed?;
+                }
                 changed = outbound_updates.changed() => {
                     if changed.is_err() {
                         break Ok(());
@@ -956,23 +982,47 @@ async fn handle_connection(
                     let message = outbound_updates.borrow_and_update().clone();
                     match message {
                         Some(OutboundMessage::Snapshot(mut snapshot, players)) => {
+                            // Snapshots that a line is too slow for queue up
+                            // within the network, which lengthens the round
+                            // trip. Leaving a quarter of that wait between
+                            // them holds the queue to about four.
+                            // Compromise: the shortest round trip ever seen
+                            // stands in for that of an empty line, so a route
+                            // that becomes longer keeps fewer snapshots.
+                            let path = connection.quic_connection().stats().path;
+                            let queued = path.rtt.saturating_sub(path.min_rtt);
+                            if sent_at.elapsed() < queued / 4 {
+                                continue;
+                            }
+                            sent_at = Instant::now();
                             let roster_changed = sent_players.as_deref() != Some(players.as_ref());
                             if roster_changed && let ServerMessage::Snapshot { players: roster, .. } = &mut snapshot {
                                 *roster = Some(players.as_ref().clone());
                             }
                             let message = encode_server_message(&snapshot)?;
-                            if roster_changed {
-                                send_reliable_message(&connection, &message).await?;
-                                sent_players = Some(players);
+                            if !roster_changed {
+                                match connection.send_datagram(&message) {
+                                    Ok(()) => continue,
+                                    Err(SendDatagramError::TooLarge) => {}
+                                    Err(error) => break Err(error.into()),
+                                }
+                            }
+                            // Each snapshot has a stream of its own, so a lost
+                            // packet delays no other. Once those on their way
+                            // fill what the connection can carry, more would
+                            // only queue behind them, so this one gives way to
+                            // the next tick's.
+                            if unacknowledged_bytes >= path.cwnd as usize {
                                 continue;
                             }
-                            match connection.send_datagram(&message) {
-                                Ok(()) => {}
-                                Err(SendDatagramError::TooLarge) => {
-                                    send_reliable_message(&connection, &message).await?;
-                                }
-                                Err(error) => break Err(error.into()),
-                            }
+                            unacknowledged_bytes += message.len();
+                            sent_players = Some(players);
+                            let connection = connection.clone();
+                            streamed_snapshots.spawn(async move {
+                                // The receiving side reports a lost connection.
+                                drop(send_reliable_message(&connection, &message).await);
+                                message.len()
+                            });
                         }
                         Some(OutboundMessage::Close(reason)) => {
                             connection.close(VarInt::from_u32(1), reason.as_bytes());
@@ -1794,6 +1844,46 @@ mod tests {
     }
 
     #[test]
+    fn snapshots_hold_only_the_impacts_a_viewer_could_hear() {
+        let mut game_match = game_match_with_boats(
+            WorldGeometry::default(),
+            &[0.0, 3.0, 400.0, 403.0].map(|x_m| Vector::new(x_m, 0.0)),
+        );
+        let contacts = [(0, 1), (2, 3)].map(|(first_boat, second_boat)| HullContact {
+            first_boat,
+            second_boat,
+            impulse_magnitude_n_s: 12.0,
+            first_contact_local_m: Vector::ZERO,
+            second_contact_local_m: Vector::ZERO,
+        });
+        game_match.apply_hull_contacts(&contacts);
+
+        let ServerMessage::Snapshot { impacts, .. } = session_for("player-1").snapshot(&game_match)
+        else {
+            unreachable!();
+        };
+        assert_eq!(
+            impacts
+                .iter()
+                .map(|impact| impact.position_m)
+                .collect::<Vec<_>>(),
+            [[0.0, 0.0]]
+        );
+    }
+
+    #[test]
+    fn a_client_cannot_ask_to_see_the_whole_world() {
+        let game_match = game_match_with_boats(
+            WorldGeometry::default(),
+            &[Vector::ZERO, Vector::new(1_000.0, 0.0)],
+        );
+        let mut session = session_for("player-1");
+        session.set_viewport(1, f32::MAX, None);
+
+        assert_eq!(session.visible_boats(&game_match), vec![0]);
+    }
+
+    #[test]
     fn longitude_wrapped_interest_excludes_the_opposite_pole() {
         let world = WorldGeometry::new(8_000.0, 8_000.0).unwrap();
         let game_match = game_match_with_boats(
@@ -1880,7 +1970,7 @@ mod tests {
     fn destroyed_and_abandoned_wrecks_founder_and_free_the_match_capacity() {
         let world = WorldGeometry::new(8_000.0, 8_000.0).unwrap();
         let positions = (0..MAX_MATCH_BOATS)
-            .map(|boat| Vector::new(10.0 * boat as f64, 0.0))
+            .map(|boat| Vector::new(10.0 * (boat % 8) as f64, 10.0 * (boat / 8) as f64))
             .collect::<Vec<_>>();
         let mut game_match = game_match_with_boats(world, &positions);
         session_for("player-1").leave_boat(&mut game_match, "player-1");

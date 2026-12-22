@@ -56,6 +56,9 @@ pub struct PlayerSummary {
     pub nickname: String,
 }
 
+/// How far a player hears a hull impact. Snapshots leave out those beyond it.
+pub const IMPACT_HEARING_RADIUS_M: f64 = 180.0;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HullImpact {
     pub id: u64,

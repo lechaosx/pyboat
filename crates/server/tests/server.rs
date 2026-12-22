@@ -1,13 +1,14 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use protocol::{
     BoatSnapshot, ClientMessage, PROTOCOL_VERSION, ServerMessage, decode_server_message,
     encode_client_message,
 };
 use simulation::WorldGeometry;
+use tokio::net::UdpSocket;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
-use tokio::time::{Duration, timeout};
+use tokio::time::{Duration, Instant, sleep_until, timeout};
 use wtransport::endpoint::{Endpoint, endpoint_side::Client};
 use wtransport::error::ConnectionError;
 use wtransport::tls::Sha256Digest;
@@ -74,9 +75,16 @@ fn client_endpoint(certificate_hash: Sha256Digest) -> Endpoint<Client> {
 }
 
 async fn connect_spectator(server: &TestServer) -> (TestClient, ServerMessage) {
-    let endpoint = client_endpoint(server.certificate_hash.clone());
+    connect_to(server.address, server.certificate_hash.clone()).await
+}
+
+async fn connect_to(
+    address: std::net::SocketAddr,
+    certificate_hash: Sha256Digest,
+) -> (TestClient, ServerMessage) {
+    let endpoint = client_endpoint(certificate_hash);
     let connection = endpoint
-        .connect(&format!("https://127.0.0.1:{}/game", server.address.port()))
+        .connect(&format!("https://127.0.0.1:{}/game", address.port()))
         .await
         .unwrap();
     let welcome = receive_reliable(&connection).await;
@@ -820,4 +828,116 @@ async fn connection_starts_as_spectator_without_spawning_a_boat() {
     assert!(boats.is_empty(), "connecting alone must not create a boat");
     close(&client);
     server.task.abort();
+}
+
+// Carries UDP between one client and the server with `delay` each way. What
+// exceeds `bytes_per_second` towards the client queues without limit.
+async fn relay(
+    server: std::net::SocketAddr,
+    delay: Duration,
+    bytes_per_second: f64,
+) -> std::net::SocketAddr {
+    let outer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let inner = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let address = outer.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut client = None;
+        let mut line_free = Instant::now();
+        let mut up = VecDeque::<(Instant, Vec<u8>)>::new();
+        let mut down = VecDeque::<(Instant, Vec<u8>)>::new();
+        let mut from_client = [0; 2048];
+        let mut from_server = [0; 2048];
+        loop {
+            let up_due = up.front().map_or_else(Instant::now, |packet| packet.0);
+            let down_due = down.front().map_or_else(Instant::now, |packet| packet.0);
+            tokio::select! {
+                Ok((size, sender)) = outer.recv_from(&mut from_client) => {
+                    client = Some(sender);
+                    up.push_back((Instant::now() + delay, from_client[..size].to_vec()));
+                }
+                Ok((size, _)) = inner.recv_from(&mut from_server) => {
+                    line_free = line_free.max(Instant::now())
+                        + Duration::from_secs_f64(size as f64 / bytes_per_second);
+                    down.push_back((line_free + delay, from_server[..size].to_vec()));
+                }
+                () = sleep_until(up_due), if !up.is_empty() => {
+                    inner.send_to(&up.pop_front().unwrap().1, server).await.unwrap();
+                }
+                () = sleep_until(down_due), if !down.is_empty() => {
+                    outer.send_to(&down.pop_front().unwrap().1, client.unwrap()).await.unwrap();
+                }
+            }
+        }
+    });
+    address
+}
+
+// How many ticks old each snapshot of four seconds is as it reaches a player
+// 40 ms away who sees `boats` boats.
+async fn snapshot_ages(boats: usize, bytes_per_second: f64) -> Vec<i64> {
+    let server = start_server();
+    let mut fleet = Vec::new();
+    for _ in 1..boats {
+        let client = connect_spectator(&server).await.0;
+        let join = encode_client_message(&ClientMessage::Join {
+            // The longest name, so that few boats exceed a datagram.
+            nickname: "🚢".repeat(24),
+            input_sequence: 1,
+        })
+        .unwrap();
+        send_reliable(&client.connection, &join).await;
+        fleet.push(client);
+    }
+    let address = relay(server.address, Duration::from_millis(40), bytes_per_second).await;
+    let (player, _) = connect_to(address, server.certificate_hash.clone()).await;
+    let join = encode_client_message(&ClientMessage::Join {
+        nickname: "Sailor".into(),
+        input_sequence: 1,
+    })
+    .unwrap();
+    send_reliable(&player.connection, &join).await;
+    let viewport = encode_client_message(&ClientMessage::Viewport {
+        sequence: 1,
+        radius: 100.0,
+        spectator_target: None,
+    })
+    .unwrap();
+    send_reliable(&player.connection, &viewport).await;
+    while next_snapshot(&player).await.1.len() < boats {}
+
+    let (nearby, _) = connect_spectator(&server).await;
+    let start = Instant::now();
+    let (start_tick, _, _) = next_snapshot(&nearby).await;
+    let mut ages = Vec::new();
+    while start.elapsed() < Duration::from_secs(4) {
+        let (tick, _, _) = next_snapshot(&player).await;
+        let now_tick = start_tick as i64 + (start.elapsed().as_secs_f64() * 60.0) as i64;
+        ages.push(now_tick - tick as i64);
+    }
+    server.task.abort();
+    ages
+}
+
+#[tokio::test(start_paused = true)]
+async fn snapshots_over_one_datagram_keep_their_rate_over_a_distance() {
+    let ages = snapshot_ages(8, f64::INFINITY).await;
+    assert!(
+        ages.len() > 200,
+        "{} snapshots arrived in 240 ticks",
+        ages.len()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_connection_receives_recent_snapshots() {
+    // Snapshots of two boats fit a datagram, those of eight do not. Neither
+    // connection carries sixty of them a second.
+    for (boats, bytes_per_second) in [(2, 10_000.0), (8, 40_000.0)] {
+        let ages = snapshot_ages(boats, bytes_per_second).await;
+        let oldest = ages.iter().max().unwrap();
+        assert!(
+            *oldest < 60,
+            "{boats} boats: a snapshot arrived {oldest} ticks old"
+        );
+    }
 }

@@ -602,7 +602,7 @@ impl SoundSampler {
                 impact.position_m[0] - listener.x,
                 impact.position_m[1] - listener.y,
             ]);
-            if delta[0].hypot(delta[1]) > 180.0 {
+            if delta[0].hypot(delta[1]) > protocol::IMPACT_HEARING_RADIUS_M {
                 continue;
             }
             result[58] += 1.0;
