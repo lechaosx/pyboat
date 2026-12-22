@@ -259,7 +259,6 @@ struct GameMatch {
     active_hull_contacts: HashSet<(String, String)>,
     next_impact_id: u64,
     impacts: Vec<protocol::HullImpact>,
-    audible_hull_contacts: HashSet<(String, String)>,
     match_seed: u64,
     world_geometry: WorldGeometry,
     spawn_origin_m: Option<Vector>,
@@ -280,7 +279,6 @@ impl GameMatch {
             active_hull_contacts: HashSet::new(),
             next_impact_id: 1,
             impacts: Vec::new(),
-            audible_hull_contacts: HashSet::new(),
             match_seed,
             world_geometry,
             spawn_origin_m: None,
@@ -559,32 +557,32 @@ impl GameMatch {
             } else {
                 (second_player_id.clone(), first_player_id.clone())
             };
-            let contact_began = !self.active_hull_contacts.contains(&contact_pair);
-            active_hull_contacts.insert(contact_pair.clone());
-            if contact.impulse_magnitude_n_s > 0.0
-                && !self.audible_hull_contacts.contains(&contact_pair)
-            {
-                self.audible_hull_contacts.insert(contact_pair);
-                let motion = self.simulation.motion(contact.first_boat);
-                let (sin, cos) = motion.angle_rad.sin_cos();
-                let local = contact.first_contact_local_m;
-                let position = motion.position_m
-                    + Vector::new(cos * local.x - sin * local.y, sin * local.x + cos * local.y);
-                let impact = protocol::HullImpact {
-                    id: self.next_impact_id,
-                    tick: self.tick,
-                    position_m: position.into(),
-                    impulse_n_s: contact.impulse_magnitude_n_s as f32,
-                };
-                self.next_impact_id += 1;
-                if self.impacts.len() == 16 {
-                    self.impacts.remove(0);
-                }
-                self.impacts.push(impact);
-            }
-            if !contact_began {
+            if self.active_hull_contacts.contains(&contact_pair) {
+                active_hull_contacts.insert(contact_pair);
                 continue;
             }
+            // Hulls about to touch count as a contact before any force acts
+            // between them. The ram begins with the force.
+            if contact.impulse_magnitude_n_s == 0.0 {
+                continue;
+            }
+            active_hull_contacts.insert(contact_pair);
+            let motion = self.simulation.motion(contact.first_boat);
+            let (sin, cos) = motion.angle_rad.sin_cos();
+            let local = contact.first_contact_local_m;
+            let position = motion.position_m
+                + Vector::new(cos * local.x - sin * local.y, sin * local.x + cos * local.y);
+            let impact = protocol::HullImpact {
+                id: self.next_impact_id,
+                tick: self.tick,
+                position_m: position.into(),
+                impulse_n_s: contact.impulse_magnitude_n_s as f32,
+            };
+            self.next_impact_id += 1;
+            if self.impacts.len() == 16 {
+                self.impacts.remove(0);
+            }
+            self.impacts.push(impact);
             self.apply_collision_damage(
                 &first_player_id,
                 contact.impulse_magnitude_n_s,
@@ -596,8 +594,6 @@ impl GameMatch {
                 contact.second_contact_local_m.x,
             );
         }
-        self.audible_hull_contacts
-            .retain(|pair| active_hull_contacts.contains(pair));
         self.active_hull_contacts = active_hull_contacts;
     }
 
@@ -1129,7 +1125,6 @@ mod tests {
             active_hull_contacts: HashSet::new(),
             next_impact_id: 1,
             impacts: Vec::new(),
-            audible_hull_contacts: HashSet::new(),
             match_seed: 42,
             world_geometry,
             spawn_origin_m: None,
@@ -1191,7 +1186,6 @@ mod tests {
             active_hull_contacts: HashSet::new(),
             next_impact_id: 1,
             impacts: Vec::new(),
-            audible_hull_contacts: HashSet::new(),
             match_seed: 42,
             world_geometry,
             spawn_origin_m: None,
@@ -1679,6 +1673,75 @@ mod tests {
         game_match.apply_hull_contacts(&[]);
         game_match.apply_hull_contacts(&[contact]);
         assert!(player(&game_match, "player-1").health < after_first_contact);
+    }
+
+    #[test]
+    fn a_ram_does_like_damage_wherever_within_a_tick_the_hulls_meet() {
+        let speed_m_s = 4.0;
+        let losses = (0..12)
+            .map(|phase| {
+                let start_m = 3.5 + speed_m_s / TICKS_PER_SECOND as f64 * f64::from(phase) / 12.0;
+                let positions_m = [Vector::new(-start_m, 0.0), Vector::ZERO];
+                let mut game_match = game_match_with_boats(WorldGeometry::default(), &positions_m);
+                game_match.simulation = SharedSimulation::new();
+                for (position_m, speed_m_s, angle_rad) in [
+                    (positions_m[0], speed_m_s, 0.0),
+                    (positions_m[1], 0.0, std::f64::consts::FRAC_PI_2),
+                ] {
+                    game_match.simulation.add_boat(
+                        game_match.parameters,
+                        BoatMotion {
+                            position_m,
+                            velocity_m_s: Vector::new(speed_m_s, 0.0),
+                            angle_rad,
+                            angular_velocity_rad_s: 0.0,
+                            sail_angle_rad: 0.0,
+                            sail_angular_velocity_rad_s: 0.0,
+                            rudder_angle_rad: 0.0,
+                            rudder_angular_velocity_rad_s: 0.0,
+                        },
+                    );
+                }
+                for _ in 0..30 {
+                    let contacts = game_match.simulation.advance_controlled_with_environments(
+                        &[simulation::Environment::default(); 2],
+                        &[None, None],
+                    );
+                    game_match.apply_hull_contacts(&contacts);
+                    game_match.tick += 1;
+                }
+                BOAT_MAX_HEALTH - game_match.players[1].health
+            })
+            .collect::<Vec<_>>();
+
+        let least = losses.iter().copied().fold(f32::INFINITY, f32::min);
+        let most = losses.iter().copied().fold(0.0, f32::max);
+        assert!(least > 0.5 * most, "the struck boat lost {losses:?}");
+    }
+
+    #[test]
+    fn hulls_that_stay_in_touch_after_a_ram_do_no_more_damage() {
+        let mut game_match = GameMatch::new(42);
+        game_match.add_player("player-1".to_owned(), 1);
+        game_match.add_player("player-2".to_owned(), 2);
+        let ram = HullContact {
+            first_boat: 0,
+            second_boat: 1,
+            impulse_magnitude_n_s: 180.0,
+            first_contact_local_m: Vector::ZERO,
+            second_contact_local_m: Vector::ZERO,
+        };
+        game_match.apply_hull_contacts(&[ram]);
+        let after_ram = player(&game_match, "player-1").health;
+
+        // The solver may rest for a tick while the hulls still touch.
+        game_match.apply_hull_contacts(&[HullContact {
+            impulse_magnitude_n_s: 0.0,
+            ..ram
+        }]);
+        game_match.apply_hull_contacts(&[ram]);
+
+        assert_eq!(player(&game_match, "player-1").health, after_ram);
     }
 
     #[test]
