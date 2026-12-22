@@ -1863,7 +1863,8 @@ impl Renderer {
                 ..Default::default()
             })
             .await
-            .map_err(js_error)?;
+            // The page looks for "no graphics adapter" to explain the failure.
+            .map_err(|error| js_error(format!("no graphics adapter: {error}")))?;
         report_loading(progress, "Opening the graphics device").await?;
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
