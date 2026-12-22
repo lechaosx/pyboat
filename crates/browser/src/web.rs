@@ -3101,10 +3101,6 @@ impl BrowserGame {
         )
     }
 
-    pub fn renderer_is_available(&self) -> bool {
-        self.renderer.is_available()
-    }
-
     pub fn graphics_settings(&self) -> String {
         let graphics = self.renderer.graphics;
         let scale = if graphics.css_scene_scale.is_some() {
@@ -3138,7 +3134,7 @@ impl BrowserGame {
         ));
     }
 
-    pub fn shutdown(&mut self) {
+    fn shutdown(&mut self) {
         self.connection_status.set(ConnectionStatus::Closed);
         self.pending_datagrams.borrow_mut().clear();
         self.pending_viewport.borrow_mut().take();
@@ -3308,15 +3304,6 @@ impl BrowserGame {
         self.renderer.presented_frames as f64
     }
 
-    pub fn nickname(&self) -> String {
-        let client = self.client.borrow();
-        client
-            .player_id()
-            .and_then(|id| client.boat(id))
-            .map(|boat| boat.snapshot.nickname.clone())
-            .unwrap_or_default()
-    }
-
     pub fn zoom(&mut self, wheel_delta_y: f32) {
         self.reference_view_height_m =
             zoom_view_height_m(self.reference_view_height_m, wheel_delta_y);
@@ -3357,60 +3344,8 @@ impl BrowserGame {
         );
     }
 
-    pub fn speed_m_s(&self) -> f32 {
-        self.client
-            .borrow()
-            .view()
-            .map(|view| view.speed_m_s)
-            .unwrap_or(0.0)
-    }
-
     pub fn rudder_angle_rad(&self) -> f64 {
         self.client.borrow().rudder_angle_rad().unwrap_or(0.0)
-    }
-
-    pub fn apparent_wind_speed_m_s(&self) -> f32 {
-        self.client
-            .borrow()
-            .view()
-            .map(|view| view.apparent_wind_speed_m_s)
-            .unwrap_or(0.0)
-    }
-
-    pub fn water_depth_m(&self) -> f32 {
-        self.client
-            .borrow()
-            .view()
-            .map(|view| view.water_depth_m)
-            .unwrap_or(0.0)
-    }
-
-    pub fn bottom_clearance_m(&self) -> f32 {
-        self.client
-            .borrow()
-            .view()
-            .map(|view| view.bottom_clearance_m)
-            .unwrap_or(0.0)
-    }
-
-    pub fn bottom_contact_fraction(&self) -> f32 {
-        self.client
-            .borrow()
-            .view()
-            .map(|view| view.bottom_contact_fraction)
-            .unwrap_or(0.0)
-    }
-
-    pub fn health(&self) -> f32 {
-        self.client.borrow().health().unwrap_or(0.0)
-    }
-
-    pub fn point_of_sail(&self) -> String {
-        self.client
-            .borrow()
-            .view()
-            .map(|view| view.point_of_sail.label().to_owned())
-            .unwrap_or_else(|| "waiting".to_owned())
     }
 
     pub fn status(&self) -> String {

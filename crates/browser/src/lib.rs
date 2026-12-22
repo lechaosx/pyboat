@@ -55,15 +55,15 @@ pub use terrain_cache::{TerrainCache, TerrainCacheFrame};
 use game::{
     CloudFieldTimeCoordinates, NoiseTime, OCEAN_WAVE_BAND_COUNT, OCEAN_WAVE_DIRECTIONS,
     OceanWaveMode, SeaComponents, WorldEnvironment, cloud_field_time_coordinates_interpolated,
-    dinghy_parameters, match_environment, procedural_match_environment,
-    procedural_world_environment, procedural_world_environment_interpolated, sailor_targets,
+    dinghy_parameters, procedural_match_environment, procedural_world_environment,
+    procedural_world_environment_interpolated, sailor_targets,
 };
 use protocol::{BoatSnapshot, ClientMessage, ServerMessage};
 use rapier2d_f64::glamx::Vec2 as Vector;
 use rapier2d_f64::prelude::{Rotation as PhysicsRotation, Vector as PhysicsVector};
 use simulation::{
-    BoatMotion, BoatParameters, DT_SECONDS, Environment, HullContact, HullParameters, MotionIntent,
-    SharedSimulation, TICKS_PER_SECOND, WorldGeometry, apparent_flow, hull_outline_m,
+    BoatMotion, BoatParameters, Environment, HullParameters, MotionIntent, SharedSimulation,
+    TICKS_PER_SECOND, WorldGeometry, apparent_flow, hull_outline_m,
 };
 
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
@@ -548,37 +548,6 @@ pub struct Windsock {
     pub apparent_wind_velocity_m_s: Vector,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PointOfSail {
-    InIrons,
-    CloseHauled,
-    BeamReach,
-    BroadReach,
-    Run,
-}
-
-impl PointOfSail {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::InIrons => "in irons",
-            Self::CloseHauled => "close-hauled",
-            Self::BeamReach => "beam reach",
-            Self::BroadReach => "broad reach",
-            Self::Run => "run",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DemoView {
-    pub speed_m_s: f32,
-    pub apparent_wind_speed_m_s: f32,
-    pub point_of_sail: PointOfSail,
-    pub water_depth_m: f32,
-    pub bottom_clearance_m: f32,
-    pub bottom_contact_fraction: f32,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReplicatedBoat {
     pub snapshot: BoatSnapshot,
@@ -914,39 +883,6 @@ impl MultiplayerClient {
             self.prediction_tick,
             (self.input_accumulator_seconds / TICK_SECONDS).clamp(0.0, 1.0) as f32,
         ))
-    }
-
-    pub fn view(&self) -> Option<DemoView> {
-        let motion = self.local_motion()?;
-        // Compromise: depth, clearance and contact follow the whole sea under
-        // the hull, so they rise and fall with the swell, which the drawn
-        // surface leaves out.
-        let environment = procedural_match_environment(
-            self.world_geometry?,
-            self.match_seed?,
-            self.prediction_tick,
-            motion.position_m,
-            motion.angle_rad,
-        );
-        let draft_m = dinghy_parameters().draft_m;
-        let upwind_angle_rad = environment
-            .true_wind_velocity_m_s
-            .y
-            .atan2(environment.true_wind_velocity_m_s.x)
-            + std::f64::consts::PI;
-        Some(DemoView {
-            speed_m_s: (motion.velocity_m_s - environment.true_water_velocity_m_s).length() as f32,
-            apparent_wind_speed_m_s: apparent_flow(
-                environment.true_wind_velocity_m_s,
-                motion.velocity_m_s,
-            )
-            .length() as f32,
-            point_of_sail: point_of_sail((motion.angle_rad - upwind_angle_rad) as f32),
-            water_depth_m: environment.water_depth_m as f32,
-            bottom_clearance_m: (environment.water_depth_m - draft_m) as f32,
-            bottom_contact_fraction: ((draft_m - environment.water_depth_m) / draft_m)
-                .clamp(0.0, 1.0) as f32,
-        })
     }
 
     pub fn health(&self) -> Option<f32> {
@@ -1353,167 +1289,6 @@ pub fn player_motion_intent(
     MotionIntent {
         forward: f64::from(forward.clamp(-1.0, 1.0)),
         turn: f64::from(turn.clamp(-1.0, 1.0)),
-    }
-}
-
-pub struct Demo {
-    parameters: BoatParameters,
-    simulation: SharedSimulation,
-    player_boat: usize,
-    practice_boat: usize,
-    motion_intent: MotionIntent,
-    contacts: Vec<HullContact>,
-    accumulator_seconds: f64,
-}
-
-impl Default for Demo {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Demo {
-    pub fn new() -> Self {
-        let parameters = dinghy_parameters();
-        let player_motion = BoatMotion {
-            position_m: PhysicsVector::ZERO,
-            velocity_m_s: PhysicsVector::ZERO,
-            angle_rad: 135.0_f64.to_radians(),
-            angular_velocity_rad_s: 0.0,
-            sail_angle_rad: 0.0,
-            sail_angular_velocity_rad_s: 0.0,
-            rudder_angle_rad: 0.0,
-            rudder_angular_velocity_rad_s: 0.0,
-        };
-        let mut practice_motion = player_motion;
-        practice_motion.position_m = PhysicsRotation::new(player_motion.angle_rad)
-            .transform_vector(PhysicsVector::new(6.0, 0.0));
-        practice_motion.angle_rad += std::f64::consts::PI;
-        let mut simulation = SharedSimulation::new();
-        let player_boat = simulation.add_boat(parameters, player_motion);
-        let practice_boat = simulation.add_boat(parameters, practice_motion);
-        Self {
-            parameters,
-            simulation,
-            player_boat,
-            practice_boat,
-            motion_intent: MotionIntent::default(),
-            contacts: Vec::new(),
-            accumulator_seconds: 0.0,
-        }
-    }
-
-    pub fn set_motion_intent(&mut self, forward: f32, turn: f32) {
-        self.motion_intent = MotionIntent {
-            forward: f64::from(forward.clamp(-1.0, 1.0)),
-            turn: f64::from(turn.clamp(-1.0, 1.0)),
-        };
-    }
-
-    pub fn set_player_input(
-        &mut self,
-        keyboard_forward: f32,
-        keyboard_turn: f32,
-        world_x: f32,
-        world_y: f32,
-    ) {
-        self.motion_intent = player_motion_intent(
-            Some(self.motion().angle_rad),
-            keyboard_forward,
-            keyboard_turn,
-            world_x,
-            world_y,
-        );
-    }
-
-    pub fn motion_intent(&self) -> MotionIntent {
-        self.motion_intent
-    }
-
-    pub fn advance(&mut self, elapsed_seconds: f32) {
-        self.accumulator_seconds += f64::from(elapsed_seconds.min(0.25));
-        while self.accumulator_seconds >= DT_SECONDS {
-            let motion = self.motion();
-            let player_targets = sailor_targets(
-                self.parameters,
-                motion,
-                match_environment(),
-                self.motion_intent,
-            );
-            self.contacts = self.simulation.advance_controlled_with_environments(
-                &[match_environment(); 2],
-                &[Some(player_targets), None],
-            );
-            self.accumulator_seconds -= DT_SECONDS;
-        }
-    }
-
-    pub fn motion(&self) -> BoatMotion {
-        self.simulation.motion(self.player_boat)
-    }
-
-    pub fn view(&self) -> DemoView {
-        let motion = self.motion();
-        let environment = match_environment();
-        let upwind_angle_rad = environment
-            .true_wind_velocity_m_s
-            .y
-            .atan2(environment.true_wind_velocity_m_s.x)
-            + std::f64::consts::PI;
-        DemoView {
-            speed_m_s: (motion.velocity_m_s - environment.true_water_velocity_m_s).length() as f32,
-            apparent_wind_speed_m_s: apparent_flow(
-                environment.true_wind_velocity_m_s,
-                motion.velocity_m_s,
-            )
-            .length() as f32,
-            point_of_sail: point_of_sail((motion.angle_rad - upwind_angle_rad) as f32),
-            water_depth_m: environment.water_depth_m as f32,
-            bottom_clearance_m: (environment.water_depth_m - self.parameters.draft_m) as f32,
-            bottom_contact_fraction: ((self.parameters.draft_m - environment.water_depth_m)
-                / self.parameters.draft_m)
-                .clamp(0.0, 1.0) as f32,
-        }
-    }
-
-    pub fn scenes(&self) -> [BoatScene; 2] {
-        let mut player = boat_scene(self.parameters, self.motion());
-        player.id = Some("demo-player".into());
-        player.is_local = true;
-        let practice_motion = self.simulation.motion(self.practice_boat);
-        let mut practice = boat_scene(self.parameters, practice_motion);
-        practice.id = Some("demo-practice".into());
-        player.apparent_wind_velocity_m_s = apparent_flow(
-            match_environment().true_wind_velocity_m_s,
-            self.motion().velocity_m_s,
-        )
-        .as_vec2();
-        practice.apparent_wind_velocity_m_s = apparent_flow(
-            match_environment().true_wind_velocity_m_s,
-            practice_motion.velocity_m_s,
-        )
-        .as_vec2();
-        [player, practice]
-    }
-
-    pub fn contacts(&self) -> &[HullContact] {
-        &self.contacts
-    }
-}
-
-pub fn point_of_sail(angle_from_upwind_rad: f32) -> PointOfSail {
-    let positive_angle_rad = angle_from_upwind_rad.rem_euclid(std::f32::consts::TAU);
-    let angle_rad = positive_angle_rad.min(std::f32::consts::TAU - positive_angle_rad);
-    if angle_rad < 25.0_f32.to_radians() {
-        PointOfSail::InIrons
-    } else if angle_rad < 65.0_f32.to_radians() {
-        PointOfSail::CloseHauled
-    } else if angle_rad < 120.0_f32.to_radians() {
-        PointOfSail::BeamReach
-    } else if angle_rad < 155.0_f32.to_radians() {
-        PointOfSail::BroadReach
-    } else {
-        PointOfSail::Run
     }
 }
 

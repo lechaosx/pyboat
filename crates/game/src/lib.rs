@@ -2368,15 +2368,6 @@ pub fn dinghy_parameters() -> BoatParameters {
     }
 }
 
-pub fn match_environment() -> Environment {
-    Environment {
-        true_wind_velocity_m_s: PhysicsVector::new(6.0, 0.0),
-        true_water_velocity_m_s: PhysicsVector::ZERO,
-        water_depth_m: f64::INFINITY,
-        ..Environment::default()
-    }
-}
-
 /// The environment of a match's boat at `position_m` heading `heading_rad`:
 /// its water is as deep as the still water plus the whole sea, swell
 /// included, fitted over the boat's hull; it moves with the current and the

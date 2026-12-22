@@ -4,7 +4,7 @@ use game::{
     AtmospherePrimary, CelestialConditions, ClimateConditions, ClimatePressureBand,
     TidalConditions, celestial_lighting, celestial_lighting_at_height, climate_surface,
     current_500_hpa_air_temperature_c, current_air_temperature_c, derive_weather,
-    dinghy_parameters, match_environment, moon_phase,
+    dinghy_parameters, moon_phase,
     procedural_atmosphere_primary as procedural_atmosphere_primary_in_world,
     procedural_cloud_cover as procedural_cloud_cover_in_world, procedural_ground_elevation_m,
     procedural_match_environment as procedural_match_environment_in_world,
@@ -138,7 +138,7 @@ fn derive_weather_at_surface_temperature(
 }
 
 #[test]
-fn shared_dinghy_and_environment_preserve_the_calibrated_tuning() {
+fn shared_dinghy_preserves_the_calibrated_tuning() {
     let parameters = dinghy_parameters();
     let total_mass_kg = parameters.hull.mass_kg
         + parameters.sail_mass_kg
@@ -158,15 +158,6 @@ fn shared_dinghy_and_environment_preserve_the_calibrated_tuning() {
         parameters.ground_kinetic_friction_coefficient,
         f64::from(0.6_f32)
     );
-    assert_eq!(
-        match_environment().true_wind_velocity_m_s,
-        physics::prelude::Vector::new(6.0, 0.0)
-    );
-    assert_eq!(
-        match_environment().true_water_velocity_m_s,
-        physics::prelude::Vector::ZERO
-    );
-    assert_eq!(match_environment().water_depth_m, f64::INFINITY);
 }
 
 #[test]
