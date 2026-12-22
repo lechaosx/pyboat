@@ -81,10 +81,9 @@ and crew in [brig.rs](crates/game/src/brig.rs).
 
 The numbers below come from native scripted experiments on earlier working
 copies, before rebasing this branch. They are descriptive comparisons on
-reused starts, with no players, network delay or collisions. The exploratory
-drivers and raw traces are outside this snapshot. These recipes describe
-how to reconstruct the comparisons. The branch tests cover selected
-behavior, not these full grids. Recheck on this checkout before tuning.
+reused starts, with no players, network delay or collisions. Use the
+[benchmark instructions](tools/controller-bench/README.md) to regenerate
+measurements with this checkout or inspect the historical drivers.
 
 ### Procedural water
 
