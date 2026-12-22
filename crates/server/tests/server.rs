@@ -941,3 +941,29 @@ async fn a_slow_connection_receives_recent_snapshots() {
         );
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_match_catches_up_after_a_short_stall_but_not_a_long_one() {
+    let server = start_server();
+    let (client, _) = connect(&server).await;
+    for (stall, expected_ticks) in [
+        (Duration::from_millis(200), 72),
+        (Duration::from_secs(5), 60),
+    ] {
+        let (before_tick, _, _) = next_snapshot(&client).await;
+        tokio::time::advance(stall).await;
+        let resumed = Instant::now();
+        let mut latest_tick = before_tick;
+        while resumed.elapsed() < Duration::from_secs(1) {
+            latest_tick = next_snapshot(&client).await.0;
+        }
+
+        let ticks = latest_tick - before_tick;
+        assert!(
+            ticks.abs_diff(expected_ticks) <= 10,
+            "{ticks} ticks in the second after a stall of {stall:?}"
+        );
+    }
+    close(&client);
+    server.task.abort();
+}

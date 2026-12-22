@@ -37,6 +37,11 @@ pub type ServerResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 const PHYSICS_BUBBLE_RADIUS_M: f64 = 8.0;
 const DEFAULT_VISIBILITY_RADIUS_M: f64 = 24.0;
 const MAX_PENDING_INPUT_COMMANDS: usize = 15;
+// After a stall the match runs the missed ticks at once, for which the players'
+// commands are waiting. A longer stall has lost commands, and the match goes on
+// from where it stood.
+const MAX_CATCH_UP: Duration =
+    Duration::from_millis(1000 * MAX_PENDING_INPUT_COMMANDS as u64 / TICKS_PER_SECOND);
 // Commands left waiting without a break for this long are a standing delay,
 // which a connection hiccup leaves behind. A page that draws slowly also leaves
 // several waiting, but only until its next frame, at most 0.25 s later.
@@ -887,7 +892,10 @@ where
                     }
                 }
             },
-            _ = ticker.tick() => {
+            due = ticker.tick() => {
+                if due.elapsed() > MAX_CATCH_UP {
+                    ticker.reset();
+                }
                 game_match.advance();
                 let players = Arc::new(game_match.live_players());
                 for session in connections.values() {
