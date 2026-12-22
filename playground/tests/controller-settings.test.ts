@@ -42,3 +42,15 @@ test("choosing a gate preserves the strategy regardless of neutral", () => {
   assert.equal(changeAxis(quartic, "gate", "Quadrant").assist, "Quartic");
   assert.deepEqual(changeAxis(assisted, "gate", "Off"), tuned);
 });
+
+test("the three research presets switch by changing only assistance", () => {
+  for (const shape of ["Dinghy", "Brig"] as const) {
+    const forward = presets[shape]["research-forward"]?.settings;
+    assert.ok(forward);
+    for (const assist of ["Projected", "Astern"]) {
+      const other = presets[shape]["research-" + assist.toLowerCase()]?.settings;
+      assert.deepEqual(changeAxis(forward, "assist", assist), other);
+      assert.deepEqual(changeAxis(other, "assist", "Forward"), forward);
+    }
+  }
+});

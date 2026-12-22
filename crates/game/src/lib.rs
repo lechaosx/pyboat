@@ -5789,3 +5789,78 @@ mod tests {
         assert!(strongest_reduction > 0.15, "{strongest_reduction}");
     }
 }
+
+// Compromise: full-cloth moments scaled by current wind pressure and lever arm
+// stand in for the load through a maneuver. The 5% response saturates early
+// and cannot predict a reversal of load while the rig moves.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn allocate<const N: usize>(
+    sails: &mut [angle_canvas::DriveTrim; N],
+    data: [(f64, f64, f64, f64, f64, f64, f64, f64, f64, f64); N],
+    dir: f64,
+    g: f64,
+    x: f64,
+    wy: f64,
+    w: f64,
+    exposed: [f64; N],
+    astern: bool,
+) {
+    let rev = g < 0.;
+    let g = g.abs();
+    let reserve = data
+        .iter()
+        .zip(sails.iter())
+        .map(|(d, s)| {
+            d.3.max(0.) * s.canvas * (d.1 / (0.05 * d.2).max(f64::MIN_POSITIVE)).clamp(0., 1.)
+        })
+        .sum::<f64>();
+    let ptotal = data.iter().map(|d| d.6).sum::<f64>();
+    for (i, s) in sails.iter_mut().enumerate() {
+        let (now, m, q, f, y, limit, p, station, planned, pull) = data[i];
+        if rev {
+            if w > 0.
+                && let Some(a) = s.angle_rad
+            {
+                let fraction = g * (-planned / (0.05 * q).max(f64::MIN_POSITIVE)).clamp(0., 1.);
+                if astern {
+                    s.canvas *= 1. - g * (-m / (0.05 * q).max(f64::MIN_POSITIVE)).clamp(0., 1.);
+                }
+                let r = a - libm::atan2(wy, x);
+                let delta = libm::sin(2. * r) * limit.signum() * 0.5;
+                s.angle_rad = Some((a + fraction * delta).clamp(-limit.abs(), limit.abs()));
+            }
+            continue;
+        }
+        let z = (m / q.max(f64::MIN_POSITIVE) / 0.05).clamp(-1., 1.);
+        let c = s.canvas;
+        let mut delta = g * ((1. - c) * z.max(0.) + c * z.min(0.));
+        if delta < 0. {
+            delta = g
+                * c
+                * (m / q.max(f64::MIN_POSITIVE) / 0.05
+                    + 1. / (1. + reserve / (0.05 * ptotal).max(f64::MIN_POSITIVE)) * f.max(0.)
+                        / p.max(f64::MIN_POSITIVE)
+                        / 0.05)
+                    .clamp(-1., 0.);
+        }
+        s.canvas += delta.min(0.);
+        let extra = y * q / p.max(f64::MIN_POSITIVE) - m;
+        let score = ((m + extra) / (0.05 * q).max(f64::MIN_POSITIVE)).clamp(0., 1.);
+        let add = delta.max(0.).min(g * (1. - s.canvas) * score);
+        s.canvas += add / (1. + (-f / p.max(f64::MIN_POSITIVE)).max(0.));
+        if limit > 0. && w > 0. {
+            let peak = s.canvas.max(exposed[i]);
+            let spare = (1. - peak * p / pull).max(0.);
+            let t = g * (1. - c) * spare;
+            let a = s.angle_rad.unwrap_or(now);
+            let h = dir * x / w * station.signum();
+            let b = a.clamp(
+                limit * (t * (h + h.abs()) - 1.),
+                limit * (1. + t * (h - h.abs())),
+            );
+            if a != b {
+                s.angle_rad = Some(b);
+            }
+        }
+    }
+}

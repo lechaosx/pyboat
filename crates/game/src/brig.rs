@@ -87,7 +87,6 @@ pub fn parameters() -> BoatParameters {
     }
 }
 
-#[cfg(feature = "sailor-trial")]
 struct Tackle {
     hands: u8,
     parts: u8,
@@ -97,9 +96,7 @@ struct Tackle {
 // all braces on a mast. Niagara Seamanship describes two double blocks on
 // the spanker sheet; the quarter tackles mainly steady the boom.
 // https://brigniagara.files.wordpress.com/2015/04/niagara-seamanship-1st-edition-complete.pdf
-#[cfg(feature = "sailor-trial")]
 const BRACE: Tackle = Tackle { hands: 4, parts: 2 };
-#[cfg(feature = "sailor-trial")]
 const SHEETS: [Tackle; 2] = [Tackle { hands: 4, parts: 2 }, Tackle { hands: 3, parts: 4 }];
 
 #[cfg(feature = "sailor-trial")]
@@ -535,11 +532,13 @@ impl BrigRig {
         [fore, aft, jib, spanker]
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn ease_trim(
         &self,
         sails: &mut [DriveTrim; 4],
         wind: Vector,
         yaw: f64,
+        base: Option<[DriveTrim; 4]>,
         backing: bool,
         effort: f64,
         settings: Settings,
@@ -571,10 +570,15 @@ impl BrigRig {
                 )
             };
             if local.length_squared() == 0. {
+                if let Some(b) = base {
+                    *sail = b[i];
+                }
                 continue;
             }
             let curve = LoadCurve::new(local, limit, square, SAIL_BASE_DRAG);
-            if backing && settings.guarded_path {
+            if let Some(b) = base {
+                curve.project(sail, b[i]);
+            } else if backing && settings.guarded_path {
                 curve.gather_on_path(sail, angles[i], self.sail_canvas(i));
             }
             if effort < 1. {
@@ -928,5 +932,86 @@ impl ForeAndAftSail {
             arm,
             flat_plate_force(flow, angle, AIR_DENSITY_KG_M3, area, SAIL_BASE_DRAG),
         )
+    }
+}
+
+impl BrigRig {
+    pub(crate) fn assist_turn(
+        &self,
+        sails: &mut [DriveTrim; 4],
+        wind: Vector,
+        yaw: f64,
+        dir: f64,
+        g: f64,
+        astern: bool,
+    ) {
+        let now = self.angles();
+        let data = std::array::from_fn(|i| {
+            let a = sails[i].angle_rad.unwrap_or(now[i]);
+            let (area, station, moment, force, side, limit, planned) = if i < 2 {
+                let yard = &YARDS[i];
+                let local = wind - Vector::new(0., yard.station_m * yaw);
+                let (load, spin) = yard.wind_load(local, now[i], yaw, 1.);
+                (
+                    yard.area_m2,
+                    yard.station_m,
+                    yard.station_m * load.y + spin,
+                    load.x,
+                    load.y,
+                    yard.brace_limit_rad,
+                    if g < 0. {
+                        let (f, h) = yard.wind_load(local, a, yaw, 1.);
+                        yard.station_m * f.y + h
+                    } else {
+                        0.
+                    },
+                )
+            } else {
+                let boom = &FORE_AND_AFT_SAILS[i - 2];
+                let (arm, load) = boom.wind_load(wind, now[i], yaw, 0., 1.);
+                (
+                    boom.area_m2(),
+                    boom.pressure_luff().x,
+                    arm.perp_dot(load),
+                    load.x,
+                    load.y,
+                    -boom.trim_limit_rad,
+                    if g < 0. {
+                        let (r, f) = boom.wind_load(wind, a, yaw, 0., 1.);
+                        r.perp_dot(f)
+                    } else {
+                        0.
+                    },
+                )
+            };
+            let scale = 0.5 * AIR_DENSITY_KG_M3 * wind.length_squared() * area * station.abs();
+            (
+                now[i],
+                dir * moment,
+                scale,
+                force,
+                dir * side,
+                limit,
+                0.5 * AIR_DENSITY_KG_M3 * wind.length_squared() * area,
+                station,
+                dir * planned,
+                {
+                    let t = if i < 2 { &BRACE } else { &SHEETS[i - 2] };
+                    let u = f64::from(t.parts);
+                    f64::from(t.hands) * HAND_PULL_N * u / (1. + 0.1 * u)
+                },
+            )
+        });
+        crate::allocate(
+            sails,
+            data,
+            dir,
+            g,
+            wind.x,
+            wind.y,
+            wind.length(),
+            std::array::from_fn(|i| self.sail_canvas(i)),
+            astern,
+        );
     }
 }

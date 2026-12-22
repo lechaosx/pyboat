@@ -31,6 +31,9 @@ export const axes = {
     Blend: "Blend trim and canvas", Transfer: "Transfer drive between yards",
     Bounded: "Bounded drive change", TurnTrim: "Fractional yard trim",
     Quartic: "Quartic · forward turns",
+    Forward: "Research · forward only",
+    Projected: "Research · 7/8 reverse",
+    Astern: "Research · astern",
   }],
 } as const;
 export type Axis = keyof typeof axes;
@@ -54,6 +57,15 @@ const quartic = preset("Quartic assist", "Brace the main progressively as the fo
 const assisted = { ...quartic.settings, neutral: "Smooth" };
 const path = { neutral: "Smooth", path: "Guarded", side: "NearBacking", limit: "PeakTorque" };
 
+function research(settings: Partial<Settings>) {
+  const common = { ...settings, neutral: "Smooth", path: "Guarded", gate: "Always" };
+  return {
+    "research-forward": preset("Research · forward only", "Use sail assistance on forward turns. Back with guarded trim alone.", { ...common, assist: "Forward" }),
+    "research-projected": preset("Research · 7/8 reverse", "Keep the same forward assistance. On turn-dominant reverse inputs, adjust sail angles within 7/8 of the estimated backing margin.", { ...common, assist: "Projected" }),
+    "research-astern": preset("Research · astern", "Keep forward assistance. When reversing through the water, ease sails and reduce cloth that fights the turn. This can slow backing.", { ...common, assist: "Astern" }),
+  };
+}
+
 export const presets: Record<Shape, Record<string, ReturnType<typeof preset>>> = {
   Dinghy: {
     "angle-canvas": preset("Angle then canvas", "Change sail angle first and gather cloth when angle alone cannot give the requested drive."),
@@ -71,6 +83,7 @@ export const presets: Record<Shape, Record<string, ReturnType<typeof preset>>> =
     wind: preset("Wind-relative release", "Interpolate from the wind direction before applying the rig limits.", { drive: "WindRelease" }),
     sheet: preset("Release or sheet in", "Pull the boom in at neutral when doing so reduces unwanted load.", { drive: "ShedDrive" }),
     priority,
+    ...research(path),
   },
   Brig: {
     "angle-canvas": preset("Direct helm", "Trim each sail independently for drive. The rudder handles turning."),
@@ -83,6 +96,7 @@ export const presets: Record<Shape, Record<string, ReturnType<typeof preset>>> =
     transfer: preset("Drive-preserving assist", "Shift drive between the square sails to turn while preserving modeled drive.", { gate: "Always", assist: "Transfer" }),
     "turn-only": preset("Turn-only assist", "At zero drive, use the square sails to turn with the rudder.", { gate: "Zero", assist: "TurnTrim" }),
     priority,
+    ...research({}),
   },
 };
 

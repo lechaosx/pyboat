@@ -88,6 +88,9 @@ pub enum Assist {
     Bounded,
     TurnTrim,
     Quartic,
+    Forward,
+    Projected,
+    Astern,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,6 +155,27 @@ impl Settings {
             return Err("Switching horizon must be positive and finite.");
         }
         let brig = shape == HullShape::Brig;
+        if matches!(
+            self.assist,
+            Assist::Forward | Assist::Projected | Assist::Astern
+        ) {
+            let research = Self {
+                neutral: Neutral::Smooth,
+                guarded_path: true,
+                side: if brig {
+                    Side::Original
+                } else {
+                    Side::NearBacking
+                },
+                backing_limit: !brig,
+                gate: Gate::Always,
+                assist: self.assist,
+                ..Self::default()
+            };
+            if self != research {
+                return Err("Select a Research preset for the tested settings.");
+            }
+        }
         match self.drive {
             Drive::Shared if !brig => return Err("Sharing canvas requires multiple sails."),
             Drive::AngleCanvas | Drive::Shared => {}
@@ -393,6 +417,7 @@ impl Controller {
             sails
         };
         let rig = TrimContext {
+            water: motion.velocity_m_s - env.true_water_velocity_m_s,
             p,
             brig: self.brig.as_ref(),
             exposed: self.canvas,
@@ -421,7 +446,7 @@ impl Controller {
                 );
             }
             if sheet_effort < 1. || guarded {
-                brig.ease_trim(&mut sails, wind, yaw, backing, sheet_effort, settings);
+                brig.ease_trim(&mut sails, wind, yaw, None, backing, sheet_effort, settings);
             }
         } else if wind.length_squared() > 0. && (sheet_effort < 1. || backing) {
             let sail = &mut sails[0];
@@ -529,6 +554,7 @@ impl Controller {
 }
 
 struct TrimContext<'a> {
+    water: Vector,
     p: BoatParameters,
     brig: Option<&'a BrigRig>,
     exposed: f64,
@@ -567,6 +593,7 @@ impl TrimContext<'_> {
                 sails,
                 self.wind,
                 self.motion.angular_velocity_rad_s,
+                None,
                 true,
                 1.,
                 settings,
@@ -637,6 +664,85 @@ impl TrimContext<'_> {
         let yaw = self.motion.angular_velocity_rad_s;
         let direction = self.intent.turn.signum();
         let wind = self.wind;
+        if matches!(
+            strategy,
+            Assist::Forward | Assist::Projected | Assist::Astern
+        ) {
+            let (base, effort) = finalize(base, memory, 0.);
+            let astern = strategy == Assist::Astern && self.intent.forward < 0.;
+            let direction = if astern { -direction } else { direction };
+            let g = if astern {
+                // Compromise: hull surge stands in for local flow over the rudder.
+                // The 1 m/s fade suppresses low-speed noise but misses flow due to yaw.
+                let v = -self.water.dot(Vector::from_angle(self.motion.angle_rad));
+                self.intent.forward * weight * v.max(0.) / (1. + self.water.length_squared()).sqrt()
+            } else if self.intent.forward < 0. && strategy == Assist::Projected {
+                // Compromise: turn dominance stands in for willingness to trade backing for yaw.
+                // Full keyboard diagonals never engage it.
+                let u = (-self.intent.forward / weight).min(1.).powi(3);
+                -weight * self.sheet_effort * ((1. - u).powi(2) * (1. + 2. * u))
+            } else {
+                self.intent.forward.max(0.) * weight
+            };
+            if g == 0. {
+                return (base, effort);
+            }
+            let mut out = base;
+            if let Some(b) = self.brig {
+                b.assist_turn(&mut out, wind, yaw, direction, g, astern);
+            } else {
+                let p = self.p;
+                let scale = 0.5
+                    * p.air_density_kg_m3
+                    * p.sail_area_m2
+                    * wind.length_squared()
+                    * (p.mast_position_m.x.abs() + p.boom_length_m / 3.);
+                let angle = self.motion.sail_angle_rad;
+                let (f, m) = self.dinghy_load(angle, 1.);
+                let desired = out[0].angle_rad.unwrap_or(angle);
+                crate::allocate(
+                    std::array::from_mut(&mut out[0]),
+                    [(
+                        angle,
+                        direction * m,
+                        scale,
+                        f.x,
+                        direction * f.y,
+                        -p.max_sail_angle_rad,
+                        0.5 * p.air_density_kg_m3 * p.sail_area_m2 * wind.length_squared(),
+                        p.mast_position_m.x - p.boom_length_m / 3.,
+                        if g < 0. {
+                            direction * self.dinghy_load(desired, 1.).1
+                        } else {
+                            0.
+                        },
+                        p.max_sail_actuator_torque_n_m / (p.boom_length_m / 3.),
+                    )],
+                    direction,
+                    g,
+                    wind.x,
+                    wind.y,
+                    wind.length(),
+                    [self.exposed],
+                    astern,
+                );
+            }
+
+            if g < 0. {
+                if let Some(brig) = self.brig {
+                    brig.ease_trim(&mut out, wind, yaw, Some(base), true, 1., settings);
+                } else if wind.length_squared() > 0. {
+                    LoadCurve::new(
+                        wind,
+                        self.p.max_sail_angle_rad,
+                        false,
+                        self.p.sail_base_drag_coefficient,
+                    )
+                    .project(&mut out[0], base[0]);
+                }
+            }
+            return (out, effort);
+        }
         if strategy == Assist::Quartic {
             return finalize(
                 base,
