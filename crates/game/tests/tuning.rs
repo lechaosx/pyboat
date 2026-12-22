@@ -1,4 +1,7 @@
-use std::collections::{HashMap, VecDeque};
+use std::{
+    collections::{HashMap, VecDeque},
+    ops::RangeInclusive,
+};
 
 use game::{
     AtmospherePrimary, CelestialConditions, ClimateConditions, ClimatePressureBand,
@@ -4079,42 +4082,24 @@ fn procedural_coasts_naturally_mix_sharp_outcrops_and_navigable_water() {
                             patch_y as f32 * 256.0 + (sample_y as f32 - 3.5) * 32.0,
                         );
                         let elevation_m = procedural_terrain_elevation_m(seed, position_m);
-                        let nearby_underwater_elevation_m = procedural_terrain_elevation_m(
-                            seed,
-                            position_m + Vector::new(16.0, 0.0),
-                        );
-                        if (-4.0..=-1.4).contains(&elevation_m)
-                            && (-4.0..=-1.4).contains(&nearby_underwater_elevation_m)
-                        {
-                            let relief_m = (nearby_underwater_elevation_m - elevation_m).abs();
-                            underwater_relief_16_m.push(relief_m);
-                            shallow_patch_relief_16_m.push(relief_m);
-                        }
-                        if (-1.3..=0.0).contains(&elevation_m)
-                            && (-1.3..=0.0).contains(&nearby_underwater_elevation_m)
-                        {
-                            intertidal_relief_16_m
-                                .push((nearby_underwater_elevation_m - elevation_m).abs());
-                        }
-                        if (0.0..=1.5).contains(&elevation_m)
-                            && (0.0..=1.5).contains(&nearby_underwater_elevation_m)
-                        {
-                            beach_relief_16_m
-                                .push((nearby_underwater_elevation_m - elevation_m).abs());
-                        }
-                        for (distance_m, relief) in
-                            [(32.0, &mut relief_32_m), (128.0, &mut relief_128_m)]
-                        {
+                        let relief_within = |band: RangeInclusive<f32>, distance_m: f32| {
+                            if !band.contains(&elevation_m) {
+                                return None;
+                            }
                             let nearby_elevation_m = procedural_terrain_elevation_m(
                                 seed,
                                 position_m + Vector::new(distance_m, 0.0),
                             );
-                            if (-4.0..=1.0).contains(&elevation_m)
-                                && (-4.0..=1.0).contains(&nearby_elevation_m)
-                            {
-                                relief.push((nearby_elevation_m - elevation_m).abs());
-                            }
-                        }
+                            band.contains(&nearby_elevation_m)
+                                .then(|| (nearby_elevation_m - elevation_m).abs())
+                        };
+                        let underwater_relief_m = relief_within(-4.0..=-1.4, 16.0);
+                        underwater_relief_16_m.extend(underwater_relief_m);
+                        shallow_patch_relief_16_m.extend(underwater_relief_m);
+                        intertidal_relief_16_m.extend(relief_within(-1.3..=0.0, 16.0));
+                        beach_relief_16_m.extend(relief_within(0.0..=1.5, 16.0));
+                        relief_32_m.extend(relief_within(-4.0..=1.0, 32.0));
+                        relief_128_m.extend(relief_within(-4.0..=1.0, 128.0));
                         has_outcrop |= elevation_m >= 0.25;
                         has_navigable_water |= elevation_m <= -1.5;
                         *is_deep_water = elevation_m <= -4.0;
@@ -4253,14 +4238,14 @@ fn mid_depth_shelves_rarely_form_abrupt_local_kinks() {
         for sample_x in -96..=96 {
             for sample_y in -96..=96 {
                 let position_m = Vector::new(sample_x as f32 * 32.0, sample_y as f32 * 32.0);
+                let elevation_m = procedural_terrain_elevation_m(seed, position_m);
+                if !(-200.0..=-8.0).contains(&elevation_m) {
+                    continue;
+                }
                 for direction in [Vector::new(32.0, 0.0), Vector::new(0.0, 32.0)] {
                     let before_m = procedural_terrain_elevation_m(seed, position_m - direction);
-                    let elevation_m = procedural_terrain_elevation_m(seed, position_m);
                     let after_m = procedural_terrain_elevation_m(seed, position_m + direction);
-                    if !(-200.0..=-8.0).contains(&before_m)
-                        || !(-200.0..=-8.0).contains(&elevation_m)
-                        || !(-200.0..=-8.0).contains(&after_m)
-                    {
+                    if !(-200.0..=-8.0).contains(&before_m) || !(-200.0..=-8.0).contains(&after_m) {
                         continue;
                     }
                     let local_curvature_m = (before_m - 2.0 * elevation_m + after_m).abs();
@@ -4366,12 +4351,12 @@ fn procedural_gentle_land_retains_zoomed_surface_relief() {
                 let position_m = Vector::new(x as f32 * 256.0, y as f32 * 256.0);
                 let left_32_m =
                     procedural_terrain_elevation_m(seed, position_m - Vector::new(32.0, 0.0));
+                if !(2.0..=100.0).contains(&left_32_m) {
+                    continue;
+                }
                 let right_32_m =
                     procedural_terrain_elevation_m(seed, position_m + Vector::new(32.0, 0.0));
-                if (2.0..=100.0).contains(&left_32_m)
-                    && (2.0..=100.0).contains(&right_32_m)
-                    && (right_32_m - left_32_m).abs() <= 1.0
-                {
+                if (2.0..=100.0).contains(&right_32_m) && (right_32_m - left_32_m).abs() <= 1.0 {
                     let left_4_m =
                         procedural_terrain_elevation_m(seed, position_m - Vector::new(4.0, 0.0));
                     let right_4_m =

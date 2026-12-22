@@ -400,18 +400,13 @@ fn rendered_surface_conditions_match_authoritative_rust_at_world_positions() {
 fn rendered_broad_landform_matches_authoritative_rust() {
     let world = WorldGeometry::default();
     let mut compared = 0;
-    for index in 0..400 {
-        let position_m = Vector::new(
-            (index % 20) as f32 * 1_610.0 - 16_000.0,
-            (index / 20) as f32 * 1_630.0 - 16_000.0,
-        );
+    for (position_m, actual) in render_world_positions(world, 0.0, "terrain_broad_landform") {
         let expected_m = broad_landform_elevation_m(world, SEED, position_m);
         // The diagnostic resolves about 4 cm within 8 m of sea level.
         if !(-7.0..=7.0).contains(&expected_m) {
             continue;
         }
         let expected = signed_debug_pixel(expected_m / 8.0);
-        let actual = render_diagnostic_pixel(world, position_m, "terrain_broad_landform");
         for channel in 0..3 {
             assert!(
                 actual[channel].abs_diff(expected[channel]) <= 2,
@@ -430,11 +425,7 @@ fn rendered_broad_landform_matches_authoritative_rust() {
 fn rendered_instability_matches_authoritative_rust_upper_air() {
     let world = WorldGeometry::default();
     let mut compared = 0;
-    for index in 0..64 {
-        let position_m = Vector::new(
-            (index % 8) as f32 * 3_700.0 - 13_000.0,
-            (index / 8) as f32 * 3_900.0 - 15_000.0,
-        );
+    for (position_m, pixel) in render_world_positions(world, 0.0, "weather_instability") {
         let expected = procedural_world_environment(world, SEED, 0, position_m)
             .weather
             .instability;
@@ -442,11 +433,7 @@ fn rendered_instability_matches_authoritative_rust_upper_air() {
         if !(0.1..=0.9).contains(&expected) {
             continue;
         }
-        let actual = scalar_debug_amount(&render_diagnostic_pixel(
-            world,
-            position_m,
-            "weather_instability",
-        ));
+        let actual = scalar_debug_amount(&pixel);
         assert!(
             (actual - expected).abs() < 0.05,
             "instability at {position_m:?}: rendered {actual}, Rust {expected}",
@@ -467,24 +454,14 @@ fn rendered_instability_matches_authoritative_rust_upper_air() {
 fn rendered_relative_humidity_matches_authoritative_rust() {
     let world = WorldGeometry::default();
     let (mut freezing, mut thawed) = (0, 0);
-    for index in 0..64 {
-        let position_m = Vector::new(
-            (index % 8) as f32 * 3_700.0 - 13_000.0,
-            ((index / 8) as f32 + 0.5) / 8.0 * (world.height_m() as f32)
-                - 0.5 * (world.height_m() as f32),
-        );
+    for (position_m, pixel) in render_world_positions(world, 0.0, "weather_relative_humidity") {
         let weather = procedural_world_environment(world, SEED, 0, position_m).weather;
         let expected = weather.relative_humidity;
         // The diagnostic saturates at 1.5.
         if !(0.2..=1.4).contains(&expected) {
             continue;
         }
-        let actual = 1.5
-            * scalar_debug_amount(&render_diagnostic_pixel(
-                world,
-                position_m,
-                "weather_relative_humidity",
-            ));
+        let actual = 1.5 * scalar_debug_amount(&pixel);
         assert!(
             (actual - expected).abs() < 0.015,
             "relative humidity at {position_m:?}, {} °C: rendered {actual}, Rust {expected}",
@@ -509,43 +486,32 @@ fn rendered_low_cloud_and_rain_match_authoritative_rust() {
     let world = WorldGeometry::default();
     for start_seconds in [0.0, 7.5e10] {
         let (mut compared_cover, mut compared_rain) = (0, 0);
-        for index in 0..4096 {
+        for clock in 0..4 {
             if compared_cover >= 6 && compared_rain >= 6 {
                 break;
             }
-            let position_m = Vector::new(
-                (index % 32) as f32 * 1_900.0 - 30_000.0,
-                (index / 32 % 32) as f32 * 1_950.0 - 31_000.0,
-            );
-            let world_time_seconds = start_seconds + (index / 1024) as f64 * 21_600.0;
+            let world_time_seconds = start_seconds + f64::from(clock) * 21_600.0;
             let tick = (world_time_seconds * TICKS_PER_SECOND as f64) as u64;
-            let weather = procedural_world_environment(world, SEED, tick, position_m).weather;
-            for (diagnostic, expected, compared) in [
-                (
-                    "weather_low_coverage",
-                    weather.cloudiness,
-                    &mut compared_cover,
-                ),
-                ("weather_rain", weather.rain_intensity, &mut compared_rain),
-            ] {
-                // Partial values show the whole scheme; saturated ones hide it.
-                if !(0.05..=0.95).contains(&expected) || *compared >= 6 {
-                    continue;
+            let [cover, rain] = ["weather_low_coverage", "weather_rain"]
+                .map(|diagnostic| render_world_positions(world, world_time_seconds, diagnostic));
+            for ((position_m, cover), (_, rain)) in cover.into_iter().zip(rain) {
+                let weather = procedural_world_environment(world, SEED, tick, position_m).weather;
+                for (label, pixel, expected, compared) in [
+                    ("cover", cover, weather.cloudiness, &mut compared_cover),
+                    ("rain", rain, weather.rain_intensity, &mut compared_rain),
+                ] {
+                    // Partial values show the whole scheme; saturated ones hide it.
+                    if !(0.05..=0.95).contains(&expected) {
+                        continue;
+                    }
+                    let actual = scalar_debug_amount(&pixel);
+                    assert!(
+                        (actual - expected).abs() < 0.05,
+                        "{label} at {position_m:?}, {world_time_seconds} s: rendered {actual}, \
+                         Rust {expected}",
+                    );
+                    *compared += 1;
                 }
-                let actual = scalar_debug_amount(&render_diagnostic_image_at(
-                    world,
-                    position_m,
-                    world_time_seconds,
-                    diagnostic,
-                    1,
-                    1,
-                ));
-                assert!(
-                    (actual - expected).abs() < 0.05,
-                    "{diagnostic} at {position_m:?}, {world_time_seconds} s: rendered {actual}, \
-                     Rust {expected}",
-                );
-                *compared += 1;
             }
         }
         assert!(
@@ -560,36 +526,29 @@ fn rendered_low_cloud_and_rain_match_authoritative_rust() {
 fn rendered_deck_cover_matches_authoritative_rust_upper_cloudiness() {
     let world = WorldGeometry::default();
     let mut compared = 0;
-    for index in 0..4096 {
+    for clock in 0..4 {
         if compared >= 8 {
             break;
         }
-        let position_m = Vector::new(
-            (index % 32) as f32 * 1_900.0 - 30_000.0,
-            (index / 32 % 32) as f32 * 1_950.0 - 31_000.0,
-        );
-        let world_time_seconds = (index / 1024) as f64 * 21_600.0;
+        let world_time_seconds = f64::from(clock) * 21_600.0;
         let tick = (world_time_seconds * TICKS_PER_SECOND as f64) as u64;
-        let expected = procedural_world_environment(world, SEED, tick, position_m)
-            .weather
-            .upper_cloudiness;
-        // Partial values show the whole formula; saturated ones hide it.
-        if !(0.05..=0.95).contains(&expected) {
-            continue;
+        for (position_m, pixel) in
+            render_world_positions(world, world_time_seconds, "lighting_ambient_sky_occlusion")
+        {
+            let expected = procedural_world_environment(world, SEED, tick, position_m)
+                .weather
+                .upper_cloudiness;
+            // Partial values show the whole formula; saturated ones hide it.
+            if !(0.05..=0.95).contains(&expected) {
+                continue;
+            }
+            let actual = scalar_debug_amount(&pixel);
+            assert!(
+                (actual - expected).abs() < 0.05,
+                "deck cover at {position_m:?}: rendered {actual}, Rust {expected}",
+            );
+            compared += 1;
         }
-        let actual = scalar_debug_amount(&render_diagnostic_image_at(
-            world,
-            position_m,
-            world_time_seconds,
-            "lighting_ambient_sky_occlusion",
-            1,
-            1,
-        ));
-        assert!(
-            (actual - expected).abs() < 0.05,
-            "deck cover at {position_m:?}: rendered {actual}, Rust {expected}",
-        );
-        compared += 1;
     }
     assert!(compared >= 8, "only {compared} partial deck covers");
 }
@@ -840,14 +799,9 @@ fn rendered_snow_cover_matches_authoritative_rust() {
     let world_time_seconds = world_time_for_season_phase(0.06);
     let tick = (world_time_seconds * TICKS_PER_SECOND as f64) as u64;
     let mut compared = Vec::new();
-    for index in 0..1024 {
-        if compared.len() == 16 {
-            break;
-        }
-        let position_m = Vector::new(
-            (index % 32) as f32 * 2_000.0 - 31_000.0,
-            (index / 32) as f32 * 2_000.0 - 31_000.0,
-        );
+    for (position_m, pixel) in
+        render_world_positions(world, world_time_seconds, "climate_spatial_snow")
+    {
         let sample = procedural_world_environment(world, SEED, tick, position_m);
         let expected = sample.surface_climate.seasonal_snow_cover;
         let anomaly_c = sample.weather.primary.surface_air_temperature_anomaly_c;
@@ -859,17 +813,9 @@ fn rendered_snow_cover_matches_authoritative_rust() {
         {
             continue;
         }
-        let actual = render_diagnostic_image_at(
-            world,
-            position_m,
-            world_time_seconds,
-            "climate_spatial_snow",
-            1,
-            1,
-        )[0];
         compared.push((
             position_m,
-            actual,
+            pixel[0],
             scalar_debug_pixel(expected)[0],
             expected,
         ));
@@ -5129,6 +5075,42 @@ fn render_diagnostic_pixel(world: WorldGeometry, position_m: Vector, diagnostic:
         .unwrap()
 }
 
+/// Positions 2 km apart all over the default world, each with its pixel.
+fn render_world_positions(
+    world: WorldGeometry,
+    world_time_seconds: f64,
+    diagnostic: &str,
+) -> Vec<(Vector, [u8; 4])> {
+    const SIZE: usize = 32;
+    // Pixels show their sea-level positions, to within 0.1 m, from a camera
+    // this high.
+    let image = render_controlled_image_at(
+        world,
+        Vector::ZERO,
+        world_time_seconds,
+        world.height_m() as f32,
+        diagnostic,
+        SIZE as u32,
+        SIZE as u32,
+        &[("--camera-height", "100000000")],
+    );
+    let pixel_m = world.height_m() as f32 / SIZE as f32;
+    image
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .enumerate()
+        .map(|(index, &pixel)| {
+            let position_m = pixel_m
+                * Vector::new(
+                    (index % SIZE) as f32 + 0.5 - 0.5 * SIZE as f32,
+                    0.5 * SIZE as f32 - (index / SIZE) as f32 - 0.5,
+                );
+            (position_m, pixel)
+        })
+        .collect()
+}
+
 fn render_diagnostic_image(
     world: WorldGeometry,
     diagnostic: &str,
@@ -5251,12 +5233,12 @@ fn render_controlled_image_at(
     height: u32,
     controls: &[(&str, &str)],
 ) -> Vec<u8> {
+    // Tests running in parallel may request the same capture.
+    static CAPTURES: AtomicUsize = AtomicUsize::new(0);
     let output = std::env::temp_dir().join(format!(
-        "pyboat-controlled-{}-{:016x}-{:08x}-{:08x}-{diagnostic}-{width}x{height}.png",
+        "pyboat-controlled-{}-{}.png",
         std::process::id(),
-        world_time_seconds.to_bits(),
-        position_m.x.to_bits(),
-        position_m.y.to_bits(),
+        CAPTURES.fetch_add(1, Ordering::Relaxed),
     ));
     let mut capture = Command::new(env!("CARGO_BIN_EXE_playground-capture"));
     capture.args([
