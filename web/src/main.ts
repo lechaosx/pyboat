@@ -123,7 +123,10 @@ window.addEventListener("keydown", event => {
   if (!event.repeat) closeSettings();
 });
 
+// Browsers hide both on a page that is neither https nor local.
+const missing = [!navigator.gpu && "WebGPU", !("WebTransport" in window) && "WebTransport"].filter(Boolean).join(" and ");
 try {
+  if (missing) throw new Error(`${missing} unavailable`);
   stage("Downloading and starting the game engine");
   const { BrowserGame } = await import("browser");
   const game = await BrowserGame.create(canvas, savedGraphics.toString(), async (label: string) => {
@@ -440,7 +443,8 @@ try {
   requestAnimationFrame(frame);
 } catch (error) {
   const memoryLimited = /not enough memory|out of memory/i.test(String(error));
-  showFailure("Could not set sail", memoryLimited ? "The browser could not allocate graphics memory. Close this tab and open the game again." : "The game could not start. Reload to try again.", error);
+  const adapterMissing = /no graphics adapter/.test(String(error));
+  showFailure("Could not set sail", missing ? !isSecureContext ? "The game needs a secure connection. Open this page with https." : `This browser lacks ${missing}, which the game needs. Update it or try another browser.` : adapterMissing ? "The browser found no graphics hardware it can use. Turn on graphics acceleration in its settings, or try another browser or device." : memoryLimited ? "The browser could not allocate graphics memory. Close this tab and open the game again." : "The game could not start. Reload to try again.", error);
   joinForm.addEventListener("submit", event => { event.preventDefault(); location.reload(); });
   console.error(error);
 }
