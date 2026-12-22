@@ -12,7 +12,9 @@ pub(crate) struct FramePermit(Arc<AtomicUsize>);
 
 impl FrameQueue {
     pub(crate) fn try_acquire(&self) -> Option<FramePermit> {
-        // WebGPU completion callbacks may arrive several animation frames after submission.
+        // WebGPU completion callbacks may arrive several animation frames after submission,
+        // as Firefox's do, so a third slot skips fewer frames; the bound keeps stale views
+        // from queueing up.
         self.pending
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
                 (pending < 3).then_some(pending + 1)

@@ -28,6 +28,8 @@ const DEFAULT_WORLD_SIDE_M: f64 = 64_000.0;
 const MINIMUM_WORLD_SIDE_M: f64 = 8_000.0;
 const MAXIMUM_WORLD_SIDE_M: f64 = 256_000.0;
 
+/// Positions in the world are in metres, x east and y north. Device
+/// coordinates, whose y grows downward, are flipped where input enters.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct WorldGeometry {
     width_m: f64,

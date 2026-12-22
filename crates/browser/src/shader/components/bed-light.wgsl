@@ -1,7 +1,8 @@
 // The Sun's light on the bed per unit of the light level water passes, then
 // that light as the boats and the kelp leave it, which the bed-light pass
 // (bed-light-map-entry.wgsl) gathers each frame over the view and a margin
-// about it, with tent mips.
+// about it, with tent mips. Compromise: the Moon lights the bed evenly, as its
+// caustics would stay below what the night eye sees.
 @group(0) @binding(21) var bed_light_map: texture_2d<f32>;
 @group(0) @binding(22) var bed_light_sampler: sampler;
 // The pass's draws (`BedLightDraws` in bed-light-map-entry.wgsl): its

@@ -1,7 +1,9 @@
 /// Memory for the baked surface's textures by device class; above it the bake
 /// coarsens. 256 MiB holds a 1080p scene at one texel per pixel and 512 MiB a
 /// 1440p one. The raised cap needs `navigator.deviceMemory`'s largest report,
-/// 8 GB; browsers without it keep 256 MiB.
+/// 8 GB; browsers without it keep 256 MiB. On an integrated Radeon 780M, whose
+/// textures sit in system memory, halving the bake left frame times within the
+/// spread between runs.
 pub fn baked_surface_memory_bytes(touch_screen: bool, device_memory_gb: Option<f64>) -> u64 {
     if touch_screen {
         64 << 20

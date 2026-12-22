@@ -1068,7 +1068,8 @@ fn lit_scene_surface(
         }
         // The response holds the boats' shadows on the Sun's glint, the bed
         // and the column. Compromise: the Moon's shadow dims its whole
-        // response at the surface point.
+        // response at the surface point, as moonlit boat shadows are barely
+        // visible to the night eye.
         boat_shadow.x = 1.0;
     }
     let terrain_shadow_transmittance = landform_shadow_transmittance(surface_direct_light);

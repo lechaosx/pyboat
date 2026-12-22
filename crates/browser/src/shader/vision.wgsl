@@ -147,7 +147,8 @@ fn sample_rate_color(uv:vec2<f32>,rate:f32)->vec3<f32> {
 // stay independent of the signal, so gradients lose their bands without noise
 // that follows them. Roberts' R2 lattice (2018) is a fixed high-frequency
 // screen pattern, reshaped by the inverse triangular CDF. The amplitude tapers
-// within one step of black and white so both stay exact.
+// within one step of black and white so both stay exact. HDR output takes no
+// dither: its half-float steps lie below what a display shows.
 fn dithered_srgb(color:vec3<f32>,pixel:vec2<f32>)->vec3<f32> {
  let t=2.0*fract(dot(floor(pixel),vec2<f32>(0.7548776662,0.5698402910)))-1.0;
  let offset=sign(t)*(1.0-sqrt(1.0-abs(t)))/255.0;

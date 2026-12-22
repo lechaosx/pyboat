@@ -263,7 +263,10 @@ fn encode_display_color(linear_color: vec3<f32>) -> vec3<f32> {
 // Exposed light up to this share of diffuse white shows unchanged, so the eye
 // model's brightness holds for all but the brightest surfaces; above it an
 // exponential shoulder of matching slope approaches the output's peak. A
-// presentation choice of the display layer.
+// presentation choice of the display layer. Compromise: light beyond the peak
+// casts no veil of glare. The viewer's own eye scatters the light the display
+// shows, and the rest would leave no visible veil even for Sun glint on
+// near-calm water under a clear, high Sun.
 const TONE_MAP_SHOULDER: f32 = 0.8;
 
 fn tone_map_scene_color(scene_color: vec3<f32>, adaptation: EyeAdaptation, css_position_px: vec2<f32>) -> vec3<f32> {

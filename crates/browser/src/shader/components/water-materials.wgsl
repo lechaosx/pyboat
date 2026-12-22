@@ -439,17 +439,19 @@ fn terrain_surface(
             material_gradient,
             elevation_m,
         ), bare_rock_cover > 0.0);
-        // Rock beneath low water takes the brown cover, rock across the
-        // tide's band seaweed and barnacles, and rock above it black lichen
-        // as far as the climate's mean wind sea and swell run up a shore of
-        // its slope. Lichen fades above the run-up R that 2% of run-up maxima
-        // pass as the share that pass a height z above high water,
-        // 0.02^((z/R)²). Compromises: lichen covers the rock fully wherever
-        // 2% of maxima reach; the maxima are taken as Rayleigh-distributed,
-        // as wave heights are; splash, which reaches many metres higher on
-        // exposed cliffs, even tens (Lewis 1964), runs up as on the steepest
-        // shore Stockdon et al. fitted; and the swell enters at its
-        // root-mean-square height, the wind sea at its mean.
+        // Rock beneath low water takes the brown cover, at every depth the
+        // view shows, since water clear enough to show it lights it above what
+        // the cover needs; rock across the tide's band takes seaweed and
+        // barnacles, and rock above it black lichen as far as the climate's
+        // mean wind sea and swell run up a shore of its slope. Lichen fades
+        // above the run-up R that 2% of run-up maxima pass as the share that
+        // pass a height z above high water, 0.02^((z/R)²). Compromises: lichen
+        // covers the rock fully wherever 2% of maxima reach; the maxima are
+        // taken as Rayleigh-distributed, as wave heights are; splash, which
+        // reaches many metres higher on exposed cliffs, even tens (Lewis
+        // 1964), runs up as on the steepest shore Stockdon et al. fitted; and
+        // the swell enters at its root-mean-square height, the wind sea at its
+        // mean.
         let mean_sea = wave_climate_mean_sea();
         let swell = background_swell_climate(atmosphere.climate.latitude_degrees);
         let run_up_m = wave_run_up_m(

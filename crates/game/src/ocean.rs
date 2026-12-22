@@ -636,9 +636,10 @@ pub(crate) fn procedural_wave_state(
 /// narrow-band second order, η₂ = (k_m/2)(η² - η̂²) at their mean
 /// wavenumber, where η̂ is the sum's quadrature. Compromises: Tayfun's term
 /// treats a sea of wind sea and swell as one narrow band, at the mean
-/// wavenumber of both windows' variance; and the sea saturates smoothly toward
-/// McCowan's (1894) breaker limit, 0.78 of the depth, standing in for the
-/// shore's breaking waves.
+/// wavenumber of both windows' variance; the modes keep their deep-water
+/// lengths and headings over shallows and behind land, without refraction or
+/// diffraction; and the sea saturates smoothly toward McCowan's (1894) breaker
+/// limit, 0.78 of the depth, standing in for the shore's breaking waves.
 pub fn ocean_wave_state(
     world_geometry: WorldGeometry,
     match_seed: u64,
