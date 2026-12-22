@@ -133,6 +133,7 @@ impl LanternMaps {
         if resized {
             self.capacity = count.next_power_of_two();
             let face_count = self.capacity as u32 * 6;
+            self.atlas.texture().destroy();
             self.atlas = depth_atlas(
                 device,
                 columns * SHADOW_TEXELS,

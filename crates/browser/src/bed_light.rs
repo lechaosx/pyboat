@@ -632,6 +632,10 @@ impl BedLightMap {
         &self.texture
     }
 
+    pub fn destroy(&self) {
+        self.texture.destroy();
+    }
+
     pub fn scene_entries(&self) -> [wgpu::BindGroupEntry<'_>; 3] {
         [
             wgpu::BindGroupEntry {
