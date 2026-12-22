@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     error::Error,
     future::Future,
     io,
@@ -289,7 +289,8 @@ struct GameMatch {
     parameters: BoatParameters,
     simulation: SharedSimulation,
     players: Vec<Player>,
-    active_hull_contacts: HashSet<(String, String)>,
+    // The impulse of a ram that began on the last tick, none for older contacts.
+    active_hull_contacts: HashMap<(String, String), Option<f64>>,
     next_impact_id: u64,
     impacts: Vec<protocol::HullImpact>,
     match_seed: u64,
@@ -309,7 +310,7 @@ impl GameMatch {
             parameters: dinghy_parameters(),
             simulation: SharedSimulation::new_with_world_geometry(world_geometry),
             players: Vec::new(),
-            active_hull_contacts: HashSet::new(),
+            active_hull_contacts: HashMap::new(),
             next_impact_id: 1,
             impacts: Vec::new(),
             match_seed,
@@ -492,7 +493,7 @@ impl GameMatch {
         self.players.remove(player);
         self.simulation.remove_boat(player);
         self.active_hull_contacts
-            .retain(|(first, second)| first != player_id && second != player_id);
+            .retain(|(first, second), _| first != player_id && second != player_id);
     }
 
     fn set_input(&mut self, player_id: &str, sequence: i64, intent: MotionIntent) {
@@ -604,7 +605,7 @@ impl GameMatch {
     fn apply_hull_contacts(&mut self, contacts: &[HullContact]) {
         self.impacts
             .retain(|impact| self.tick.saturating_sub(impact.tick) <= 30);
-        let mut active_hull_contacts = HashSet::with_capacity(contacts.len());
+        let mut active_hull_contacts = HashMap::with_capacity(contacts.len());
         for contact in contacts {
             let first_player_id = self.players[contact.first_boat].id.clone();
             let second_player_id = self.players[contact.second_boat].id.clone();
@@ -613,8 +614,24 @@ impl GameMatch {
             } else {
                 (second_player_id.clone(), first_player_id.clone())
             };
-            if self.active_hull_contacts.contains(&contact_pair) {
-                active_hull_contacts.insert(contact_pair);
+            // Hulls that meet late in a tick spread the blow over that tick and
+            // the next. Both count as one ram, whose safe impulse is spent once.
+            if let Some(began) = self.active_hull_contacts.get(&contact_pair).copied() {
+                if let Some(first_impulse_n_s) = began {
+                    let impulse_n_s = contact.impulse_magnitude_n_s
+                        + first_impulse_n_s.min(SAFE_COLLISION_IMPULSE_N_S);
+                    self.apply_collision_damage(
+                        &first_player_id,
+                        impulse_n_s,
+                        contact.first_contact_local_m.x,
+                    );
+                    self.apply_collision_damage(
+                        &second_player_id,
+                        impulse_n_s,
+                        contact.second_contact_local_m.x,
+                    );
+                }
+                active_hull_contacts.insert(contact_pair, None);
                 continue;
             }
             // Hulls about to touch count as a contact before any force acts
@@ -622,7 +639,7 @@ impl GameMatch {
             if contact.impulse_magnitude_n_s == 0.0 {
                 continue;
             }
-            active_hull_contacts.insert(contact_pair);
+            active_hull_contacts.insert(contact_pair, Some(contact.impulse_magnitude_n_s));
             let motion = self.simulation.motion(contact.first_boat);
             let (sin, cos) = motion.angle_rad.sin_cos();
             let local = contact.first_contact_local_m;
@@ -1215,7 +1232,7 @@ mod tests {
             parameters,
             simulation,
             players,
-            active_hull_contacts: HashSet::new(),
+            active_hull_contacts: HashMap::new(),
             next_impact_id: 1,
             impacts: Vec::new(),
             match_seed: 42,
@@ -1278,7 +1295,7 @@ mod tests {
                     wrecked_tick: 0,
                 })
                 .collect(),
-            active_hull_contacts: HashSet::new(),
+            active_hull_contacts: HashMap::new(),
             next_impact_id: 1,
             impacts: Vec::new(),
             match_seed: 42,
@@ -1760,6 +1777,8 @@ mod tests {
             second_contact_local_m: Vector::ZERO,
         };
 
+        // A blow may take the first two ticks of a contact.
+        game_match.apply_hull_contacts(&[contact]);
         game_match.apply_hull_contacts(&[contact]);
         let after_first_contact = player(&game_match, "player-1").health;
         game_match.apply_hull_contacts(&[contact]);
@@ -1962,6 +1981,31 @@ mod tests {
             game_match.advance();
         }
         assert_eq!(order(&game_match), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_blow_split_between_two_ticks_does_the_damage_of_a_whole_one() {
+        let health_after = |impulses_n_s: &[f64]| {
+            let mut game_match = GameMatch::new(42);
+            game_match.add_player("player-1".to_owned(), 1);
+            game_match.add_player("player-2".to_owned(), 2);
+            for &impulse_magnitude_n_s in impulses_n_s {
+                game_match.apply_hull_contacts(&[HullContact {
+                    first_boat: 0,
+                    second_boat: 1,
+                    impulse_magnitude_n_s,
+                    first_contact_local_m: Vector::ZERO,
+                    second_contact_local_m: Vector::ZERO,
+                }]);
+            }
+            player(&game_match, "player-1").health
+        };
+
+        let whole = health_after(&[340.0]);
+        assert!(whole < BOAT_MAX_HEALTH);
+        for split in [[40.0, 300.0], [140.0, 200.0], [300.0, 40.0]] {
+            assert!((health_after(&split) - whole).abs() < 1e-3, "{split:?}");
+        }
     }
 
     #[test]
