@@ -6,10 +6,16 @@ export const axes = {
     Feather: "Feather at neutral", Release: "Release at neutral", WindRelease: "Wind-relative release",
     ShedDrive: "Release or sheet in", Shared: "Shared canvas",
   }],
+  neutral: ["Neutral", { Standard: "Standard", Smooth: "Smooth sheet effort" }],
+  cloth: ["Neutral canvas", { Auto: "Follow trim", Gather: "Gather at neutral" }],
+  reverse: ["Reverse", { Trim: "Normal trim", Peak: "Peak angle · scale canvas" }],
+  path: ["Backing path", { Direct: "Direct", Guarded: "Gather through forward drive" }],
+  limit: ["Backing limit", { None: "None", PeakTorque: "Limit by peak boom torque" }],
+  sheets: ["Backing sheets", { Eased: "Ease angle near neutral", Direct: "Keep target angle" }],
   helm: ["Helm", { Direct: "Direct", LoadAware: "Load-aware", FlowRelative: "Flow-relative" }],
   cap: ["Canvas cap", { None: "None", Strict: "Strict", Tapered: "Tapered" }],
   side: ["Sail side", {
-    Original: "Original trim", HoldBacking: "Hold near headwind", RetainBacking: "Remember while backing",
+    Original: "Original trim", NearBacking: "Back before peak drive", HoldBacking: "Hold near headwind", RetainBacking: "Remember while backing",
     Directional: "Maximize requested force or turn", Penalized: "Penalize incidental force",
   }],
   switching: ["Switching", {
@@ -23,7 +29,8 @@ export const axes = {
   }],
   assist: ["Turn strategy", {
     Blend: "Blend trim and canvas", Transfer: "Transfer drive between yards",
-    Bounded: "Bounded drive change", TurnTrim: "Turn trim at zero drive",
+    Bounded: "Bounded drive change", TurnTrim: "Fractional yard trim",
+    Quartic: "Quartic · forward turns",
   }],
 } as const;
 export type Axis = keyof typeof axes;
@@ -31,7 +38,8 @@ export const fields = Object.keys(axes) as Axis[];
 export type Settings = Record<Axis, string>;
 
 const base: Settings = {
-  drive: "AngleCanvas", helm: "Direct", cap: "None", side: "Original",
+  drive: "AngleCanvas", neutral: "Standard", reverse: "Trim", cloth: "Auto", path: "Direct", limit: "None", sheets: "Eased",
+  helm: "Direct", cap: "None", side: "Original",
   switching: "None", horizon: "4", gate: "Off", assist: "Blend",
 };
 
@@ -41,9 +49,17 @@ function preset(label: string, description: string, settings: Partial<Settings> 
 
 const priority = preset("Turn-priority", "Use the sails to help turn when turn intent exceeds drive.", { gate: "Quadrant" });
 
+const smooth = preset("Smooth neutral", "Ease sheet effort and canvas through zero drive.", { neutral: "Smooth" });
+const quartic = preset("Quartic assist", "Brace the main progressively as the fore loses drive. Ease sails that oppose a forward turn.", { gate: "Always", assist: "Quartic" });
+const assisted = { ...quartic.settings, neutral: "Smooth" };
+const path = { neutral: "Smooth", path: "Guarded", side: "NearBacking", limit: "PeakTorque" };
+
 export const presets: Record<Shape, Record<string, ReturnType<typeof preset>>> = {
   Dinghy: {
     "angle-canvas": preset("Angle then canvas", "Change sail angle first and gather cloth when angle alone cannot give the requested drive."),
+    smooth,
+    path: preset("Path-aware reverse", "Brake on the current side when possible. Gather before crossing peak drive.", path),
+    peak: preset("Peak backing", "Gather at neutral. Aim for peak backing and set cloth in proportion to reverse input.", { ...path, reverse: "Peak", cloth: "Gather", sheets: "Direct" }),
     strict: preset("Strict canvas cap", "Gather enough cloth to move or hold the loaded boom.", { cap: "Strict" }),
     tapered: preset("Tapered canvas cap", "Gather progressively as the sailor pushes harder against the loaded boom.", { cap: "Tapered" }),
     "strict-hold-side": preset("Strict cap + hold side", "Prefer the current boom side when backing close to headwind.", { cap: "Strict", side: "HoldBacking" }),
@@ -58,6 +74,11 @@ export const presets: Record<Shape, Record<string, ReturnType<typeof preset>>> =
   },
   Brig: {
     "angle-canvas": preset("Direct helm", "Trim each sail independently for drive. The rudder handles turning."),
+    quartic,
+    smooth,
+    "smooth-quartic": preset("Smooth neutral + quartic", "Ease sheet effort and canvas through zero drive. Use quartic assist on forward turns.", assisted),
+    path: preset("Path-aware reverse + quartic", "Gather before bracing through peak drive. Use smooth neutral and quartic assist.", { ...assisted, path: "Guarded" }),
+    "direct-sheets": preset("Direct sheets + quartic", "Keep path-aware reverse and send the jib and spanker straight to their backing angles even at light effort.", { ...assisted, path: "Guarded", sheets: "Direct" }),
     shared: preset("Shared canvas", "Set one exposed fraction for the whole rig.", { drive: "Shared" }),
     transfer: preset("Drive-preserving assist", "Shift drive between the square sails to turn while preserving modeled drive.", { gate: "Always", assist: "Transfer" }),
     "turn-only": preset("Turn-only assist", "At zero drive, use the square sails to turn with the rudder.", { gate: "Zero", assist: "TurnTrim" }),
@@ -67,7 +88,8 @@ export const presets: Record<Shape, Record<string, ReturnType<typeof preset>>> =
 
 export function serialize(shape: Shape, settings: Settings): string {
   return [shape, settings.drive, settings.helm, settings.cap, settings.side, settings.switching,
-    settings.gate, settings.assist, settings.horizon].join("/");
+    settings.gate, settings.assist, settings.horizon, settings.neutral, settings.reverse,
+    settings.cloth, settings.path, settings.limit, settings.sheets].join("/");
 }
 
 export function presetFor(shape: Shape, settings: Settings): string {
@@ -76,8 +98,9 @@ export function presetFor(shape: Shape, settings: Settings): string {
 
 export function changeAxis(settings: Settings, field: Axis, value: string): Settings {
   const next = { ...settings, [field]: value };
+  if (next.neutral === "Standard") next.sheets = "Eased";
   if (!["Directional", "Penalized"].includes(next.side)) next.switching = "None";
-  if (next.gate === "Off" || (field === "gate" && value !== "Zero" && next.assist === "TurnTrim")) next.assist = "Blend";
+  if (next.gate === "Off") next.assist = "Blend";
   if (!["Travel", "MemoryCost"].includes(next.switching)) next.horizon = base.horizon;
   return next;
 }
@@ -86,6 +109,9 @@ export function describe(shape: Shape, settings: Settings): string {
   const named = presets[shape][presetFor(shape, settings)];
   if (named) return named.description;
   const notes = [];
+  if (settings.drive === "Shared" && settings.gate !== "Off") notes.push("Turn assist adjusts yard angles while keeping canvas shared.");
+  if (settings.reverse === "Peak") notes.push("Aim for peak backing and scale canvas with reverse input.");
+  if (settings.assist === "Quartic") notes.push(quartic.description);
   if (settings.switching === "Travel" || settings.switching === "MemoryCost") notes.push("A longer horizon gives more weight to sustained force and less to travel time.");
   if (settings.assist === "Bounded") notes.push("Try five trims within a drive change of up to 5% of full drive, scaled by assistance.");
   if (settings.side === "Penalized") notes.push("Penalize sideways force while driving and fore–aft force while turning.");
@@ -116,6 +142,10 @@ export function fillAxis(select: HTMLSelectElement, field: Axis, settings: Setti
     || field === "horizon" && !["Travel", "MemoryCost"].includes(settings.switching);
   select.disabled = inactive || options.every(option => option.disabled || option.selected);
   select.title = select.disabled ? {
+    reverse: "Peak backing requires a dinghy boom.",
+    limit: "Peak torque limiting requires a dinghy boom.",
+    sheets: "Choose smooth neutral to compare backing sheet angles.",
+    path: "Gathering on the backing path requires individual canvas.",
     switching: "Choose a side score to compare switching preferences.",
     horizon: "Choose a cost-based switching preference.",
     assist: "Enable turn assistance to choose a strategy.",

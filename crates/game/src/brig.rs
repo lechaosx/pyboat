@@ -7,6 +7,7 @@ use simulation::{
 };
 
 use crate::angle_canvas::{DriveTrim, LoadCurve, sail_targets};
+use crate::controller::{Drive, Settings};
 
 const AIR_DENSITY_KG_M3: f64 = 1.225;
 const SAIL_BASE_DRAG: f64 = 0.02;
@@ -534,6 +535,136 @@ impl BrigRig {
         [fore, aft, jib, spanker]
     }
 
+    pub(crate) fn ease_trim(
+        &self,
+        sails: &mut [DriveTrim; 4],
+        wind: Vector,
+        yaw: f64,
+        backing: bool,
+        effort: f64,
+        settings: Settings,
+    ) {
+        let shared = if settings.drive == Drive::Shared {
+            let rest = if settings.gather_neutral {
+                0.
+            } else {
+                self.shared_targets(wind, yaw, 0.)[0].canvas
+            };
+            Some(effort * sails[0].canvas + (1. - effort) * rest)
+        } else {
+            None
+        };
+        let angles = self.angles();
+        for (i, sail) in sails.iter_mut().enumerate() {
+            let square = i < YARDS.len();
+            let (local, limit) = if square {
+                let yard = &YARDS[i];
+                (
+                    wind - Vector::new(0., yaw * yard.station_m),
+                    yard.brace_limit_rad,
+                )
+            } else {
+                let boom = &FORE_AND_AFT_SAILS[i - YARDS.len()];
+                (
+                    wind - boom.pressure_luff().perp() * yaw,
+                    boom.trim_limit_rad,
+                )
+            };
+            if local.length_squared() == 0. {
+                continue;
+            }
+            let curve = LoadCurve::new(local, limit, square, SAIL_BASE_DRAG);
+            if backing && settings.guarded_path {
+                curve.gather_on_path(sail, angles[i], self.sail_canvas(i));
+            }
+            if effort < 1. {
+                let direct = backing && !square && settings.direct_sheets;
+                curve.ease(sail, angles[i], effort, settings.gather_neutral, direct);
+            }
+        }
+        if let Some(canvas) = shared {
+            for sail in sails {
+                sail.canvas = canvas;
+            }
+        }
+    }
+
+    pub(crate) fn quartic_assist(
+        &self,
+        sails: &mut [DriveTrim; 4],
+        motion: BoatMotion,
+        wind: Vector,
+        intent: MotionIntent,
+    ) {
+        let current = self.angles();
+        let dir = intent.turn.signum();
+        let gain = intent.turn.abs() * intent.forward;
+        let yaw = motion.angular_velocity_rad_s;
+        let mut lost_fore = 0.;
+        let mut neutral_weight = [1.; 4];
+        for (i, yard) in YARDS.iter().enumerate() {
+            let local = wind - Vector::new(0., yard.station_m * yaw);
+            let limit = yard.brace_limit_rad;
+            let (available, drag) = LoadCurve::new(local, limit, true, SAIL_BASE_DRAG).peak_drive();
+            neutral_weight[i] = ((available - drag) / (gain * 0.05)).clamp(0., 1.);
+            let drive = (available / (gain * 0.05)).clamp(0., 1.);
+            let mut angle = current[i];
+            if let Some(target) = sails[i].angle_rad {
+                let slack = (1. - drive) * 2. * limit;
+                angle = angle.clamp(target - slack, target + slack);
+            }
+            sails[i].canvas *= drive;
+            if i == 0 {
+                lost_fore = 1. - drive;
+                sails[i].canvas += lost_fore * gain * 0.5;
+            } else {
+                // A quartic limit kept low-power tack recoveries in steady
+                // wind trials where linear and quadratic travel fell short.
+                let travel = 1. - (1. - gain).powi(4);
+                angle = dir * (dir * angle).max(limit * (2. * travel * lost_fore - 1.));
+            }
+            sails[i].angle_rad = Some(angle);
+        }
+        let ramp = (intent.forward / (0.05 * intent.turn.abs())).min(1.);
+        if ramp < 1. {
+            let neutral = angle_canvas_targets(wind, yaw, 0.);
+            for i in 0..4 {
+                sails[i].canvas =
+                    (1. - ramp) * neutral_weight[i] * neutral[i].canvas + ramp * sails[i].canvas;
+                let limit = if i < 2 {
+                    YARDS[i].brace_limit_rad
+                } else {
+                    FORE_AND_AFT_SAILS[i - 2].trim_limit_rad
+                };
+                let target = sails[i].angle_rad.unwrap_or(current[i]);
+                let slack = (1. - ramp) * 2. * limit;
+                let mut angle = current[i].clamp(target - slack, target + slack);
+                if let Some(origin) = neutral[i].angle_rad {
+                    let loose = 2. * limit * (1. - neutral_weight[i] * (1. - ramp));
+                    angle = angle.clamp(origin - loose, origin + loose);
+                }
+                sails[i].angle_rad = Some(angle);
+            }
+        }
+        // Estimate adverse yaw at full cloth, ignoring trim rate and the
+        // changing pressure arm as a boom sail gathers.
+        for (i, sail) in sails.iter_mut().enumerate() {
+            let (area, station, moment) = if i < 2 {
+                let yard = &YARDS[i];
+                let local = wind - Vector::new(0., yard.station_m * yaw);
+                let (load, spin) = yard.wind_load(local, current[i], yaw, 1.);
+                (yard.area_m2, yard.station_m, yard.station_m * load.y + spin)
+            } else {
+                let boom = &FORE_AND_AFT_SAILS[i - 2];
+                let (arm, load) = boom.wind_load(wind, current[i], yaw, 0., 1.);
+                (boom.area_m2(), boom.pressure_luff().x, arm.perp_dot(load))
+            };
+            let scale = 0.5 * AIR_DENSITY_KG_M3 * wind.length_squared() * area * station.abs();
+            let adverse = (-dir * moment / (0.05 * scale).max(f64::MIN_POSITIVE)).clamp(0., 1.);
+            sail.canvas *= 1. - gain * adverse;
+        }
+    }
+
     pub(crate) fn shared_targets(
         &self,
         wind: Vector,
@@ -608,6 +739,7 @@ impl BrigRig {
         motion: BoatMotion,
         center_wind: Vector,
         targets: [DriveTrim; 4],
+        sheet_effort: f64,
     ) -> (Vector, f64) {
         let mut force = Vector::ZERO;
         let mut moment = 0.0;
@@ -645,15 +777,24 @@ impl BrigRig {
                 );
                 (arm - sail.pressure_luff()).perp_dot(load)
             };
-            let rotation = if let Some(target) = target {
-                SHEETS[index].haul(target - *angle, sail.chord_m[0], moment_at)
-            } else {
+            let free = || {
                 // Approximate free swing with a damped clew reaching
                 // 1.2 m/s at 1.5 kN, independent of the hauling tackle.
                 let drift = (moment_at(0.0) / (1_500.0 * sail.chord_m[0])).clamp(-1.0, 1.0) * 1.2
                     / sail.chord_m[0]
                     * simulation::DT_SECONDS;
                 drift.clamp(-sail.trim_limit_rad - *angle, sail.trim_limit_rad - *angle)
+            };
+            let rotation = if let Some(target) = target {
+                let hauled = SHEETS[index].haul(target - *angle, sail.chord_m[0], moment_at);
+                // Approximate partial engagement by mixing travel, without modelling line tension.
+                if sheet_effort == 1. {
+                    hauled
+                } else {
+                    (1. - sheet_effort) * free() + sheet_effort * hauled
+                }
+            } else {
+                free()
             };
             *angle += rotation;
             let (arm, load) = sail.wind_load(

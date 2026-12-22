@@ -16,7 +16,7 @@ mod controller_lab;
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn configuration(id: &str) -> Result<(HullShape, Settings), &'static str> {
     use game::angle_canvas::CanvasPolicy;
-    use game::controller::{Assist, Cap, Drive, Gate, Helm, Side, Switching};
+    use game::controller::{Assist, Cap, Drive, Gate, Helm, Neutral, Reverse, Side, Switching};
     let legacy = match id {
         "angle-canvas" => Some(CanvasPolicy::AngleThenCanvas),
         "strict" => Some(CanvasPolicy::Strict),
@@ -39,6 +39,7 @@ pub(crate) fn configuration(id: &str) -> Result<(HullShape, Settings), &'static 
         gate,
         assist,
         horizon,
+        extra @ ..,
     ] = fields.as_slice()
     else {
         return Err("Incomplete controller settings.");
@@ -52,7 +53,7 @@ pub(crate) fn configuration(id: &str) -> Result<(HullShape, Settings), &'static 
         };
     }
     let shape = field!(shape, HullShape, Dinghy, Brig);
-    let settings = Settings {
+    let mut settings = Settings {
         drive: field!(
             drive,
             Drive,
@@ -71,6 +72,7 @@ pub(crate) fn configuration(id: &str) -> Result<(HullShape, Settings), &'static 
             side,
             Side,
             Original,
+            NearBacking,
             HoldBacking,
             RetainBacking,
             Directional,
@@ -80,9 +82,56 @@ pub(crate) fn configuration(id: &str) -> Result<(HullShape, Settings), &'static 
             switching, Switching, None, Physical, Remembered, Travel, MemoryCost
         ),
         gate: field!(gate, Gate, Off, Zero, Naive, Quadrant, Always),
-        assist: field!(assist, Assist, Blend, Transfer, Bounded, TurnTrim),
+        assist: field!(assist, Assist, Blend, Transfer, Bounded, TurnTrim, Quartic),
         horizon_s: horizon.parse().map_err(|_| "Invalid switching horizon.")?,
+        ..Settings::default()
     };
+    match extra {
+        [] => {}
+        [neutral, reverse] => {
+            settings.neutral = field!(neutral, Neutral, Standard, Smooth);
+            match *reverse {
+                "Trim" => {}
+                "Path" | "Peak" | "DirectSheets" => {
+                    let peak = *reverse == "Peak";
+                    if peak && shape != HullShape::Dinghy
+                        || *reverse == "DirectSheets" && shape != HullShape::Brig
+                    {
+                        return Err("Invalid legacy backing mode for this rig.");
+                    }
+                    settings.guarded_path = true;
+                    if shape == HullShape::Dinghy {
+                        settings.side = Side::NearBacking;
+                        settings.backing_limit = true;
+                    }
+                    if peak {
+                        settings.reverse = Reverse::Peak;
+                        settings.gather_neutral = true;
+                    }
+                    settings.direct_sheets = *reverse != "Path";
+                }
+                _ => return Err("Unknown reverse setting."),
+            }
+        }
+        [neutral, reverse, cloth, path, limit, sheets] => {
+            settings.neutral = field!(neutral, Neutral, Standard, Smooth);
+            settings.reverse = field!(reverse, Reverse, Trim, Peak);
+            let flag = |value: &str, off: &str, on: &str| {
+                if value == off {
+                    Ok(false)
+                } else if value == on {
+                    Ok(true)
+                } else {
+                    Err("Unknown controller setting.")
+                }
+            };
+            settings.gather_neutral = flag(cloth, "Auto", "Gather")?;
+            settings.guarded_path = flag(path, "Direct", "Guarded")?;
+            settings.backing_limit = flag(limit, "None", "PeakTorque")?;
+            settings.direct_sheets = flag(sheets, "Eased", "Direct")?;
+        }
+        _ => return Err("Invalid controller settings."),
+    }
     settings.validate(shape)?;
     Ok((shape, settings))
 }

@@ -7,7 +7,7 @@ use simulation::{
 };
 
 use crate::{
-    angle_canvas::{DinghyBacking, DriveTrim, fore_and_aft_targets},
+    angle_canvas::{DinghyBacking, DriveTrim, LoadCurve, fore_and_aft_targets},
     brig::{self, BrigRig, FORE_AND_AFT_SAILS, YARDS},
     dinghy_parameters,
 };
@@ -41,6 +41,7 @@ pub enum Cap {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Original,
+    NearBacking,
     HoldBacking,
     RetainBacking,
     Directional,
@@ -86,11 +87,30 @@ pub enum Assist {
     Transfer,
     Bounded,
     TurnTrim,
+    Quartic,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Neutral {
+    Standard,
+    Smooth,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reverse {
+    Trim,
+    Peak,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub drive: Drive,
+    pub neutral: Neutral,
+    pub reverse: Reverse,
+    pub gather_neutral: bool,
+    pub guarded_path: bool,
+    pub backing_limit: bool,
+    pub direct_sheets: bool,
     pub helm: Helm,
     pub cap: Cap,
     pub side: Side,
@@ -112,6 +132,12 @@ impl Default for Settings {
 impl Settings {
     pub const PRODUCTION: Self = Self {
         drive: Drive::Simple,
+        neutral: Neutral::Standard,
+        reverse: Reverse::Trim,
+        gather_neutral: false,
+        guarded_path: false,
+        backing_limit: false,
+        direct_sheets: false,
         helm: Helm::Direct,
         cap: Cap::None,
         side: Side::Original,
@@ -135,29 +161,53 @@ impl Settings {
         if brig && self.cap != Cap::None {
             return Err("Canvas caps require the dinghy boom motor.");
         }
-        if matches!(self.side, Side::HoldBacking | Side::RetainBacking)
-            && (brig || self.drive != Drive::AngleCanvas)
+        if brig
+            && (self.reverse == Reverse::Peak
+                || self.backing_limit
+                || matches!(
+                    self.side,
+                    Side::NearBacking | Side::HoldBacking | Side::RetainBacking
+                ))
         {
-            return Err("Backing-side rules require the dinghy's angle-then-canvas drive.");
+            return Err("This backing choice needs a dinghy boom.");
+        }
+        if self.direct_sheets && self.neutral != Neutral::Smooth {
+            return Err("Direct backing sheets change only the smooth neutral transition.");
         }
         if self.switching != Switching::None
             && !matches!(self.side, Side::Directional | Side::Penalized)
         {
             return Err("Switching preference requires a score for both sides.");
         }
-        if self.drive == Drive::ForceTrim
-            && (self.side != Side::Original || self.gate != Gate::Off || self.cap != Cap::None)
+        if self.drive == Drive::Shared
+            && (self.guarded_path || matches!(self.assist, Assist::Quartic | Assist::TurnTrim))
         {
-            return Err("Force trim already solves the loaded motor command for a full sail.");
+            return Err("This choice needs individually controlled canvas.");
         }
-        if self.drive == Drive::Shared && self.gate != Gate::Off {
-            return Err("Yard assistance needs individually controlled canvas.");
+        if self.side == Side::RetainBacking
+            && self.drive != Drive::AngleCanvas
+            && self.reverse != Reverse::Peak
+        {
+            return Err(
+                "Remembered backing solves the angle and canvas on the chosen side. Use angle then canvas or peak backing.",
+            );
         }
-        if self.assist == Assist::Transfer && (!brig || self.side != Side::Original) {
-            return Err("Drive transfer requires the original trim branches of two square sails.");
+        if !brig
+            && matches!(
+                self.assist,
+                Assist::Transfer | Assist::TurnTrim | Assist::Quartic
+            )
+        {
+            return Err("This strategy needs two square yards.");
         }
-        if self.assist == Assist::TurnTrim && (!brig || self.gate != Gate::Zero) {
-            return Err("The brig's fractional turn trim requires the zero-drive gate.");
+        if self.gate == Gate::Zero
+            && self.gather_neutral
+            && (self.drive == Drive::Shared || self.assist == Assist::Transfer)
+        {
+            return Err("This turn strategy needs canvas at zero drive.");
+        }
+        if self.assist == Assist::Quartic && self.gate == Gate::Zero {
+            return Err("Quartic assist acts only on forward turns.");
         }
         Ok(())
     }
@@ -170,6 +220,7 @@ pub struct Orders {
     pub motor: Option<f64>,
     pub sheet_only: bool,
     pub rudder: f64,
+    pub sheet_effort: f64,
 }
 
 impl Orders {
@@ -275,24 +326,63 @@ impl Controller {
         let settings = self.settings;
         let wind = Rotation::new(-motion.angle_rad)
             .transform_vector(env.true_wind_velocity_m_s - motion.velocity_m_s);
+        // Within the band, ease into a fixed signed order. This gives up
+        // exact fractional drive to avoid switching trims at tiny inputs.
+        const BAND: f64 = 0.05;
+        let sheet_effort = if settings.neutral == Neutral::Smooth {
+            (intent.forward.abs() / BAND).min(1.)
+        } else {
+            1.
+        };
+        let forward = if sheet_effort > 0. && sheet_effort < 1. {
+            intent.forward.signum() * BAND
+        } else {
+            intent.forward
+        };
+        let backing = forward < 0.;
+        let peak = backing && settings.reverse == Reverse::Peak;
         let mut sheet_only = false;
         let mut drive_motor = None;
+        let yaw = motion.angular_velocity_rad_s;
+        let weight = settings.gate.weight(intent);
+
         let mut sails = if let Some(rig) = &self.brig {
             if settings.drive == Drive::Shared {
-                rig.shared_targets(wind, motion.angular_velocity_rad_s, intent.forward)
+                rig.shared_targets(wind, yaw, forward)
             } else {
-                brig::angle_canvas_targets(wind, motion.angular_velocity_rad_s, intent.forward)
+                brig::angle_canvas_targets(wind, yaw, forward)
             }
         } else {
             let mut sails = [DriveTrim {
                 angle_rad: None,
-                canvas: 0.0,
+                canvas: 0.,
             }; 4];
-            sails[0] = if settings.drive == Drive::AngleCanvas {
-                self.backing
-                    .trim(p, motion, wind, intent.forward, settings.side)
+            sails[0] = if settings.drive == Drive::AngleCanvas || peak {
+                let mut trim = self.backing.trim(
+                    p,
+                    motion,
+                    wind,
+                    if peak { -1. } else { forward },
+                    settings.side,
+                );
+                if peak {
+                    if trim.canvas == 0. {
+                        trim.angle_rad = None;
+                    }
+                    trim.canvas *= -forward;
+                }
+                trim
             } else {
-                let target = settings.drive.angle(p, motion, env, intent);
+                self.backing = DinghyBacking::default();
+                let target = settings.drive.angle(
+                    BoatParameters {
+                        sail_area_m2: p.sail_area_m2 * self.canvas,
+                        ..p
+                    },
+                    motion,
+                    env,
+                    MotionIntent { forward, ..intent },
+                );
                 sheet_only = target.sheet_only;
                 drive_motor = target.motor;
                 DriveTrim {
@@ -302,28 +392,91 @@ impl Controller {
             };
             sails
         };
-        let weight = settings.gate.weight(intent);
         let rig = TrimContext {
             p,
             brig: self.brig.as_ref(),
+            exposed: self.canvas,
+            sheet_effort,
             motion,
             wind,
             intent,
         };
         let original = sails[0];
-        sails = rig.resolve(sails, settings, &mut self.sides, weight);
-        if sails[0].angle_rad != original.angle_rad {
+        let guarded = backing && settings.guarded_path;
+        let scored = matches!(settings.side, Side::Directional | Side::Penalized);
+        // A guarded crossing must be measured on the selected drive side.
+        if guarded && scored {
+            rig.choose_sides(&mut sails, settings, &mut self.sides, 0.);
+        }
+        if let Some(brig) = &self.brig {
+            if settings.assist == Assist::Quartic && weight > 0. && forward > 0. {
+                brig.quartic_assist(
+                    &mut sails,
+                    motion,
+                    wind,
+                    MotionIntent {
+                        forward,
+                        turn: weight.copysign(intent.turn),
+                    },
+                );
+            }
+            if sheet_effort < 1. || guarded {
+                brig.ease_trim(&mut sails, wind, yaw, backing, sheet_effort, settings);
+            }
+        } else if wind.length_squared() > 0. && (sheet_effort < 1. || backing) {
+            let sail = &mut sails[0];
+            let curve = LoadCurve::new(
+                wind,
+                p.max_sail_angle_rad,
+                false,
+                p.sail_base_drag_coefficient,
+            );
+            if backing
+                && settings.side == Side::HoldBacking
+                && !peak
+                && settings.drive != Drive::AngleCanvas
+            {
+                sail.hold_backing(p, motion, wind);
+            }
+            if backing && settings.side == Side::NearBacking {
+                curve.near_backing(sail, motion.sail_angle_rad, self.canvas, -forward, peak);
+            }
+            if backing {
+                rig.guard_boom(&curve, sail, settings);
+            }
+            if sheet_effort < 1. {
+                curve.ease(
+                    sail,
+                    motion.sail_angle_rad,
+                    sheet_effort,
+                    settings.gather_neutral,
+                    backing && settings.direct_sheets,
+                );
+            }
+        }
+        if settings.gather_neutral && forward == 0. {
+            for sail in &mut sails {
+                sail.canvas = 0.;
+            }
+        }
+        let (sails, sheet_effort) = rig.resolve(sails, settings, &mut self.sides, weight);
+        let changed = peak || sails[0].angle_rad != original.angle_rad;
+        if changed {
             drive_motor = sails[0].angle_rad;
             sheet_only = false;
         }
         let motor = if self.brig.is_some() {
             None
+        } else if settings.drive == Drive::ForceTrim && changed {
+            let mast_wind = wind - p.mast_position_m.perp() * yaw;
+            sails[0].dinghy_actuator_angle(p, mast_wind, self.canvas)
         } else if settings.drive == Drive::AngleCanvas {
             sails[0].dinghy_actuator_angle(p, wind, self.canvas)
         } else {
             drive_motor
         };
         Orders {
+            sheet_effort,
             sails,
             motor,
             sheet_only,
@@ -349,7 +502,7 @@ impl Controller {
                 if self.settings.drive == Drive::Shared && rig.exposed_canvas() == 0.0 {
                     (Vector::ZERO, 0.)
                 } else {
-                    rig.step_trim(motion, wind, orders.sails)
+                    rig.step_trim(motion, wind, orders.sails, orders.sheet_effort)
                 };
             Some(simulation::HullLoad {
                 force_n,
@@ -366,6 +519,7 @@ impl Controller {
         simulation.advance_playground_rig(
             environment,
             orders.motor.map(|_| orders.surfaces()),
+            orders.sheet_effort,
             orders.rudder,
             p.sail_area_m2 * self.canvas,
             load,
@@ -377,25 +531,104 @@ impl Controller {
 struct TrimContext<'a> {
     p: BoatParameters,
     brig: Option<&'a BrigRig>,
+    exposed: f64,
+    sheet_effort: f64,
     motion: BoatMotion,
     wind: Vector,
     intent: MotionIntent,
 }
 
 impl TrimContext<'_> {
+    fn guard_boom(&self, curve: &LoadCurve, sail: &mut DriveTrim, settings: Settings) {
+        if settings.guarded_path {
+            curve.gather_on_path(sail, self.motion.sail_angle_rad, self.exposed);
+        }
+        if settings.backing_limit {
+            // Uniform wind at peak torque ignores boom motion and yaw.
+            // Conservative near feather, but avoids blowing back through drive.
+            let limit = self.p.max_sail_actuator_torque_n_m
+                / crate::sailor_trial::uniform_sail_peak_moment(self.p, self.wind);
+            sail.canvas = sail.canvas.min(limit);
+        }
+    }
+
+    fn guard_assist(
+        &self,
+        sails: &mut [DriveTrim; 4],
+        base: [DriveTrim; 4],
+        settings: Settings,
+    ) -> bool {
+        if self.intent.forward >= 0. || !(settings.guarded_path || settings.backing_limit) {
+            return false;
+        }
+        let assisted = *sails;
+        if let Some(brig) = self.brig {
+            brig.ease_trim(
+                sails,
+                self.wind,
+                self.motion.angular_velocity_rad_s,
+                true,
+                1.,
+                settings,
+            );
+        } else if self.wind.length_squared() > 0. {
+            let curve = LoadCurve::new(
+                self.wind,
+                self.p.max_sail_angle_rad,
+                false,
+                self.p.sail_base_drag_coefficient,
+            );
+            self.guard_boom(&curve, &mut sails[0], settings);
+        }
+        let blocked =
+            self.brig.is_none() && assisted[0].angle_rad.is_some() && sails[0].angle_rad.is_none();
+        // Keep the guard from cancelling a turn at the first trace of reverse.
+        for (i, sail) in sails.iter_mut().enumerate() {
+            let before = assisted[i];
+            if before == base[i] {
+                *sail = before;
+            } else if self.sheet_effort < 1. {
+                // The base already includes its eased guard. Limit only the extra cloth.
+                let extra = (before.canvas - base[i].canvas.max(sail.canvas)).max(0.);
+                sail.canvas = before.canvas - self.sheet_effort * extra;
+                sail.angle_rad = before.angle_rad;
+            }
+        }
+        blocked
+    }
+
     fn resolve(
         &self,
-        mut base: [DriveTrim; 4],
+        base: [DriveTrim; 4],
         settings: Settings,
         memory: &mut [f64; 4],
         weight: f64,
-    ) -> [DriveTrim; 4] {
-        let finalize = |mut sails: [DriveTrim; 4], memory: &mut [f64; 4], weight| {
-            if matches!(settings.side, Side::Directional | Side::Penalized) {
-                self.choose_sides(&mut sails, settings, memory, weight);
+    ) -> ([DriveTrim; 4], f64) {
+        let finalize = |mut sails: [DriveTrim; 4], memory: &mut [f64; 4], contribution: f64| {
+            if matches!(settings.side, Side::Directional | Side::Penalized)
+                && (!(settings.guarded_path && self.intent.forward < 0.)
+                    || contribution > 0. && weight > self.intent.forward.abs())
+            {
+                self.choose_sides(&mut sails, settings, memory, contribution);
+            }
+            let mut effort = self.sheet_effort;
+            if self.brig.is_none() {
+                if settings.guarded_path
+                    && self.intent.forward < 0.
+                    && base[0].angle_rad.is_none()
+                    && contribution > 0.
+                {
+                    effort = contribution;
+                } else {
+                    effort += (1. - effort) * contribution;
+                }
+            }
+            if contribution > 0. && sails != base && self.guard_assist(&mut sails, base, settings) {
+                // Fade the motor out before the guard releases the boom.
+                effort *= 1. - self.sheet_effort;
             }
             sails[0].cap(self.p, self.motion, self.wind, settings.cap);
-            sails
+            (sails, effort)
         };
         if weight == 0.0 {
             return finalize(base, memory, 0.0);
@@ -404,20 +637,40 @@ impl TrimContext<'_> {
         let yaw = self.motion.angular_velocity_rad_s;
         let direction = self.intent.turn.signum();
         let wind = self.wind;
+        if strategy == Assist::Quartic {
+            return finalize(
+                base,
+                memory,
+                if self.intent.forward > 0. { weight } else { 0. },
+            );
+        }
         if strategy == Assist::Transfer {
-            brig::assist_with_yards(&mut base, wind, yaw, direction * weight);
-            return base;
+            let (mut sails, effort) = finalize(base, memory, 0.);
+            let unassisted = sails;
+            brig::assist_with_yards(&mut sails, wind, yaw, direction * weight);
+            if sails != unassisted {
+                let transfer = sails;
+                self.guard_assist(&mut sails, unassisted, settings);
+                if sails != transfer {
+                    return (unassisted, effort);
+                }
+            }
+            return (sails, effort);
         }
         let mut end = base;
         let mut anchor = [self.motion.sail_angle_rad; 4];
         if let Some(rig) = self.brig {
             anchor = rig.angles();
-            let neutral = brig::angle_canvas_targets(wind, yaw, 0.);
+            let neutral = if strategy == Assist::TurnTrim {
+                base
+            } else {
+                brig::angle_canvas_targets(wind, yaw, 0.)
+            };
             for (k, yard) in YARDS.iter().enumerate() {
                 let local = wind - Vector::new(0., yard.station_m * yaw);
                 if strategy == Assist::TurnTrim || local.length_squared() > 0.0 {
                     let turn = if strategy == Assist::TurnTrim {
-                        self.intent.turn
+                        direction * weight
                     } else {
                         direction
                     };
@@ -429,7 +682,7 @@ impl TrimContext<'_> {
             }
         } else {
             if wind.length_squared() == 0. {
-                return finalize(base, memory, weight);
+                return finalize(base, memory, 0.);
             }
             anchor[0] = passive_dinghy_angle(self.p, wind, self.motion.sail_angle_rad);
             end[0] = self.turn_endpoint();
@@ -442,7 +695,19 @@ impl TrimContext<'_> {
                 {
                     continue;
                 }
-                result[k] = blend(base[k], end[k], anchor[k], weight * fraction);
+                let mut start = base[k];
+                if self.brig.is_none() && self.sheet_effort < 1. {
+                    // A released boom has no drive target. Anchor the turn at its
+                    // actual position as the sheet loses authority on either tack.
+                    let now = self.motion.sail_angle_rad;
+                    let drive = self.sheet_effort
+                        / (self.sheet_effort + (1. - self.sheet_effort) * weight * fraction);
+                    start.angle_rad = Some(now + drive * (start.angle_rad.unwrap_or(now) - now));
+                }
+                result[k] = blend(start, end[k], anchor[k], weight * fraction);
+                if settings.drive == Drive::Shared {
+                    result[k].canvas = base[k].canvas;
+                }
             }
             result
         };
@@ -478,12 +743,12 @@ impl TrimContext<'_> {
         // candidate can commit a side change to the next tick.
         let prior = *memory;
         let mut best = finalize(base, memory, 0.0);
-        let (drive, moment) = load(best);
+        let (drive, moment) = load(best.0);
         let mut best_gain = 0.;
         for fraction in [1., 0.5, 0.25, 0.125, 0.0625] {
             let mut sides = prior;
-            let candidate = finalize(trial(fraction), &mut sides, weight);
-            let (x, z) = load(candidate);
+            let candidate = finalize(trial(fraction), &mut sides, weight * fraction);
+            let (x, z) = load(candidate.0);
             let gain = (z - moment) * direction;
             if (x - drive).abs() <= budget + 1e-8 && gain > best_gain {
                 best_gain = gain;
