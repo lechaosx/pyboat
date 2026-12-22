@@ -1,0 +1,13 @@
+[package]
+name = "controller-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+browser = { path = "../../crates/browser" }
+game = { path = "../../crates/game", features = ["sailor-trial"] }
+physics = { package = "rapier2d-f64", version = "=0.36.0", features = ["enhanced-determinism"] }
+simulation = { path = "../../crates/simulation", features = ["playground"] }
+
+[workspace]
