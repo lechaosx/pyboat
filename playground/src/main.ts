@@ -1028,34 +1028,50 @@ await showStartupPhase("Creating startup shader…");
 const startupShader = device.createShaderModule({ code: playground_startup_shader_source() });
 const surfaceHeightPipelines = new WeakSet<GPURenderPipeline>();
 const visionPipelines = new WeakSet<GPURenderPipeline>();
+const arrayTexture = (binding: number, sampleType: GPUTextureSampleType): GPUBindGroupLayoutEntry =>
+  ({ binding, visibility: 2, texture: { sampleType, viewDimension: "2d-array" } });
+// Every input that the scenes, their illumination passes and the diagnostics
+// may read. An inferred layout leaves out what its shader doesn't read, so a
+// shader that stops reading an input would no longer accept their bind group.
+const sceneLayout = device.createBindGroupLayout({ entries: [
+  { binding: 0, visibility: 3, buffer: { type: "uniform" } },
+  arrayTexture(1, "unfilterable-float"),
+  arrayTexture(2, "float"),
+  { binding: 3, visibility: 2, sampler: {} },
+  arrayTexture(4, "unfilterable-float"),
+  arrayTexture(5, "unfilterable-float"),
+  arrayTexture(6, "unfilterable-float"),
+  { binding: 7, visibility: 2, texture: { sampleType: "unfilterable-float" } },
+  { binding: 8, visibility: 2, texture: { sampleType: "depth" } },
+  arrayTexture(9, "depth"),
+  { binding: 10, visibility: 2, buffer: { type: "uniform" } },
+  arrayTexture(11, "float"),
+  { binding: 12, visibility: 2, sampler: {} },
+  { binding: 13, visibility: 2, buffer: { type: "uniform" } },
+  { binding: 14, visibility: 2, texture: {} },
+  { binding: 15, visibility: 2, sampler: {} },
+  { binding: 16, visibility: 2, sampler: {} },
+  ...lanternLayoutEntries,
+  { binding: 21, visibility: 2, texture: {} },
+  { binding: 22, visibility: 2, sampler: {} },
+  { binding: 30, visibility: 2, buffer: { type: "read-only-storage" } },
+  { binding: 31, visibility: 2, texture: {} },
+  { binding: 32, visibility: 2, sampler: {} },
+] });
+const playgroundLayout = device.createBindGroupLayout({ entries: [
+  { binding: 0, visibility: 2, buffer: { type: "uniform" } },
+] });
+const scenePipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [sceneLayout, playgroundLayout] });
 function createPlaygroundPipeline(
   shader: GPUShaderModule,
   entryPoint: string,
   constants?: Record<string, number>,
   format?: GPUTextureFormat,
-  diagnostic = false,
 ): Promise<GPURenderPipeline> {
   const vision = entryPoint === "fragment_playground_vision" || entryPoint === "fragment_vision";
   const writesSurface = vision || entryPoint === "fragment_playground_scene" || entryPoint === "fragment";
   return device.createRenderPipelineAsync({
-    layout: diagnostic ? device.createPipelineLayout({ bindGroupLayouts: [
-      device.createBindGroupLayout({ entries: [
-        { binding: 0, visibility: 3, buffer: { type: "uniform" } },
-        { binding: 8, visibility: 2, texture: { sampleType: "depth" } },
-        { binding: 9, visibility: 2, texture: { sampleType: "depth", viewDimension: "2d-array" } },
-        { binding: 10, visibility: 2, buffer: { type: "uniform" } },
-        { binding: 11, visibility: 2, texture: { viewDimension: "2d-array" } },
-        { binding: 12, visibility: 2, sampler: {} },
-        { binding: 13, visibility: 2, buffer: { type: "uniform" } },
-        { binding: 14, visibility: 2, texture: {} },
-        { binding: 15, visibility: 2, sampler: {} },
-        { binding: 16, visibility: 2, sampler: {} },
-        ...lanternLayoutEntries,
-        { binding: 31, visibility: 2, texture: {} },
-        { binding: 32, visibility: 2, sampler: {} },
-      ] }),
-      device.createBindGroupLayout({ entries: [{ binding: 0, visibility: 2, buffer: { type: "uniform" } }] }),
-    ] }) : "auto",
+    layout: entryPoint === "fragment_playground_startup" ? "auto" : scenePipelineLayout,
     vertex: {
       module: shader,
       entryPoint: "vertex",
@@ -1472,18 +1488,13 @@ const startupSceneBindGroup = device.createBindGroup({
   layout: startupPipeline.getBindGroupLayout(0),
   entries: [{ binding: 0, resource: { buffer: sceneBuffer } }],
 });
-// A scene composition's illumination pass, which feeds its adapting field.
-type IlluminationPass = {
-  pipeline: GPURenderPipeline;
-  sceneBindGroup: GPUBindGroup;
-  playgroundBindGroup: GPUBindGroup;
-};
 type RenderResources = {
   pipeline: GPURenderPipeline;
   sceneBindGroup: GPUBindGroup;
   playgroundBindGroup?: GPUBindGroup;
   fields?: FieldPasses & LandformHorizonPass;
-  illumination?: IlluminationPass;
+  // The composition's illumination pass, which feeds its adapting field.
+  illumination?: GPURenderPipeline;
   hdr?: boolean;
 };
 let sceneRenderResources: RenderResources = {
@@ -1511,16 +1522,30 @@ function updateOccluderFieldInfo(resources: RenderResources): void {
   if (occluderFieldInfoElement.innerHTML !== html) occluderFieldInfoElement.innerHTML = html;
 }
 
-function diagnosticSceneBindGroup(pipeline: GPURenderPipeline): GPUBindGroup {
-  return device.createBindGroup({
-    layout: pipeline.getBindGroupLayout(0),
-    entries: [
-      { binding: 0, resource: { buffer: sceneBuffer } },
-      { binding: 8, resource: terrainDepthView! },
-      ...boatPass!.shadowEntries(),
-      ...waveTiles.sceneEntries,
-    ],
-  });
+const playgroundBindGroup = device.createBindGroup({
+  layout: playgroundLayout,
+  entries: [{ binding: 0, resource: { buffer: playgroundBuffer } }],
+});
+
+function sceneEntries(): GPUBindGroupEntry[] {
+  return [
+    { binding: 0, resource: { buffer: sceneBuffer } },
+    { binding: 1, resource: environmentFieldView },
+    { binding: 2, resource: occluderFieldView },
+    { binding: 3, resource: occluderFieldSampler },
+    { binding: 4, resource: terrainCacheView },
+    { binding: 5, resource: bakedHeightView },
+    { binding: 6, resource: bakedColorView },
+    { binding: 7, resource: adaptingFieldView },
+    { binding: 8, resource: terrainDepthView! },
+    ...boatPass!.shadowEntries(),
+    ...waveTiles.sceneEntries,
+    ...bedLight.sceneEntries(),
+  ];
+}
+
+function createSceneBindGroup(): GPUBindGroup {
+  return device.createBindGroup({ layout: sceneLayout, entries: sceneEntries() });
 }
 
 function renderResourcesForFrame(): RenderResources {
@@ -1545,16 +1570,11 @@ function renderResourcesForFrame(): RenderResources {
       diagnosticShader,
       `fragment_${configuration.name}`,
       configuration.constants,
-      undefined,
-      true,
     ).then((diagnosticPipeline) => {
       diagnosticRenderResources.set(selection, {
         pipeline: diagnosticPipeline,
-        sceneBindGroup: diagnosticSceneBindGroup(diagnosticPipeline),
-        playgroundBindGroup: device.createBindGroup({
-          layout: diagnosticPipeline.getBindGroupLayout(1),
-          entries: [{ binding: 0, resource: { buffer: playgroundBuffer } }],
-        }),
+        sceneBindGroup: createSceneBindGroup(),
+        playgroundBindGroup,
       });
       sceneCompilationStatus = "";
     }, (error) => {
@@ -2112,14 +2132,14 @@ function renderFrame(): Promise<void> {
       installScenePipelines(installedScenePipelines, sceneFields);
     }
     for (const resources of diagnosticRenderResources.values()) {
-      resources.sceneBindGroup = diagnosticSceneBindGroup(resources.pipeline);
+      resources.sceneBindGroup = createSceneBindGroup();
     }
   }
   const encoder = device.createCommandEncoder();
   if (boatPass?.prepareShadows(encoder, state.diagnostic === "scene" ? drivingBoat.driver : undefined, { x: state.cameraX, y: state.cameraY, height: viewHeightM(), cameraHeight: state.cameraHeightM, outputWidth: previewCanvas.width, outputHeight: previewCanvas.height, sceneHeight: sceneSize[1]!, time: renderWorldTimeSeconds })) {
     if (installedScenePipelines && sceneFields) installScenePipelines(installedScenePipelines, sceneFields);
     for (const resources of diagnosticRenderResources.values()) {
-      resources.sceneBindGroup = diagnosticSceneBindGroup(resources.pipeline);
+      resources.sceneBindGroup = createSceneBindGroup();
     }
   }
   const renderResources = renderResourcesForFrame();
@@ -2263,9 +2283,9 @@ function renderFrame(): Promise<void> {
         storeOp: "store",
       }],
     });
-    illuminationPass.setPipeline(illumination.pipeline);
-    illuminationPass.setBindGroup(0, illumination.sceneBindGroup);
-    illuminationPass.setBindGroup(1, illumination.playgroundBindGroup);
+    illuminationPass.setPipeline(illumination);
+    illuminationPass.setBindGroup(0, renderResources.sceneBindGroup);
+    illuminationPass.setBindGroup(1, renderResources.playgroundBindGroup!);
     illuminationPass.setVertexBuffer(0, vertexBuffer);
     illuminationPass.draw(6);
     illuminationPass.end();
@@ -2527,20 +2547,8 @@ function installScenePipelines(pipelines: ScenePipelines, fields: FieldPasses): 
   const playgroundEntries = productionShaders
     ? []
     : [{ binding: 0, resource: { buffer: playgroundBuffer } }];
-  const gridSceneEntries = [
-    { binding: 0, resource: { buffer: sceneBuffer } },
-    { binding: 1, resource: environmentFieldView },
-    { binding: 2, resource: occluderFieldView },
-    { binding: 3, resource: occluderFieldSampler },
-    { binding: 4, resource: terrainCacheView },
-    { binding: 5, resource: bakedHeightView },
-    { binding: 6, resource: bakedColorView },
-    { binding: 8, resource: terrainDepthView! },
-    ...boatPass.shadowEntries(),
-    ...waveTiles.sceneEntries,
-    ...bedLight.sceneEntries(),
-  ];
-  bedLight.bind(gridSceneEntries);
+  bedLight.bind(sceneEntries());
+  const sceneBindGroup = createSceneBindGroup();
   const landformHorizonPipeline = pipelines.landformHorizon;
   sceneRenderResources = {
     pipeline: pipelines.scene,
@@ -2571,61 +2579,19 @@ function installScenePipelines(pipelines: ScenePipelines, fields: FieldPasses): 
         }],
       }),
     },
-    sceneBindGroup: device.createBindGroup({
-      layout: pipelines.scene.getBindGroupLayout(0),
-      entries: [...gridSceneEntries, { binding: 7, resource: adaptingFieldView }],
-    }),
-    playgroundBindGroup: device.createBindGroup({
-      layout: pipelines.scene.getBindGroupLayout(1),
-      entries: playgroundEntries,
-    }),
-    illumination: illuminationPass(pipelines.sceneIllumination, gridSceneEntries, playgroundEntries),
+    sceneBindGroup,
+    playgroundBindGroup,
+    illumination: pipelines.sceneIllumination,
   };
   if (pipelines.direct && pipelines.directIllumination) {
-    const directSceneEntries = [
-      { binding: 0, resource: { buffer: sceneBuffer } },
-      { binding: 8, resource: terrainDepthView! },
-      ...boatPass.shadowEntries(),
-      ...waveTiles.sceneEntries,
-    ];
-    const directPlaygroundEntries = [{ binding: 0, resource: { buffer: playgroundBuffer } }];
     directSceneRenderResources = {
       pipeline: pipelines.direct,
       hdr: hdrSupported,
-      sceneBindGroup: device.createBindGroup({
-        layout: pipelines.direct.getBindGroupLayout(0),
-        entries: [...directSceneEntries, { binding: 7, resource: adaptingFieldView }],
-      }),
-      playgroundBindGroup: device.createBindGroup({
-        layout: pipelines.direct.getBindGroupLayout(1),
-        entries: directPlaygroundEntries,
-      }),
-      illumination: illuminationPass(
-        pipelines.directIllumination,
-        directSceneEntries,
-        directPlaygroundEntries,
-      ),
+      sceneBindGroup,
+      playgroundBindGroup,
+      illumination: pipelines.directIllumination,
     };
   }
-}
-
-// The illumination pass reads what its scene does, except the adapting field.
-function illuminationPass(
-  pipeline: GPURenderPipeline,
-  sceneEntries: GPUBindGroupEntry[],
-  playgroundEntries: GPUBindGroupEntry[],
-): IlluminationPass {
-  return {
-    pipeline,
-    sceneBindGroup: device.createBindGroup({
-      layout: pipeline.getBindGroupLayout(0),
-      entries: sceneEntries,
-    }),
-    playgroundBindGroup: device.createBindGroup({
-      layout: pipeline.getBindGroupLayout(1),
-      entries: playgroundEntries,
-    }),
-  };
 }
 
 // Lab shadow comparisons and visibility inspection are pipeline override
