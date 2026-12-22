@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     error::Error,
-    future::{Future, pending},
+    future::Future,
     io,
     net::SocketAddr,
     sync::Arc,
@@ -129,15 +129,12 @@ impl SessionState {
         input_sequence: i64,
         next_boat_number: &mut u64,
     ) {
-        if !protocol::valid_nickname(&nickname)
-            || input_sequence <= 0
-            || self.boat_id.as_ref().is_some_and(|id| {
-                game_match
-                    .players
-                    .iter()
-                    .any(|boat| &boat.id == id && !boat.wreck)
-            })
-        {
+        if self.boat_id.as_ref().is_some_and(|id| {
+            game_match
+                .players
+                .iter()
+                .any(|boat| &boat.id == id && !boat.wreck)
+        }) {
             return;
         }
         if !game_match.has_player_capacity() {
@@ -709,24 +706,6 @@ pub fn tls_config(address: SocketAddr, identity: Identity) -> ServerResult<Serve
         .with_custom_tls(tls)
         .keep_alive_interval(Some(Duration::from_secs(3)))
         .build())
-}
-
-pub async fn serve(endpoint: Endpoint<Server>) -> ServerResult<()> {
-    serve_with_world_geometry(endpoint, WorldGeometry::default(), new_match_seed()).await
-}
-
-pub async fn serve_with_world_geometry(
-    endpoint: Endpoint<Server>,
-    world_geometry: WorldGeometry,
-    match_seed: u64,
-) -> ServerResult<()> {
-    serve_with_world_geometry_until(
-        &endpoint,
-        world_geometry,
-        match_seed,
-        pending::<Result<(), io::Error>>(),
-    )
-    .await
 }
 
 pub async fn serve_until<F, E>(endpoint: &Endpoint<Server>, shutdown: F) -> ServerResult<()>
