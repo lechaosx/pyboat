@@ -75,6 +75,12 @@ frames run long).
 [ARCHITECTURE.md](ARCHITECTURE.md) describes the solutions the code shares, and
 the [capture tool](tools/playground-capture/README.md) makes images and timings.
 
+After `npm run build`, `npm run test:browser` opens the game, with a local server,
+and the playground in headless Chromium. It fails if either reports an error or
+never finishes loading. It needs no graphics card, but drawing without one takes
+minutes. `npx playwright-core install chromium` downloads the browser it uses, or
+set `CHROMIUM` to the path of your own.
+
 ## License
 
 Copyright (C) 2026 Drahomír Dlabaja. [AGPL-3.0-only](LICENSE): whoever lets others

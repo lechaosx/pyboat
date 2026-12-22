@@ -1,0 +1,126 @@
+// Opens the built game and playground in Chromium, which draws with its
+// software Vulkan driver, SwiftShader, so no graphics card is needed.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { join } from "node:path";
+import { after, before, describe, test } from "node:test";
+import { chromium, type Page } from "playwright-core";
+import { preview, type PreviewServer } from "vite";
+
+// Building the shaders in software takes minutes on a busy machine. Only a page
+// that is stuck waits this long, because an error ends the wait at once.
+const READY_TIMEOUT_MS = 10 * 60_000;
+
+const web = join(import.meta.dirname, "../..");
+let site: PreviewServer;
+
+before(async () => {
+  site = await preview({ root: web, preview: { host: "127.0.0.1", port: 0 } });
+});
+after(() => site?.close());
+
+// WebGPU spells out whole bind group layouts in one line.
+const shorten = (text: string): string =>
+  text.split("\n").map((line) => line.slice(0, 300)).join("\n");
+
+async function openPage(path: string, ready: (page: Page) => Promise<void>): Promise<void> {
+  const executablePath = process.env["CHROMIUM"];
+  const browser = await chromium.launch({
+    ...(executablePath ? { executablePath } : { channel: "chromium" }),
+    args: [
+      "--enable-unsafe-webgpu",
+      // The page's canvas needs the compositor on the same software driver.
+      "--enable-features=Vulkan",
+      "--use-vulkan=swiftshader",
+      "--use-angle=swiftshader",
+      "--use-webgpu-adapter=swiftshader",
+      // The published build has the real server's address compiled in. This
+      // leads it, and anything else a page asks for, to this machine.
+      "--host-resolver-rules=MAP * 127.0.0.1",
+    ],
+  });
+  try {
+    // Small, because software takes seconds to draw a large frame.
+    const page = await browser.newPage({ viewport: { width: 320, height: 180 } });
+    page.setDefaultTimeout(READY_TIMEOUT_MS);
+    const messages = new Map<string, number>();
+    const { promise: broken, reject } = Promise.withResolvers<never>();
+    // The stack leads into Playwright's event handling, which helps nobody.
+    const fail = (message: string) => reject(Object.assign(new Error(message), { stack: message }));
+    page.on("console", (message) => {
+      const text = `${message.type()}: ${shorten(message.text())}`;
+      messages.set(text, (messages.get(text) ?? 0) + 1);
+    });
+    page.on("pageerror", (error) => fail(`Uncaught page error: ${error.stack}`));
+    page.on("crash", () => fail("The page crashed"));
+    await page.exposeFunction("reportGpuError", (message: string) => fail(shorten(message)));
+    await page.addInitScript(() => {
+      const requestDevice = GPUAdapter.prototype.requestDevice;
+      GPUAdapter.prototype.requestDevice = async function (...descriptor) {
+        const device = await requestDevice.apply(this, descriptor);
+        device.addEventListener("uncapturederror", ({ error }) =>
+          window.reportGpuError(`Uncaptured WebGPU error: ${error.message}`));
+        void device.lost.then(({ message }) => window.reportGpuError(`WebGPU device lost: ${message}`));
+        window.gpuDevice = device;
+        return device;
+      };
+    });
+    const drawn = async () => {
+      await page.goto(new URL(path, site.resolvedUrls!.local[0]).href);
+      await ready(page);
+      // Errors arrive late: wait until the graphics driver has finished the
+      // frame on show and the one after it.
+      await page.evaluate(async () => {
+        for (let frame = 0; frame < 2; frame += 1) {
+          await new Promise(requestAnimationFrame);
+          await window.gpuDevice.queue.onSubmittedWorkDone();
+        }
+      });
+    };
+    try {
+      await Promise.race([broken, drawn()]);
+    } catch (error) {
+      const progress = await page.locator("#status, #load-stage, #error-message").allTextContents()
+        .catch(() => ["(the page no longer answers)"]);
+      console.error([
+        `${path.split("?")[0]} had got to: ${progress.filter(Boolean).join(" / ")}`,
+        "It logged:",
+        ...[...messages].slice(0, 20).map(([message, count]) => `${count} x ${message}`),
+      ].join("\n"));
+      throw error;
+    }
+  } finally {
+    await browser.close();
+  }
+}
+
+describe("the built pages", { concurrency: true }, () => {
+  test("the game offers Join against a local server", async (t) => {
+    const server = spawn("cargo", ["run", "--locked", "-p", "server", "--", "127.0.0.1:0"], {
+      cwd: join(web, ".."),
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    t.after(() => server.kill());
+    const [port, hash] = await new Promise<string[]>((resolve, reject) => {
+      let output = "";
+      server.stdout.on("data", (chunk) => {
+        output += chunk;
+        const started = /127\.0\.0\.1:(\d+)[^]*hash: (\S+)\n/.exec(output);
+        if (started) resolve(started.slice(1));
+      });
+      server.on("exit", (code) => reject(new Error(`The server stopped with code ${code}`)));
+    });
+    await openPage(
+      `/?renderScale=0.25&webtransportPort=${port}&webtransportCertificateHash=${hash}`,
+      async (page) => {
+        // Enabled as well when the game gave up, to reload or reconnect.
+        const button = page.locator("#join:enabled");
+        await button.waitFor();
+        assert.equal(await button.textContent(), "Join");
+      },
+    );
+  });
+
+  test("the playground draws its full scene", () =>
+    openPage("/playground/", (page) => page.getByText("full scene ready").waitFor()));
+});

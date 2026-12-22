@@ -29,7 +29,8 @@ edit any of the three pages or rely on its exact wording.
 - Rust in the browser:
   `cargo clippy -p browser --target wasm32-unknown-unknown --all-features`
 - TypeScript, page lengths and links in documents: `npm test`
-- The shipped build: `npm run build`
+- The shipped build: `npm run build`, then `npm run test:browser`, which
+  [opens its pages](README.md#working-on-the-code)
 
 Rendering tests need a hardware Vulkan GPU, and server tests need loopback UDP.
 For looks and rendering cost, [capture, bench or open the
@@ -67,11 +68,11 @@ that a thin wrapper forwards; test what it calls.
 
 ## Deploying
 
-Every push to `master` publishes the page by itself. The server is deployed by
-hand, which ends the match for everyone, so never deploy or restart it unless the
-owner asks. After a push with a new `PROTOCOL_VERSION` nobody can play together
-until the server is deployed too; if your change raises it, say so in your
-report.
+Every push to `master` publishes the page by itself, unless a check fails on
+GitHub; then the old page stays. The server is deployed by hand, which ends the
+match for everyone, so never deploy or restart it unless the owner asks. After a
+push with a new `PROTOCOL_VERSION` nobody can play together until the server is
+deployed too; if your change raises it, say so in your report.
 
 ## Writing things down
 
