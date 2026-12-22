@@ -15,3 +15,13 @@ multiple_unsafe_ops_per_block = "deny"
 todo = "deny"
 undocumented_unsafe_blocks = "deny"
 unimplemented = "deny"
+
+[profile.test]
+opt-level = 1
+
+# These take the longest to compile optimized, and their own code runs briefly.
+[profile.test.package.server]
+opt-level = 0
+
+[profile.test.package.playground-capture]
+opt-level = 0
