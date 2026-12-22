@@ -1767,6 +1767,7 @@ impl SharedSimulation {
                 sheet_target_angle_rad: angle,
                 rudder_target_angle_rad: rudder_angle_rad,
             }),
+            1.0,
             rudder_angle_rad,
             exposed_sail_area_m2,
             None,
@@ -1780,6 +1781,7 @@ impl SharedSimulation {
         &mut self,
         environment: Environment,
         sail: Option<SurfaceTargets>,
+        sheet_effort: f64,
         rudder_angle_rad: f64,
         exposed_sail_area_m2: f64,
         hull_load: Option<HullLoad>,
@@ -1789,9 +1791,10 @@ impl SharedSimulation {
         let boat = &mut self.boats[0];
         // Area scales aerodynamic loading after the bodies have been built at full rig inertia.
         boat.parameters.sail_area_m2 = exposed_sail_area_m2;
-        let sail_n_m = sail.map_or(0.0, |targets| {
-            sail_target_control_torque(boat.parameters, motion, targets)
-        });
+        let sail_n_m = sheet_effort
+            * sail.map_or(0.0, |targets| {
+                sail_target_control_torque(boat.parameters, motion, targets)
+            });
         set_rudder_target(
             &mut self.world,
             boat.boat,

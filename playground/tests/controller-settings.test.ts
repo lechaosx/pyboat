@@ -27,3 +27,18 @@ test("linked edits cannot install hidden settings on the other controller", () =
   assert.deepEqual(changeAxis(direct, "horizon", "16"), direct);
   assert.deepEqual(changeAxis(direct, "switching", "Travel"), direct);
 });
+
+test("standard neutral retains path-aware backing", () => {
+  const tuned = { ...presets.Brig["angle-canvas"].settings, neutral: "Smooth", path: "Guarded" };
+  assert.deepEqual(changeAxis(tuned, "neutral", "Standard"), { ...tuned, neutral: "Standard" });
+  assert.notEqual(serialize("Brig", tuned), serialize("Brig", { ...tuned, path: "Direct" }));
+});
+
+test("choosing a gate preserves the strategy regardless of neutral", () => {
+  const tuned = { ...presets.Brig["angle-canvas"].settings, neutral: "Smooth", path: "Guarded" };
+  const assisted = changeAxis(tuned, "gate", "Always");
+  assert.equal(assisted.assist, "Blend");
+  const quartic = changeAxis(assisted, "assist", "Quartic");
+  assert.equal(changeAxis(quartic, "gate", "Quadrant").assist, "Quartic");
+  assert.deepEqual(changeAxis(assisted, "gate", "Off"), tuned);
+});

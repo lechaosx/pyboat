@@ -131,6 +131,90 @@ impl LoadCurve {
         self.side * self.angle_for(load, self.peak(-1.0), self.peak(1.0))
     }
 
+    pub(crate) fn peak_drive(&self) -> (f64, f64) {
+        (self.load(self.peak(1.)), self.profile_drag)
+    }
+
+    pub(crate) fn near_backing(
+        &self,
+        sail: &mut DriveTrim,
+        angle: f64,
+        exposed: f64,
+        request: f64,
+        peak: bool,
+    ) {
+        // With cloth set, accept weaker backing at the near stop to avoid
+        // hauling through peak drive. A bare boom can cross unloaded.
+        let now = angle * self.side;
+        let crest = self.peak(1.);
+        let back = self.peak(-1.);
+        let outer = if self.load(crest) <= 0. {
+            now * back < 0.
+        } else {
+            (now - crest) * (back - crest) < 0. && exposed > 1e-6
+        };
+        if outer && self.load(-self.limit_rad) < self.profile_drag.min(0.) - 1e-8 {
+            let target = if peak {
+                -self.limit_rad
+            } else {
+                self.angle_for(request * self.load(back), crest, -self.limit_rad)
+            };
+            sail.angle_rad = Some(target * self.side);
+            sail.canvas = if peak { request } else { 1. };
+        }
+    }
+
+    pub(crate) fn gather_on_path(&self, sail: &mut DriveTrim, angle: f64, exposed: f64) {
+        let Some(target) = sail.angle_rad.map(|a| a * self.side) else {
+            return;
+        };
+        let now = angle * self.side;
+        let crest = self.peak(1.);
+        let across = (target - crest) * (now - crest) < 0.;
+        if self.load(now) > 1e-6 || across && self.load(crest) > 0. {
+            sail.canvas = 0.;
+            if across && exposed > 1e-6 {
+                sail.angle_rad = None;
+            }
+        }
+    }
+
+    pub(crate) fn ease(
+        &self,
+        sail: &mut DriveTrim,
+        current: f64,
+        effort: f64,
+        gather: bool,
+        direct: bool,
+    ) {
+        let rest = if self.square {
+            let (lo, hi) = (self.peak(-1.), self.peak(1.));
+            self.angle_for(0f64.clamp(self.load(lo), self.load(hi)), lo, hi)
+        } else {
+            (2. * self.half_phase - PI).max(-self.limit_rad)
+        };
+        let residual = self.load(rest) - if self.square { 0. } else { self.profile_drag };
+        // Taper over two percent of pressure times area to soften the
+        // cloth step where a released sail starts driving at its stop.
+        let cloth = if gather {
+            0.
+        } else {
+            (1. - residual.abs() / 0.02).clamp(0., 1.)
+        };
+        let neutral = (1. - effort) * cloth;
+        sail.canvas = neutral + effort * sail.canvas;
+        // A projected angle can strand a bare sheet short of backing.
+        if direct || !self.square && sail.angle_rad.is_none() {
+            return;
+        }
+        // Uncommitted travel spans the whole interval. Projecting the
+        // actual angle avoids creeping toward a stop under repeated orders.
+        let active = if sail.angle_rad.is_some() { effort } else { 0. };
+        let center = neutral * rest * self.side + active * sail.angle_rad.unwrap_or(0.);
+        let slack = (1. - neutral - active).max(0.) * self.limit_rad;
+        sail.angle_rad = Some(current.clamp(center - slack, center + slack));
+    }
+
     fn targets(&self, forward: f64) -> DriveTrim {
         let ahead = self.peak(1.0);
         let back = self.peak(-1.0);
@@ -372,10 +456,21 @@ impl DinghyBacking {
                 parameters.sail_base_drag_coefficient,
             )
         };
+        if side == Side::HoldBacking && forward < 0. {
+            trim.hold_backing(parameters, motion, wind);
+        }
+        trim
+    }
+}
+impl DriveTrim {
+    pub(crate) fn hold_backing(
+        &mut self,
+        parameters: BoatParameters,
+        motion: BoatMotion,
+        wind: Vector,
+    ) {
         let angle = motion.sail_angle_rad;
-        if side == Side::HoldBacking
-            && forward < 0.0
-            && let Some(target) = trim.angle_rad
+        if let Some(target) = self.angle_rad
             && target * angle < 0.0
             && (-wind).to_angle().abs() < PI - 2.0 * parameters.max_sail_angle_rad
             && flat_plate_force(
@@ -387,12 +482,10 @@ impl DinghyBacking {
             )
             .x < 0.0
         {
-            trim.angle_rad = Some(-target);
+            self.angle_rad = Some(-target);
         }
-        trim
     }
-}
-impl DriveTrim {
+
     pub(crate) fn cap(
         &mut self,
         parameters: BoatParameters,
