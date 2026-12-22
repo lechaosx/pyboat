@@ -17,9 +17,9 @@ use futures_util::{
     stream::{FuturesUnordered, StreamExt},
 };
 use game::{
-    OCEAN_WAVE_BAND_COUNT, OCEAN_WAVE_DIRECTIONS, celestial_lighting, celestial_orbit, moon_phase,
-    procedural_world_environment_interpolated, scalar_field_time_coordinates_interpolated,
-    vector_field_time_coordinates_interpolated, world_celestial_conditions,
+    OCEAN_WAVE_BAND_COUNT, OCEAN_WAVE_DIRECTIONS, celestial_orbit,
+    scalar_field_time_coordinates_interpolated, vector_field_time_coordinates_interpolated,
+    world_celestial_conditions,
 };
 use protocol::{ServerMessage, decode_server_message_with_leave_support, encode_client_message};
 use rapier2d_f64::glamx::Vec2 as Vector;
@@ -46,10 +46,9 @@ use crate::{
     append_reliable_server_message_chunk, baked_surface_sizes, bounded_canvas_dimensions,
     cloud_noise_time_uniforms, disconnect_and_clear_pending_snapshot, field_grids,
     gameplay_view_height_m, noise_time_uniform, ocean_wave_uniforms, queue_latest_snapshot,
-    requeue_failed_viewport, sample_view_cloud_state, sample_world_geometry, scale_bar,
-    scene_render_size, seasonal_phase_factors, surface_height_texture, view_width_m,
-    viewport_interest_radius_m, visual_pixel_footprint_m, wave_tile_uniforms,
-    webtransport_server_url, zoom_view_height_m,
+    requeue_failed_viewport, sample_view_cloud_state, scale_bar, scene_render_size,
+    seasonal_phase_factors, surface_height_texture, view_width_m, viewport_interest_radius_m,
+    visual_pixel_footprint_m, wave_tile_uniforms, webtransport_server_url, zoom_view_height_m,
 };
 
 #[wasm_bindgen(
@@ -202,7 +201,9 @@ pub fn adapting_field_texels() -> Vec<u32> {
 }
 
 #[cfg(feature = "playground")]
-use crate::PLAYGROUND_STARTUP_SHADER;
+use crate::{PLAYGROUND_STARTUP_SHADER, sample_world_geometry};
+#[cfg(feature = "playground")]
+use game::{celestial_lighting, moon_phase, procedural_world_environment_interpolated};
 
 const MAXIMUM_PENDING_DATAGRAMS: usize = 15;
 const MAXIMUM_CONCURRENT_RELIABLE_RECEIVES: usize = 8;
@@ -587,6 +588,7 @@ pub fn playground_diagnostic_shader_source(name: &str) -> Result<String, JsValue
         .ok_or_else(|| JsValue::from_str("unknown playground diagnostic shader"))
 }
 
+#[cfg(feature = "playground")]
 #[wasm_bindgen]
 pub struct PlaygroundWorldGeometrySample {
     raw_x_m: f32,
@@ -597,6 +599,7 @@ pub struct PlaygroundWorldGeometrySample {
     normalized_y: f32,
 }
 
+#[cfg(feature = "playground")]
 #[wasm_bindgen]
 pub struct PlaygroundEnvironmentSample {
     surface_air_temperature_c: f32,
@@ -638,6 +641,7 @@ pub struct PlaygroundEnvironmentSample {
     rogue_crest_excess_m: f32,
 }
 
+#[cfg(feature = "playground")]
 macro_rules! environment_sample_getters {
     ($($name:ident),+ $(,)?) => {
         $(
@@ -652,6 +656,7 @@ macro_rules! environment_sample_getters {
     };
 }
 
+#[cfg(feature = "playground")]
 environment_sample_getters!(
     surface_air_temperature_c,
     wind_x_m_s,
@@ -692,6 +697,7 @@ environment_sample_getters!(
     rogue_crest_excess_m,
 );
 
+#[cfg(feature = "playground")]
 #[wasm_bindgen]
 pub fn sample_playground_environment(
     width_m: f32,
@@ -753,6 +759,7 @@ pub fn sample_playground_environment(
     })
 }
 
+#[cfg(feature = "playground")]
 #[wasm_bindgen]
 pub fn sample_playground_view_cloud_state(
     world_width_m: f32,
@@ -780,6 +787,7 @@ pub fn sample_playground_view_cloud_state(
     ])
 }
 
+#[cfg(feature = "playground")]
 #[wasm_bindgen]
 pub fn sample_playground_world_phases(world_time_seconds: f64) -> Vec<f32> {
     let conditions =
@@ -1024,6 +1032,7 @@ pub fn playground_scene_uniforms(
     })
 }
 
+#[cfg(feature = "playground")]
 #[wasm_bindgen]
 impl PlaygroundWorldGeometrySample {
     #[wasm_bindgen(getter)]
@@ -1057,6 +1066,7 @@ impl PlaygroundWorldGeometrySample {
     }
 }
 
+#[cfg(feature = "playground")]
 #[wasm_bindgen]
 pub fn sample_playground_world_geometry(
     width_m: f32,
@@ -3794,11 +3804,13 @@ fn js_error(error: impl ToString) -> JsValue {
     JsValue::from_str(&error.to_string())
 }
 
+#[cfg(feature = "playground")]
 #[wasm_bindgen]
 #[derive(Default)]
 pub struct PlaygroundSoundScene {
     sampler: crate::sound::SoundSampler,
 }
+#[cfg(feature = "playground")]
 #[wasm_bindgen]
 impl PlaygroundSoundScene {
     #[wasm_bindgen(constructor)]
