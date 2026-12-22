@@ -83,7 +83,7 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: target
-          key: test-${{ hashFiles('Cargo.lock', '.github/workflows/frontend.yml') }}
+          key: test-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.github/workflows/frontend.yml') }}
       # Hosted runners have no graphics card, which most of the capture tool's
       # tests need. All features: some tests exist only with the playground's.
       - run: cargo test --locked --workspace --exclude playground-capture --all-features
