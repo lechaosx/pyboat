@@ -63,9 +63,9 @@ and leaves the way there open. Not all of it is built;
 
 - Steering answers at once and nearby boats move smoothly, without added delay,
   although the server has the final say.
-- How a key or stick turns into "forward" and "turn" stays as it is. What
-  happens after that changes only when playing old and new side by side shows
-  it is better.
+- How a key or stick turns into "forward" and "turn" stays as it is, apart from
+  an adjustable dead zone in the middle of a gamepad stick. What happens after
+  that changes only when playing old and new side by side shows it is better.
 - Players on keyboard, gamepad, touch and mouse can play together.
 - Ramming does damage, and it matters where the hull is hit. Sunk boats leave
   wrecks behind.
