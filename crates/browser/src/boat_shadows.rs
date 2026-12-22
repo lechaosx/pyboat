@@ -29,6 +29,8 @@ pub struct BoatShadowUniforms {
     pub wake: [f32; 4],
 }
 
+/// Compromise: `directions`, the lights' at the view centre, stand for every
+/// boat's, though they vary across wide views and small worlds.
 pub fn boat_shadow_uniforms(
     positions: &[[f32; 3]],
     directions: [[f32; 3]; SHADOW_LIGHTS],

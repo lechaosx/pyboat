@@ -3,7 +3,8 @@
 // camera, then the texel spacing. `scene.environment_field_texels.xy` counts
 // the texels written this frame; lookups clamp to them. A further layer
 // holds the surface gusts' velocity on the same lattice, which only water
-// reads.
+// reads. It is stored whole, weather terms included, because evaluating it per
+// pixel lowers the illumination pass's occupancy.
 // Three later layers hold the cumulus and deck drivers and the ground-sky
 // bounce conditions on the cloud weather lattice, which
 // `scene.cloud_weather_grid_m` places the same way. Layers are rgba32float

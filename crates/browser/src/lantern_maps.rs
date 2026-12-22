@@ -9,6 +9,8 @@ const COLUMNS: u32 = 16;
 const CELLS: u32 = 16;
 pub(crate) const SHADOW_TEXELS: u32 = 96;
 
+/// Compromise: every lit boat keeps its lantern's full light and shadows, so a
+/// full match of them may now and then miss a frame.
 pub(crate) struct LanternMaps {
     atlas: wgpu::TextureView,
     sampler: wgpu::Sampler,

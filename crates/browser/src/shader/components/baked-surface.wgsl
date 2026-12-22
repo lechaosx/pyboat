@@ -268,6 +268,8 @@ fn scene_surface_at(
     }
     let cell = baked_surface_cell(position_m);
     if !cell.valid {
+        // Compromise: composed directly, here and in the lab, sand beds lose
+        // their ripples, which only the bake holds.
         let terrain = procedural_terrain_sample_with_climate_from_circle(
             position_m,
             circle_position,

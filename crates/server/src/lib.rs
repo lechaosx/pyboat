@@ -37,6 +37,9 @@ const PHYSICS_BUBBLE_RADIUS_M: f64 = 8.0;
 const DEFAULT_VISIBILITY_RADIUS_M: f64 = 24.0;
 const MAX_PENDING_INPUT_COMMANDS: usize = 15;
 const MAX_PENDING_CONNECTION_EVENTS: usize = 256;
+// Counts wrecks until they founder. A view of any size takes in every boat it
+// covers, so only this count bounds the simulation, the snapshots and what
+// clients draw.
 const MAX_MATCH_BOATS: usize = 64;
 const MAX_ACTIVE_SESSIONS: usize = MAX_MATCH_BOATS;
 const MAX_PENDING_CONNECTION_MESSAGES: usize = 16;

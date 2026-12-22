@@ -88,9 +88,9 @@ const WAVE_GRID_TEXELS_PER_WAVELENGTH: f64 = 10.0;
 /// The game's 15 m view takes the finest lattice; a finer one would add only
 /// the shortest band.
 const WAVE_GRID_SPACING_M: f64 = 1.0 / 16.0;
-/// Cloud shadow rims span at least the disc's penumbra, about 9 m under the
-/// lowest cumulus seen from sea level, so these texels put two or more across
-/// the narrowest rim.
+/// The disc's penumbra is about 9 m wide under the lowest cumulus seen from sea
+/// level, and the sharpest rims, those of thick cumulus, span about 0.9 of it,
+/// so these texels put two across the narrowest rim.
 const CLOUD_SHADOW_SPACING_M: f64 = 4.0;
 /// The broad landform's island octaves run from 1536 m down to 96 m. Over a
 /// rugged island with 320 m peaks (seed 0x5eed around (-10000, 2000) m),

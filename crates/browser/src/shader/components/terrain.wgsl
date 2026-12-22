@@ -732,7 +732,9 @@ fn broad_landform_elevation_m(position_m: vec2<f32>) -> f32 {
 // Each slope takes an isotropic sky's view factor (1 + n_z) / 2 and Lambert's
 // max(n.l, 0), so the pixel takes their means: n_z of the mean squared slope,
 // and the clamped cosine's expectation over the unresolved slopes taken as
-// normal. These are physical; compromises leave out light that surrounding
+// normal. These are physical, and the slopes are the terrain's own,
+// unexaggerated, so the shading agrees with the landform shadows and the
+// perspective; compromises leave out light that surrounding
 // ground reflects onto a slope, which darkens slopes facing away from the sky
 // by at most the ground's albedo of the sky light they miss, and the
 // unresolved slopes' shadowing and masking of each other.
@@ -1942,7 +1944,8 @@ fn sea_ice_surface(
     let slab_shading_hash = hash32(slab_hash);
     let slab_tone = visual_hash_unit(hash32(slab_shading_hash));
     let slab_tilt = 0.025 * (2.0 * visual_hash_unit_pair(slab_shading_hash) - 1.0);
-    // The bedrock tint under frozen water is the compromise recorded in PRODUCT.md.
+    // Compromise: the bedrock beneath tints frozen water, which stands in for
+    // landfast and grounded ice and keeps shallows readable under the ice.
     let shallow = smoothstep(-120.0, -3.0, bedrock_elevation_m);
     let shore = smoothstep(-18.0, -1.0, bedrock_elevation_m);
     let compactness = smoothstep(0.50, 0.90, cover);

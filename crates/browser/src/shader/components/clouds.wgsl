@@ -501,7 +501,8 @@ fn deck_transmittance(rays: CloudShadowRays, deck: vec4<f32>, grid_shortest_m: f
     return select(1.0, mix(mean, detailed, resolved), cover > 0.0);
 }
 
-// Thin ice-cloud veils in moist upper air.
+// Thin ice-cloud veils in moist upper air. Compromise: they dim only the
+// lights' beams; the sky's diffuse light takes the deck and the stratus alone.
 fn cirrus_transmittance(rays: CloudShadowRays, deck: vec4<f32>, grid_shortest_m: f32) -> f32 {
     let cover = deck.w;
     if cover <= 0.0 && !EVALUATE_ALL_BRANCHES {

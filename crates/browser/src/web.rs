@@ -2383,6 +2383,8 @@ impl Renderer {
         let vector_time =
             vector_field_time_coordinates_interpolated(world_geometry, tick, tick_fraction);
         let cloud_time = view_cloud_state.cloud_time_coordinates;
+        // Compromise: the shaders take the clouds' displacement as f32, whose
+        // steps coarsen as it grows over a long uninterrupted session.
         let view_cloud_motion_m = [
             self.cloud_motion.low_offset_m[0] as f32,
             self.cloud_motion.low_offset_m[1] as f32,

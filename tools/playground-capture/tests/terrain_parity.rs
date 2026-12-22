@@ -222,8 +222,8 @@ fn night_vision_transitions_from_color_to_rod_sensitivity() {
             |pixel: &[u8]| pixel[..3].iter().max().unwrap() - pixel[..3].iter().min().unwrap();
         assert!(spread(&cones) > spread(&mesopic));
         assert!(spread(&mesopic) > spread(&rods));
-        // Rod-dominated colours approach achromatic continuously
-        // (ARCHITECTURE.md), so a primary keeps a trace of its cone colour.
+        // Rod-dominated colours approach grey continuously, so a primary
+        // keeps a trace of its cone colour.
         assert!(spread(&rods) <= 1, "{rods:?}");
     }
     assert!(

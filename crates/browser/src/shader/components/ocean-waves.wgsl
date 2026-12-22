@@ -405,9 +405,11 @@ fn cox_munk_slope_variance(wind_speed_m_s: f32) -> vec2<f32> {
 // they span and taken to wavenumbers by fresh water's capillary-gravity
 // dispersion. Ring waves are 2-10 cm long, too short for the game's views to
 // resolve, so they stay unresolved.
-// Compromises: one shower on one tank, beyond 50 mm/h by extrapolation; and
+// Compromises: one shower on one tank, beyond 50 mm/h by extrapolation;
 // the spectra end at 16 Hz, where their power-law continuation to 32 Hz
-// would add 39% more slope.
+// would add 39% more slope; and rain's damping of short wind waves is left
+// out, as laboratory measurements at high rates disagree on how it grows with
+// the rate and field evidence is thin.
 const RING_WAVE_HEIGHT_VARIANCE_M2: f32 = 2.0e-8;
 const RING_WAVE_MEAN_SQUARED_WAVENUMBER_PER_M2: f32 = 3.1e4;
 

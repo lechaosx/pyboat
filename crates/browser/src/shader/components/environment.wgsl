@@ -2246,8 +2246,9 @@ fn cloud_weather_from_atmosphere_and_upper_air(
     // which follows the open ocean's seasons and daily cycle, though the
     // instability that organises them into cumulus is the land's air's, as
     // `land_convection` takes it. Compromise: only rendered cumulus take this
-    // lift, so afternoon land has no thermal low cloud or showers;
-    // ARCHITECTURE.md records why.
+    // lift, so afternoon land has no thermal low cloud or showers; in the
+    // weather it would overcast almost every afternoon island and rain heavily
+    // on it.
     let diurnal_departure_c = 0.5 * atmosphere.climate.diurnal_temperature_range_c
         * atmosphere.climate.diurnal_temperature_factor;
     let daily_mean_air_temperature_c = air_temperature_c

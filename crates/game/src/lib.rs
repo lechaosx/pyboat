@@ -4922,8 +4922,9 @@ fn land_sheltered_wind(
 }
 
 // lowbias32 by Chris Wellons (github.com/skeeto/hash-prospector, public
-// domain): a 32-bit integer hash with low avalanche bias. Keep synchronized with
-// `hash32` in `crates/browser/src/shader/components/noise.wgsl`.
+// domain): a 32-bit integer hash with low avalanche bias, as WGSL has no 64-bit
+// integers. Keep synchronized with `hash32` in
+// `crates/browser/src/shader/components/noise.wgsl`.
 fn hash32(mut value: u32) -> u32 {
     value ^= value >> 16;
     value = value.wrapping_mul(0x7feb_352d);

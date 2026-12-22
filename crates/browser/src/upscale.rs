@@ -3,7 +3,9 @@ use std::borrow::Cow;
 use crate::UPSCALE_SHADER;
 
 /// Spatial upscale from a scene rendered below the output size. Both filters
-/// preserve the source encoding through non-sRGB views of `format`.
+/// preserve the source encoding through non-sRGB views of `format`. They keep
+/// no history, which would leave ghosts, and need no optional GPU feature, so
+/// they run on mobile WebGPU.
 pub struct Upscaler {
     format: wgpu::TextureFormat,
     layout: wgpu::BindGroupLayout,
