@@ -2925,7 +2925,17 @@ enum ConnectionStatus {
     Connecting,
     Open,
     Error,
+    Incompatible,
     Closed,
+}
+
+impl From<protocol::ProtocolError> for ConnectionStatus {
+    fn from(error: protocol::ProtocolError) -> Self {
+        match error {
+            protocol::ProtocolError::UnsupportedVersion(_) => Self::Incompatible,
+            _ => Self::Error,
+        }
+    }
 }
 
 #[wasm_bindgen]
@@ -3233,7 +3243,9 @@ impl BrowserGame {
     pub fn session_state(&self) -> String {
         match self.connection_status.get() {
             ConnectionStatus::Connecting => "connecting",
-            ConnectionStatus::Error | ConnectionStatus::Closed => "disconnected",
+            ConnectionStatus::Error | ConnectionStatus::Incompatible | ConnectionStatus::Closed => {
+                "disconnected"
+            }
             ConnectionStatus::Open if !self.world_presented => "loading",
             ConnectionStatus::Open if self.joining => "joining",
             ConnectionStatus::Open if self.leaving => "leaving",
@@ -3244,6 +3256,11 @@ impl BrowserGame {
             },
         }
         .into()
+    }
+
+    /// Whether only a newer page or server can end the disconnection.
+    pub fn needs_reload(&self) -> bool {
+        self.connection_status.get() == ConnectionStatus::Incompatible
     }
 
     pub fn join(&mut self, nickname: String) -> Result<(), JsValue> {
@@ -3387,6 +3404,7 @@ impl BrowserGame {
                 .borrow()
                 .clone()
                 .unwrap_or_else(|| "Could not connect. Choose Reconnect to try again.".into()),
+            ConnectionStatus::Incompatible => "This page and the server run different versions of the game. Reload the page. If you still see this, the server is waiting for an update, so try again later.".into(),
             ConnectionStatus::Closed => self
                 .close_notice
                 .borrow()
@@ -3476,20 +3494,19 @@ fn receive_datagrams(
 ) {
     spawn_local(async move {
         while let Ok(message) = session.recv_datagram().await {
-            if accept_server_message(
+            if let Err(error) = accept_server_message(
                 &message,
                 &protocol_client,
                 &pending_snapshot,
                 &connection_status,
-            )
-            .is_err()
-            {
+            ) {
                 fail_protocol(
                     &session,
                     &protocol_client,
                     &pending_snapshot,
                     &connection_status,
                     &transport,
+                    error.into(),
                 );
                 break;
             }
@@ -3545,24 +3562,24 @@ fn receive_reliable_messages(
                         &pending_snapshot,
                         &connection_status,
                         &transport,
+                        ConnectionStatus::Error,
                     );
                     break;
                 }
             };
-            if accept_server_message(
+            if let Err(error) = accept_server_message(
                 &message,
                 &protocol_client,
                 &pending_snapshot,
                 &connection_status,
-            )
-            .is_err()
-            {
+            ) {
                 fail_protocol(
                     &session,
                     &protocol_client,
                     &pending_snapshot,
                     &connection_status,
                     &transport,
+                    error.into(),
                 );
                 break;
             }
@@ -3628,6 +3645,7 @@ fn fail_protocol(
     pending_snapshot: &RefCell<Option<ServerMessage>>,
     connection_status: &Cell<ConnectionStatus>,
     transport: &RefCell<Option<Session>>,
+    failure: ConnectionStatus,
 ) {
     if connection_status.get() != ConnectionStatus::Open {
         return;
@@ -3636,7 +3654,7 @@ fn fail_protocol(
         &mut protocol_client.borrow_mut(),
         &mut pending_snapshot.borrow_mut(),
     );
-    connection_status.set(ConnectionStatus::Error);
+    connection_status.set(failure);
     transport.borrow_mut().take();
     session.close(1, "Protocol error");
 }
@@ -3675,7 +3693,7 @@ fn watch_connection_close(
                 "Connection lost. Choose Reconnect to try again.",
             )));
         }
-        if connection_status.get() != ConnectionStatus::Error {
+        if connection_status.get() == ConnectionStatus::Open {
             connection_status.set(ConnectionStatus::Closed);
         }
     });

@@ -55,7 +55,7 @@ Keep the generated nickname or choose your own, then Join. Until then you can
 follow any player. Escape or the corner button opens the menu during play, where
 you can leave the boat; it stays at sea as a wreck for a few minutes and then
 sinks. If you sink or lose the connection, the menu says why and lets you join
-again.
+again, or reload the page if its version differs from the server's.
 
 The gear opens Settings, before joining and during play. Presets set the visual
 detail, and each part of it can be changed on its own. Touch screens start with
