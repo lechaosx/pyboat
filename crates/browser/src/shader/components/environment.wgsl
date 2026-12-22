@@ -427,14 +427,6 @@ fn procedural_pressure_sample_with_surface_gust(position_m: vec2<f32>) -> Pressu
     return procedural_pressure_sample_filtered(position_m, 0.0);
 }
 
-fn pressure_at(position_m: vec2<f32>) -> vec3<f32> {
-    let pressure = procedural_pressure_sample_without_surface_gust(position_m);
-    return vec3<f32>(
-        1013.25 + pressure.departure_hpa,
-        pressure.gradient_m_s / 6000.0,
-    );
-}
-
 // Mirror the slab turning of `cross_isobar_turning` and the pressure scale of
 // `pressure_hpa_per_potential_m2_s` in crates/game/src/lib.rs, which record
 // their sources.
@@ -519,26 +511,6 @@ fn resolved_surface_wind_m_s_at(position_m: vec2<f32>) -> vec2<f32> {
     );
 }
 
-fn surface_wind_m_s_at(position_m: vec2<f32>) -> vec2<f32> {
-    let pressure = procedural_pressure_sample_with_surface_gust(position_m);
-    let resolved_surface_wind_m_s = wind_from_pressure_gradient(
-        pressure.gradient_m_s / 6000.0,
-        surface_latitude_degrees_at(position_m),
-    );
-    let upper_wind_m_s = upper_wind_m_s_at(position_m);
-    return resolved_surface_wind_m_s
-        + surface_gust_velocity_m_s_at(
-            position_m,
-            pressure,
-            resolved_surface_wind_m_s,
-            upper_wind_m_s,
-        );
-}
-
-fn surface_wind_m_s() -> vec2<f32> {
-    return surface_wind_m_s_at(surface_position_m);
-}
-
 fn upper_wind_m_s_from_atmosphere(
     position_m: vec2<f32>,
     atmosphere: SurfaceAtmosphereSample,
@@ -556,10 +528,6 @@ fn upper_wind_m_s_at(position_m: vec2<f32>) -> vec2<f32> {
         position_m,
         surface_atmosphere_sample_at(position_m),
     );
-}
-
-fn upper_wind_m_s() -> vec2<f32> {
-    return upper_wind_m_s_at(surface_position_m);
 }
 
 fn surface_latitude_phase_degrees_at(position_m: vec2<f32>) -> f32 {
@@ -728,28 +696,12 @@ fn surface_seasonal_latitude_factor_at(position_m: vec2<f32>) -> f32 {
     return select(magnitude, -magnitude, latitude < 0.0);
 }
 
-fn surface_seasonal_latitude_factor() -> f32 {
-    return surface_seasonal_latitude_factor_at(surface_position_m);
-}
-
-fn surface_polar_fraction_at(position_m: vec2<f32>) -> f32 {
-    return pow(clamp(abs(surface_latitude_degrees_at(position_m)) / 90.0, 0.0, 1.0), 1.5);
-}
-
 fn surface_annual_mean_air_temperature_c_at(position_m: vec2<f32>) -> f32 {
     return climate_latitude_curve(CLIMATE_ANNUAL_MEAN_C, surface_latitude_degrees_at(position_m)).x;
 }
 
 fn surface_annual_mean_air_temperature_c() -> f32 {
     return surface_annual_mean_air_temperature_c_at(surface_position_m);
-}
-
-fn surface_seasonal_temperature_range_c_at(position_m: vec2<f32>) -> f32 {
-    return climate_latitude_curve(CLIMATE_SEASONAL_RANGE_C, surface_latitude_degrees_at(position_m)).x;
-}
-
-fn surface_seasonal_temperature_range_c() -> f32 {
-    return surface_seasonal_temperature_range_c_at(surface_position_m);
 }
 
 // Mirrors `daylight_harmonic` in crates/game/src/lib.rs.
@@ -870,13 +822,6 @@ fn surface_glide_conditions(
     let temperature_gradient = atmosphere.temperature_anomaly.gradient
         + climate_temperature_gradient;
     return vec2<f32>(-dot(resolved_wind_m_s, temperature_gradient), length(temperature_gradient));
-}
-
-fn surface_air_temperature_anomaly_c_at(position_m: vec2<f32>) -> f32 {
-    return surface_air_temperature_anomaly_c_from_climate(
-        position_m,
-        surface_climate_sample_at(position_m),
-    );
 }
 
 fn surface_air_temperature_anomaly_c_from_climate(
@@ -1054,24 +999,6 @@ fn surface_atmosphere_sample_from_noise(
         water_vapor.value,
         water_vapor.broad_value,
         climate,
-    );
-}
-
-fn upper_air_temperature_500_hpa_c_at(position_m: vec2<f32>) -> f32 {
-    return upper_air_temperature_500_hpa_c_from_anomaly(
-        position_m,
-        surface_air_temperature_anomaly_c_at(position_m),
-    );
-}
-
-fn upper_air_temperature_500_hpa_c_from_anomaly(
-    position_m: vec2<f32>,
-    surface_anomaly_c: f32,
-) -> f32 {
-    return upper_air_temperature_500_hpa_c_from_atmosphere(
-        position_m,
-        surface_anomaly_c,
-        surface_climate_sample_at(position_m),
     );
 }
 
@@ -1389,15 +1316,6 @@ fn liquid_precipitation_share(air_temperature_c: f32) -> f32 {
     return smoothstep(-1.0, 2.0, air_temperature_c);
 }
 
-fn surface_water_vapor_g_kg_at(position_m: vec2<f32>) -> f32 {
-    let climate = surface_climate_sample_at(position_m);
-    return surface_water_vapor_g_kg_from_climate(
-        position_m,
-        surface_air_temperature_anomaly_c_from_climate(position_m, climate),
-        climate,
-    );
-}
-
 fn surface_water_vapor_g_kg_from_climate(
     position_m: vec2<f32>,
     temperature_anomaly_c: f32,
@@ -1470,10 +1388,6 @@ fn surface_water_vapor_field_from_noise(
     );
 }
 
-fn surface_water_vapor_g_kg() -> f32 {
-    return surface_water_vapor_g_kg_at(surface_position_m);
-}
-
 fn surface_current_air_temperature_c_from_atmosphere(
     surface_anomaly_c: f32,
     climate: SurfaceClimateSample,
@@ -1536,17 +1450,6 @@ fn surface_air_anomalies_c(climate: SurfaceClimateSample, air_mass_anomaly_c: f3
     );
 }
 
-fn ground_temperature_c_from_anomaly(
-    elevation_m: f32,
-    temperature_anomaly_c: f32,
-) -> f32 {
-    return ground_temperature_c_from_fields(
-        elevation_m,
-        temperature_anomaly_c,
-        surface_climate_sample_at(surface_position_m),
-    );
-}
-
 fn ground_temperature_c_from_fields(
     elevation_m: f32,
     temperature_anomaly_c: f32,
@@ -1560,13 +1463,6 @@ fn ground_temperature_c_from_fields(
     return sea_level_temperature
         + 0.25 * temperature_anomaly_c
         - 0.0065 * max(elevation_m, 0.0);
-}
-
-fn ground_temperature_c(elevation_m: f32) -> f32 {
-    return ground_temperature_c_from_anomaly(
-        elevation_m,
-        surface_air_temperature_anomaly_c_at(surface_position_m),
-    );
 }
 
 fn water_temperature_c() -> f32 {
@@ -1597,14 +1493,6 @@ fn climate_moisture_support_from_water_vapor(
     let relative_humidity = water_vapor_g_kg
         / water_vapor_saturation_capacity_g_kg(air_temperature_c, pressure_hpa);
     return smoothstep(0.45, 0.95, relative_humidity);
-}
-
-fn climate_moisture_support(air_temperature_c: f32) -> f32 {
-    return climate_moisture_support_from_water_vapor(
-        air_temperature_c,
-        SEA_LEVEL_PRESSURE_HPA,
-        surface_water_vapor_g_kg(),
-    );
 }
 
 fn seasonal_snow_cover_from_fields(
@@ -1732,15 +1620,6 @@ fn vegetation_dormancy_from_anomaly(
         -2.0,
         8.0,
         ground_temperature_c_from_fields(elevation_m, temperature_anomaly_c, climate),
-    );
-}
-
-fn vegetation_dormancy(elevation_m: f32) -> f32 {
-    let climate = surface_climate_sample_at(surface_position_m);
-    return vegetation_dormancy_from_anomaly(
-        elevation_m,
-        surface_air_temperature_anomaly_c_from_climate(surface_position_m, climate),
-        climate,
     );
 }
 
@@ -2404,22 +2283,6 @@ fn surface_gust_velocity_m_s_from_weather(
         gust_velocity_m_s += convective_gust_speed_m_s * normalize(upper_wind_m_s);
     }
     return gust_signal * gust_velocity_m_s;
-}
-
-fn relative_humidity() -> f32 {
-    return surface_cloud_weather.relative_humidity;
-}
-
-fn low_cloud_coverage() -> f32 {
-    return surface_cloud_weather.low_coverage;
-}
-
-fn rain_intensity() -> f32 {
-    return surface_cloud_weather.rain;
-}
-
-fn wind_shear_amount() -> f32 {
-    return smoothstep(4.0, 15.0, length(upper_wind_m_s() - surface_wind_m_s()));
 }
 
 fn production_tuning() -> SceneTuning {

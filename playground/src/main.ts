@@ -1587,15 +1587,6 @@ function renderResourcesForFrame(): RenderResources {
 await showStartupPhase("Starting renderer…");
 statusElement.classList.add("ready");
 
-function splitSeed(value: string): [number, number] {
-  try {
-    const seed = BigInt(value);
-    return [Number(seed & 0xffff_ffffn), Number((seed >> 32n) & 0xffff_ffffn)];
-  } catch {
-    return [0x5eed, 0];
-  }
-}
-
 type WorldCenterDiagnostics = {
   surfaceAirTemperatureC: number;
   surfaceWind: [number, number];
@@ -1851,8 +1842,7 @@ function updateUniforms(
   }, state.diagnostic !== "scene");
   const visible = (value: boolean): number => Number(value);
   const [worldTick, worldTickFraction] = splitTick(worldTimeSeconds);
-  const [seedLow, seedHigh] = splitSeed(state.seed);
-  const seed = (BigInt(seedHigh) << 32n) | BigInt(seedLow);
+  const seed = parsedSeed();
   const viewCloud = sample_playground_view_cloud_state(
     state.worldWidthM,
     state.worldHeightM,

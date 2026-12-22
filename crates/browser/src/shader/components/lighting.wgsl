@@ -228,19 +228,6 @@ fn sun_amount_at_horizon_with_eclipse_for_direction(
         * clear_sky_beam_transmittance(elevation, air_column);
 }
 
-fn sun_amount_at_horizon_with_eclipse(
-    horizon_z: f32,
-    air_column: f32,
-    eclipse_fraction: f32,
-) -> f32 {
-    return sun_amount_at_horizon_with_eclipse_for_direction(
-        horizon_z,
-        air_column,
-        eclipse_fraction,
-        sun_direction(),
-    );
-}
-
 fn celestial_receiver_light_for_directions(
     position_m: vec2<f32>,
     height_m: f32,

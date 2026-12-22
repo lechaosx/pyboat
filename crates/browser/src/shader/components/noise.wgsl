@@ -551,18 +551,6 @@ fn terrain_simplex_noise_value_4d_from_circle(
     )));
 }
 
-fn terrain_simplex_noise_4d(
-    key: u32,
-    position_m: vec2<f32>,
-    wavelength_m: f32,
-) -> TerrainNoiseSample {
-    return terrain_simplex_noise_4d_from_circle(
-        key,
-        periodic_noise_circle_position(position_m),
-        wavelength_m,
-    );
-}
-
 fn terrain_simplex_fractal_sample_from_circle(
     field: u32,
     position_m: vec2<f32>,
@@ -853,23 +841,6 @@ fn spatiotemporal_fractal_value_with_broad(
     return vec2<f32>(value / amplitude_sum, broad);
 }
 
-fn spatial_weather_fractal_sample(
-    field: u32,
-    position_m: vec2<f32>,
-    initial_wavelength_m: f32,
-    octave_count: u32,
-    circle_octave_count: u32,
-) -> TerrainNoiseSample {
-    return spatial_weather_fractal_sample_from_circle(
-        field,
-        position_m,
-        periodic_noise_circle_position(position_m),
-        initial_wavelength_m,
-        octave_count,
-        circle_octave_count,
-    );
-}
-
 fn spatial_weather_fractal_sample_from_circle(
     field: u32,
     position_m: vec2<f32>,
@@ -903,23 +874,6 @@ fn spatial_weather_fractal_sample_from_circle(
     sample.value /= amplitude_sum;
     sample.gradient /= amplitude_sum;
     return sample;
-}
-
-fn spatial_weather_fractal(
-    field: u32,
-    position_m: vec2<f32>,
-    initial_wavelength_m: f32,
-    octave_count: u32,
-    circle_octave_count: u32,
-) -> f32 {
-    return spatial_weather_fractal_from_circle(
-        field,
-        position_m,
-        periodic_noise_circle_position(position_m),
-        initial_wavelength_m,
-        octave_count,
-        circle_octave_count,
-    );
 }
 
 fn spatial_weather_fractal_from_circle(

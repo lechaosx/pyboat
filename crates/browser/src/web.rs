@@ -19,8 +19,7 @@ use futures_util::{
 use game::{
     OCEAN_WAVE_BAND_COUNT, OCEAN_WAVE_DIRECTIONS, celestial_lighting, celestial_orbit, moon_phase,
     procedural_world_environment_interpolated, scalar_field_time_coordinates_interpolated,
-    vector_field_time_coordinates_interpolated, weather_climate_conditions,
-    world_celestial_conditions,
+    vector_field_time_coordinates_interpolated, world_celestial_conditions,
 };
 use protocol::{ServerMessage, decode_server_message_with_leave_support, encode_client_message};
 use rapier2d_f64::glamx::Vec2 as Vector;
@@ -600,25 +599,6 @@ pub struct PlaygroundWorldGeometrySample {
 
 #[wasm_bindgen]
 pub struct PlaygroundEnvironmentSample {
-    geographic_latitude_degrees: f32,
-    season_phase: f32,
-    day_phase: f32,
-    moon_phase: f32,
-    annual_mean_air_temperature_c: f32,
-    seasonal_temperature_range_c: f32,
-    diurnal_temperature_range_c: f32,
-    pressure_hpa: f32,
-    pressure_gradient_x_hpa_per_m: f32,
-    pressure_gradient_y_hpa_per_m: f32,
-    synoptic_pressure_gradient_x_hpa_per_m: f32,
-    synoptic_pressure_gradient_y_hpa_per_m: f32,
-    surface_air_temperature_anomaly_c: f32,
-    air_temperature_500_hpa_c: f32,
-    temperature_gradient_x_c_per_m: f32,
-    temperature_gradient_y_c_per_m: f32,
-    water_vapor_g_kg: f32,
-    reference_tidal_range_m: f32,
-    tidal_phase_offset: f32,
     surface_air_temperature_c: f32,
     wind_x_m_s: f32,
     wind_y_m_s: f32,
@@ -673,25 +653,6 @@ macro_rules! environment_sample_getters {
 }
 
 environment_sample_getters!(
-    geographic_latitude_degrees,
-    season_phase,
-    day_phase,
-    moon_phase,
-    annual_mean_air_temperature_c,
-    seasonal_temperature_range_c,
-    diurnal_temperature_range_c,
-    pressure_hpa,
-    pressure_gradient_x_hpa_per_m,
-    pressure_gradient_y_hpa_per_m,
-    synoptic_pressure_gradient_x_hpa_per_m,
-    synoptic_pressure_gradient_y_hpa_per_m,
-    surface_air_temperature_anomaly_c,
-    air_temperature_500_hpa_c,
-    temperature_gradient_x_c_per_m,
-    temperature_gradient_y_c_per_m,
-    water_vapor_g_kg,
-    reference_tidal_range_m,
-    tidal_phase_offset,
     surface_air_temperature_c,
     wind_x_m_s,
     wind_y_m_s,
@@ -750,35 +711,8 @@ pub fn sample_playground_environment(
         tick_fraction,
         Vector::new(center_x_m, center_y_m),
     );
-    let primary = sample.weather.primary;
     let lighting = celestial_lighting(sample.celestial);
     Ok(PlaygroundEnvironmentSample {
-        geographic_latitude_degrees: sample.celestial.geographic_latitude_degrees,
-        season_phase: sample.celestial.season_phase,
-        day_phase: sample.celestial.day_phase,
-        moon_phase: moon_phase(sample.celestial),
-        annual_mean_air_temperature_c: sample.climate.annual_mean_air_temperature_c,
-        seasonal_temperature_range_c: sample.climate.seasonal_temperature_range_c,
-        diurnal_temperature_range_c: weather_climate_conditions(
-            sample.celestial.geographic_latitude_degrees,
-        )
-        .diurnal_temperature_range_c,
-        pressure_hpa: primary.pressure_hpa,
-        pressure_gradient_x_hpa_per_m: primary.pressure_potential_gradient_hpa_per_m.x,
-        pressure_gradient_y_hpa_per_m: primary.pressure_potential_gradient_hpa_per_m.y,
-        synoptic_pressure_gradient_x_hpa_per_m: primary
-            .synoptic_pressure_potential_gradient_hpa_per_m
-            .x,
-        synoptic_pressure_gradient_y_hpa_per_m: primary
-            .synoptic_pressure_potential_gradient_hpa_per_m
-            .y,
-        surface_air_temperature_anomaly_c: primary.surface_air_temperature_anomaly_c,
-        air_temperature_500_hpa_c: primary.air_temperature_500_hpa_c,
-        temperature_gradient_x_c_per_m: primary.local_temperature_gradient_c_per_m.x,
-        temperature_gradient_y_c_per_m: primary.local_temperature_gradient_c_per_m.y,
-        water_vapor_g_kg: primary.water_vapor_g_kg,
-        reference_tidal_range_m: sample.tide.reference_range_m,
-        tidal_phase_offset: sample.tide.phase_offset,
         surface_air_temperature_c: sample.weather.surface_air_temperature_c,
         wind_x_m_s: sample.weather.wind_velocity_m_s.x,
         wind_y_m_s: sample.weather.wind_velocity_m_s.y,

@@ -6,10 +6,7 @@
     "browser": "*"
   },
   "scripts": {
-    "check": "tsc --noEmit -p tsconfig.json",
-    "dev": "npm --prefix .. run dev",
-    "build": "npm --prefix .. run build",
-    "preview": "npm --prefix ../web run preview"
+    "check": "tsc --noEmit -p tsconfig.json"
   },
   "devDependencies": {
     "typescript": "^7.0.2"
