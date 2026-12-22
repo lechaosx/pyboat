@@ -74,3 +74,9 @@ frames run long).
 [AGENTS.md](AGENTS.md) says how to check and document a change,
 [ARCHITECTURE.md](ARCHITECTURE.md) describes the solutions the code shares, and
 the [capture tool](tools/playground-capture/README.md) makes images and timings.
+
+## License
+
+Copyright (C) 2026 Drahomír Dlabaja. [AGPL-3.0-only](LICENSE): whoever lets others
+play a changed version must offer those players its source. Parts taken from other
+projects keep the license named beside them.
