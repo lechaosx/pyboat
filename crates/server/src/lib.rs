@@ -46,6 +46,9 @@ const MAX_CATCH_UP: Duration =
 // which a connection hiccup leaves behind. A page that draws slowly also leaves
 // several waiting, but only until its next frame, at most 0.25 s later.
 const STANDING_DELAY_TICKS: u64 = TICKS_PER_SECOND / 2;
+// A page sends a command every tick while it runs. One that has gone quiet for
+// this long is hidden, frozen or cut off, and its last order no longer counts.
+const ORDER_LAPSE_TICKS: u64 = TICKS_PER_SECOND;
 const MAX_PENDING_CONNECTION_EVENTS: usize = 256;
 // The widest view the game shows: the camera's pan after joining, from the boat
 // watched until then to one that spawned some 100 m away. While sailing the
@@ -265,6 +268,7 @@ struct Player {
     last_received_input: i64,
     pending_inputs: VecDeque<(i64, MotionIntent)>,
     caught_up_tick: u64,
+    last_command_tick: u64,
     health: f32,
     last_hit_tick: Option<u64>,
     wreck: bool,
@@ -466,6 +470,7 @@ impl GameMatch {
             last_received_input: 0,
             pending_inputs: VecDeque::new(),
             caught_up_tick: self.tick,
+            last_command_tick: self.tick,
             health: BOAT_MAX_HEALTH,
             last_hit_tick: None,
             wreck: false,
@@ -540,6 +545,9 @@ impl GameMatch {
             if let Some((sequence, intent)) = player.pending_inputs.pop_front() {
                 player.intent = intent;
                 player.acknowledged_input = sequence;
+                player.last_command_tick = self.tick;
+            } else if self.tick - player.last_command_tick >= ORDER_LAPSE_TICKS {
+                player.intent = MotionIntent::default();
             }
             // One command may wait, so that the next can arrive a little late.
             let waiting = player.pending_inputs.len();
@@ -1196,6 +1204,7 @@ mod tests {
                 last_received_input: 0,
                 pending_inputs: VecDeque::new(),
                 caught_up_tick: 0,
+                last_command_tick: 0,
                 health: BOAT_MAX_HEALTH,
                 last_hit_tick: None,
                 wreck: false,
@@ -1262,6 +1271,7 @@ mod tests {
                     last_received_input: 0,
                     pending_inputs: VecDeque::new(),
                     caught_up_tick: 0,
+                    last_command_tick: 0,
                     health: BOAT_MAX_HEALTH,
                     last_hit_tick: None,
                     wreck: false,
@@ -1923,6 +1933,35 @@ mod tests {
         assert_eq!(newcomer.boat_id.as_deref(), Some("player-65"));
         assert_eq!(game_match.players.len(), MAX_MATCH_BOATS);
         assert_eq!(game_match.players[0].id, "player-2");
+    }
+
+    #[test]
+    fn a_silent_players_order_lapses_after_a_second() {
+        let mut game_match = game_match_with_boats(WorldGeometry::default(), &[Vector::ZERO]);
+        let order = |game_match: &GameMatch| {
+            let ServerMessage::Snapshot { boats, .. } = game_match.snapshot_for("player-1", &[0])
+            else {
+                unreachable!();
+            };
+            [boats[0].forward, boats[0].turn].map(Option::unwrap)
+        };
+        game_match.set_input(
+            "player-1",
+            1,
+            MotionIntent {
+                forward: 1.0,
+                turn: -1.0,
+            },
+        );
+        for _ in 0..TICKS_PER_SECOND / 2 {
+            game_match.advance();
+        }
+        assert_eq!(order(&game_match), [1.0, -1.0]);
+
+        for _ in 0..TICKS_PER_SECOND {
+            game_match.advance();
+        }
+        assert_eq!(order(&game_match), [0.0, 0.0]);
     }
 
     #[test]
