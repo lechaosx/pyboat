@@ -13,7 +13,6 @@
   --muted: #91a9ad;
   --accent: #73c9bf;
   --world: #69bde8;
-  --model: #d9ae66;
   --debug: #e57888;
   --panel-width: 22rem;
 }
@@ -328,7 +327,6 @@ input[type="checkbox"] {
 
 .toggle-control { grid-template-columns: 1rem minmax(0, 1fr) 1.55rem; padding: 0.12rem 0; }
 .toggle-control.no-reset { grid-template-columns: 1rem minmax(0, 1fr); }
-.control-disabled { opacity: 0.42; }
 
 select,
 input[type="text"] { width: 100%; padding: 0.38rem 0.45rem; }

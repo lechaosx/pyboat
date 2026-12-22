@@ -1736,27 +1736,6 @@ impl SharedSimulation {
         [sail, std::array::from_fn(|i| sail[i] + hull[i] + rudder[i])]
     }
 
-    #[cfg(feature = "playground")]
-    pub fn advance_playground_boat(
-        &mut self,
-        environment: Environment,
-        sail_angle_rad: Option<f64>,
-        rudder_angle_rad: f64,
-        exposed_sail_area_m2: f64,
-    ) {
-        self.advance_playground_rig(
-            environment,
-            sail_angle_rad.map(|angle| SurfaceTargets {
-                sail_target_angle_rad: Some(angle),
-                sheet_target_angle_rad: angle,
-                rudder_target_angle_rad: rudder_angle_rad,
-            }),
-            rudder_angle_rad,
-            exposed_sail_area_m2,
-            None,
-        );
-    }
-
     /// The isolated playground rig can release the boom completely or replace
     /// its aerodynamic load with forces from additional sails.
     #[cfg(feature = "playground")]
