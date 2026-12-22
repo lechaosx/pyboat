@@ -72,7 +72,8 @@ const STERN_STRENGTH_MULTIPLIER: f64 = 0.6;
 // shipped, so it founders a fixed time after it is wrecked.
 // Compromise: that time is a gameplay choice, a few minutes in which the wreck
 // stays part of the scene before it frees its place in the match, rather than
-// one derived from a breach and reserve buoyancy. The swamped hull loses all
+// one derived from a breach and reserve buoyancy. In a full match the oldest
+// wreck founders early when a player joins. The swamped hull loses all
 // buoyancy, though a light unballasted wooden boat would float awash. A boat
 // abandoned intact founders on the same clock, and a wreck leaves the match
 // whole on the tick it goes under, without settling lower in view or coming
@@ -148,7 +149,7 @@ impl SessionState {
         }) {
             return;
         }
-        if !game_match.has_player_capacity() {
+        if !game_match.has_player_capacity() && !game_match.founder_oldest_wreck() {
             self.outbound
                 .send_replace(Some(OutboundMessage::Close("Match is full".into())));
             return;
@@ -311,6 +312,17 @@ impl GameMatch {
 
     fn has_player_capacity(&self) -> bool {
         self.players.len() < MAX_MATCH_BOATS
+    }
+
+    fn founder_oldest_wreck(&mut self) -> bool {
+        let oldest = (0..self.players.len())
+            .filter(|&boat| self.players[boat].wreck)
+            .min_by_key(|&boat| self.players[boat].wrecked_tick);
+        if let Some(boat) = oldest {
+            self.players.remove(boat);
+            self.simulation.remove_boat(boat);
+        }
+        oldest.is_some()
     }
 
     fn add_player(&mut self, player_id: String, player_number: u64) {
@@ -1881,6 +1893,28 @@ mod tests {
         session.set_viewport(1, f32::MAX, None);
 
         assert_eq!(session.visible_boats(&game_match), vec![0]);
+    }
+
+    #[test]
+    fn the_oldest_wreck_makes_room_in_a_full_match() {
+        let mut game_match = GameMatch::new(42);
+        let mut next = 1;
+        let mut visitor = session_for("");
+        visitor.boat_id = None;
+        for _ in 0..MAX_MATCH_BOATS {
+            visitor.join(&mut game_match, "Visitor".into(), 1, &mut next);
+            let boat_id = visitor.boat_id.clone().unwrap();
+            visitor.leave_boat(&mut game_match, &boat_id);
+            game_match.tick += 1;
+        }
+
+        let mut newcomer = session_for("");
+        newcomer.boat_id = None;
+        newcomer.join(&mut game_match, "Newcomer".into(), 1, &mut next);
+
+        assert_eq!(newcomer.boat_id.as_deref(), Some("player-65"));
+        assert_eq!(game_match.players.len(), MAX_MATCH_BOATS);
+        assert_eq!(game_match.players[0].id, "player-2");
     }
 
     #[test]
