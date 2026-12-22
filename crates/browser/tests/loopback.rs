@@ -32,7 +32,9 @@ async fn browser_client_predicts_and_reconciles_against_the_real_server() {
     let certificate_hash = identity.certificate_chain().as_slice()[0].hash();
     let endpoint = server::endpoint("127.0.0.1:0".parse().unwrap(), identity).unwrap();
     let address = endpoint.local_addr().unwrap();
-    let server = tokio::spawn(server::serve(endpoint));
+    let server = tokio::spawn(async move {
+        server::serve_until(&endpoint, std::future::pending::<std::io::Result<()>>()).await
+    });
     let client_endpoint = Endpoint::client(
         ClientConfig::builder()
             .with_bind_default()

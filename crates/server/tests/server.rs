@@ -52,11 +52,10 @@ fn start_server() -> TestServer {
 fn start_server_with_world_geometry(world_geometry: WorldGeometry) -> TestServer {
     let (endpoint, certificate_hash) = server_endpoint();
     let address = endpoint.local_addr().unwrap();
-    let task = tokio::spawn(server::serve_with_world_geometry(
-        endpoint,
-        world_geometry,
-        MATCH_SEED,
-    ));
+    let task = tokio::spawn(async move {
+        let never = std::future::pending::<std::io::Result<()>>();
+        server::serve_with_world_geometry_until(&endpoint, world_geometry, MATCH_SEED, never).await
+    });
     TestServer {
         address,
         certificate_hash,
