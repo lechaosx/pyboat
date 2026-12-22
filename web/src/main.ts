@@ -88,7 +88,7 @@ function showFailure(title: string, message: string, detail: unknown): void {
   showPanel("home");
   leaveAction.hidden = true;
   welcomeTitle.textContent = title; status.textContent = message; status.hidden = false;
-  loading.hidden = true;
+  loading.hidden = true; spectatorSection.hidden = true;
   errorMessage.textContent = String(detail); errorDetails.hidden = false;
   nickname.disabled = true; nickname.required = false;
   joinButton.disabled = false; joinButton.textContent = "Reload game";
@@ -121,6 +121,19 @@ window.addEventListener("keydown", event => {
 
 // Browsers hide both on a page that is neither https nor local.
 const missing = [!navigator.gpu && "WebGPU", !("WebTransport" in window) && "WebTransport"].filter(Boolean).join(" and ");
+let stopGame = (error: unknown): void => {
+  const memoryLimited = /not enough memory|out of memory/i.test(String(error));
+  const adapterMissing = /no graphics adapter/.test(String(error));
+  showFailure("Could not set sail", missing ? !isSecureContext ? "The game needs a secure connection. Open this page with https." : `This browser lacks ${missing}, which the game needs. Update it or try another browser.` : adapterMissing ? "The browser found no graphics hardware it can use. Turn on graphics acceleration in its settings, or try another browser or device." : memoryLimited ? "The browser could not allocate graphics memory. Close this tab and open the game again." : "The game could not start. Reload to try again.", error);
+  joinForm.addEventListener("submit", event => { event.preventDefault(); location.reload(); });
+  console.error(error);
+};
+// The engine also runs between frames, where only the window sees it crash.
+function stopIfCrashed(error: unknown): void {
+  if (error instanceof WebAssembly.RuntimeError) stopGame(error);
+}
+window.addEventListener("error", event => stopIfCrashed(event.error));
+window.addEventListener("unhandledrejection", event => stopIfCrashed(event.reason));
 try {
   if (missing) throw new Error(`${missing} unavailable`);
   stage("Downloading and starting the game engine");
@@ -279,14 +292,20 @@ try {
         game.join(name);
       }
       updateSession();
-    } catch (error) { status.textContent = "That did not work. Please try again."; status.hidden = false; errorDetails.hidden = false; errorMessage.textContent = String(error); }
+    } catch (error) {
+      if (error instanceof WebAssembly.RuntimeError) { stopGame(error); return; }
+      status.textContent = "That did not work. Please try again."; status.hidden = false; errorDetails.hidden = false; errorMessage.textContent = String(error);
+    }
   });
   leaveButton.addEventListener("click", () => {
     try {
       clearInput();
       game.leave_boat();
       updateSession();
-    } catch (error) { status.textContent = "That did not work. Please try again."; status.hidden = false; errorDetails.hidden = false; errorMessage.textContent = String(error); }
+    } catch (error) {
+      if (error instanceof WebAssembly.RuntimeError) { stopGame(error); return; }
+      status.textContent = "That did not work. Please try again."; status.hidden = false; errorDetails.hidden = false; errorMessage.textContent = String(error);
+    }
   });
   nickname.addEventListener("input", () => nickname.setCustomValidity(""));
   let pointer: { id: number; x: number; y: number; vector: [number, number] } | undefined;
@@ -334,7 +353,8 @@ try {
   function clearInput(): void {
     keys.clear();
     releasePointer();
-    game.set_player_input(0, 0, 0, 0);
+    // After a panic inside a call into the engine, later calls throw.
+    if (!renderingStopped) game.set_player_input(0, 0, 0, 0);
   }
 
   window.addEventListener("keydown", (event) => {
@@ -383,6 +403,15 @@ try {
   canvas.addEventListener("pointercancel", finishPointer);
   canvas.addEventListener("lostpointercapture", finishPointer);
 
+  stopGame = (error: unknown): void => {
+    console.error(error);
+    pageEnded = true; renderingStopped = true; currentState = "disconnected";
+    clearInput();
+    try { game.dispose(); } catch { /* A crashed engine cannot tidy up. */ }
+    if (error instanceof WebAssembly.RuntimeError) showFailure("The game crashed", "Something in the game failed. Reload to return to sea.", error);
+    else showFailure("Graphics stopped", "The graphics device became unavailable. Reload to return to sea.", error);
+  };
+
   function frame(timeMs: number): void {
     if (pageEnded) return;
     const elapsedSeconds = (timeMs - previousTimeMs) / 1000;
@@ -422,19 +451,10 @@ try {
         fps.hidden = true;
       }
       lastPresentedFrames = frames;
-    } catch (error) {
-      console.error(error);
-      clearInput(); game.dispose(); renderingStopped = true; currentState = "disconnected";
-      showFailure("Graphics stopped", "The graphics device became unavailable. Reload to return to sea.", error);
-      return;
-    }
+    } catch (error) { stopGame(error); return; }
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
 } catch (error) {
-  const memoryLimited = /not enough memory|out of memory/i.test(String(error));
-  const adapterMissing = /no graphics adapter/.test(String(error));
-  showFailure("Could not set sail", missing ? !isSecureContext ? "The game needs a secure connection. Open this page with https." : `This browser lacks ${missing}, which the game needs. Update it or try another browser.` : adapterMissing ? "The browser found no graphics hardware it can use. Turn on graphics acceleration in its settings, or try another browser or device." : memoryLimited ? "The browser could not allocate graphics memory. Close this tab and open the game again." : "The game could not start. Reload to try again.", error);
-  joinForm.addEventListener("submit", event => { event.preventDefault(); location.reload(); });
-  console.error(error);
+  stopGame(error);
 }
