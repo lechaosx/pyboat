@@ -3072,18 +3072,7 @@ impl BrowserGame {
             self.pending_viewport
                 .replace(Some(encode_client_message(&viewport).map_err(js_error)?));
         }
-        for input in inputs {
-            let mut pending = self.pending_datagrams.borrow_mut();
-            if pending.len() == MAXIMUM_PENDING_DATAGRAMS {
-                pending.pop_front();
-            }
-            pending.push_back(encode_client_message(&input).map_err(js_error)?);
-        }
-        pump_datagrams(
-            &self.transport,
-            &self.pending_datagrams,
-            &self.sending_datagrams,
-        );
+        self.send_inputs(inputs)?;
         pump_reliable(
             &self.transport,
             &self.pending_viewport,
@@ -3104,6 +3093,28 @@ impl BrowserGame {
             self.world_presented = true;
         }
         Ok(())
+    }
+
+    fn send_inputs(&self, inputs: Vec<protocol::ClientMessage>) -> Result<(), JsValue> {
+        for input in inputs {
+            let mut pending = self.pending_datagrams.borrow_mut();
+            if pending.len() == MAXIMUM_PENDING_DATAGRAMS {
+                pending.pop_front();
+            }
+            pending.push_back(encode_client_message(&input).map_err(js_error)?);
+        }
+        pump_datagrams(
+            &self.transport,
+            &self.pending_datagrams,
+            &self.sending_datagrams,
+        );
+        Ok(())
+    }
+
+    /// Stops steering at once, for a page that is about to draw no frames.
+    pub fn release_controls(&mut self) -> Result<(), JsValue> {
+        let inputs = self.client.borrow_mut().release_controls();
+        self.send_inputs(inputs)
     }
 
     pub fn sound_scene(&mut self, now_seconds: f64, playback_epoch: u32) -> Vec<f32> {

@@ -358,8 +358,9 @@ try {
   window.addEventListener("blur", clearInput);
   window.addEventListener("resize", clearInput);
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) return;
+    if (!document.hidden || pageEnded) return;
     clearInput();
+    game.release_controls();
     fpsStart = undefined;
     fps.hidden = true;
   });
