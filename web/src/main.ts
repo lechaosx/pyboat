@@ -230,14 +230,14 @@ try {
     const leaving = currentState === "leaving";
     const busy = !ready && !playing && !disconnected;
     loading.hidden = !busy || leaving;
-    welcomeTitle.textContent = playing ? "At the helm" : currentState === "dead" ? "Ship lost" : disconnected ? "Connection lost" : "Under sail";
+    welcomeTitle.textContent = playing ? "At the helm" : currentState === "dead" ? "Ship lost" : disconnected ? game.needs_reload() ? "Different versions" : "Connection lost" : "Under sail";
     status.textContent = playing ? "Your boat is still at sea." : leaving ? "Leaving your boat…" : currentState === "dead" ? "Your boat was destroyed. Join again when you’re ready." : disconnected ? game.status() : ready ? "" : currentState === "joining" ? "Launching your boat…" : currentState === "connecting" ? "Establishing a secure connection…" : "Waiting for the first view of the sea…";
     status.hidden = currentState === "ready";
     if (currentState === "connecting") stage("Connecting to the match");
     else if (currentState === "loading") stage("Receiving the world and drawing the first frame");
     nickname.disabled = playing || leaving || currentState === "joining" || disconnected;
     nickname.required = !nickname.disabled;
-    joinButton.textContent = playing ? "Resume" : leaving ? "Leaving…" : disconnected ? "Reconnect" : currentState === "dead" ? "Join again" : ready ? "Join" : currentState === "joining" ? "Launching…" : "Loading…";
+    joinButton.textContent = playing ? "Resume" : leaving ? "Leaving…" : disconnected ? game.needs_reload() ? "Reload game" : "Reconnect" : currentState === "dead" ? "Join again" : ready ? "Join" : currentState === "joining" ? "Launching…" : "Loading…";
     joinButton.disabled = busy;
     leaveAction.hidden = !playing || !game.supports_leaving_boat();
     spectatorSection.hidden = playing || leaving || disconnected || spectatorList.childElementCount === 0;
@@ -270,7 +270,7 @@ try {
     event.preventDefault();
     try {
       clearInput();
-      if (renderingStopped) { location.reload(); return; }
+      if (renderingStopped || game.needs_reload()) { location.reload(); return; }
       if (currentState === "playing") { setMenu(false); return; }
       if (currentState === "disconnected") game.reconnect();
       else {
