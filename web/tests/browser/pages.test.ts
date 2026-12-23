@@ -121,6 +121,26 @@ describe("the built pages", { concurrency: true }, () => {
     );
   });
 
+  test("a typed name survives the reload to a newer version", () =>
+    openPage("/", async (page) => {
+      const name = page.locator("#nickname");
+      let answer!: () => void;
+      const answered = new Promise<void>((resolve) => { answer = resolve; });
+      await page.route((url) => url.pathname === "/", async (route) => {
+        if (route.request().resourceType() !== "fetch") return route.continue();
+        await answered;
+        await route.fulfill({ contentType: "text/html", body: "a newer page" });
+      });
+      await page.reload({ waitUntil: "commit" });
+      await name.fill("Captain Typed");
+      const reloaded = page.waitForEvent("framenavigated");
+      answer();
+      await reloaded;
+      await page.waitForFunction(() => document.querySelector<HTMLInputElement>("#nickname")?.value);
+      assert.equal(await name.inputValue(), "Captain Typed");
+      await page.waitForFunction(() => window.gpuDevice);
+    }));
+
   test("the playground draws its full scene", () =>
     openPage("/playground/", (page) => page.getByText("full scene ready").waitFor()));
 });

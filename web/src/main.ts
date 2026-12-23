@@ -1,6 +1,7 @@
 import { pointerVector, SteeringKeys, withDeadZone, worldSteering } from "./steering";
 import "./style.css";
 import { SailingAudio } from "./audio";
+import { reloadIfOutdated } from "./freshness";
 
 const canvas = document.querySelector<HTMLCanvasElement>("#game")!;
 const status = document.querySelector<HTMLElement>("#status")!;
@@ -57,6 +58,17 @@ document.querySelector("#sound-settings")!.append(audio.element);
 const names = ["Swift", "Quiet", "Brave", "Wandering", "Lucky", "Salty"];
 const ships = ["Gull", "Tern", "Albatross", "Mariner", "Petrel", "Heron"];
 nickname.value = `${names[Math.floor(Math.random() * names.length)]} ${ships[Math.floor(Math.random() * ships.length)]} ${Math.floor(Math.random() * 90) + 10}`;
+const typedNameStorageKey = "typed-name";
+try { nickname.value = sessionStorage.getItem(typedNameStorageKey) ?? nickname.value; } catch { /* A new name still works without storage. */ }
+nickname.addEventListener("input", () => {
+  try { sessionStorage.setItem(typedNameStorageKey, nickname.value); } catch { /* The name still applies until the page reloads. */ }
+});
+
+let atSea = (): boolean => false;
+function updatePage(): void {
+  if (import.meta.env.PROD) void reloadIfOutdated(import.meta.url, () => !atSea());
+}
+updatePage();
 
 function firstInteraction(event: Event): void {
   if (event.target instanceof Node && audio.element.contains(event.target)) return;
@@ -157,6 +169,7 @@ try {
   let fpsStart: { timeMs: number; frames: number } | undefined;
   let nextGraphicsUpdateMs = 0;
   let currentState = "";
+  atSea = () => currentState === "joining" || currentState === "playing";
   let renderingStopped = false;
   let pageEnded = false;
   let nextRosterMs = 0;
@@ -263,6 +276,8 @@ try {
     joinButton.disabled = busy;
     leaveAction.hidden = !playing || !game.supports_leaving_boat();
     spectatorSection.hidden = playing || leaving || disconnected || spectatorList.childElementCount === 0;
+    // A server that stopped for an update needs the page published with it.
+    if (disconnected) updatePage();
     if (playing) setMenu(false);
     else if (currentState === "dead" || disconnected) setMenu(true);
     else {
