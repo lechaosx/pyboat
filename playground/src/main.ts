@@ -236,6 +236,7 @@ const panel = new Panel({
     const [x, y, time] = [place[0]!, place[1]!, place[2]!];
     if (x === Math.fround(cameraX) && y === Math.fround(cameraY) && time === worldTimeSeconds) {
       show(droneCameraShowing(droneCamera(), view));
+      state.worldTimeScale = Math.min(state.worldTimeScale, 1);
       return "here";
     }
     goTo({ seed, x, y, view, time, height: cameraHeightM });

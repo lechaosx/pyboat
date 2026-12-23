@@ -328,7 +328,7 @@ figcaption { display: flex; flex-wrap: wrap; gap: 0 0.5rem; justify-content: spa
   display: flex;
   gap: 1rem;
   align-items: center;
-  max-width: min(44rem, 90vw);
+  max-width: min(44rem, 90%);
   padding: 0.7rem 1rem;
   overflow-wrap: anywhere;
   transform: translateX(-50%);
@@ -398,13 +398,13 @@ figcaption { display: flex; flex-wrap: wrap; gap: 0 0.5rem; justify-content: spa
   #clock.dated ~ #scale { display: none; }
   .label button { padding-block: 0.35rem; }
   main:has(#panel[data-tab]) #clock { display: none; }
-  main:has(#panel[data-tab]) #scale { bottom: 0.6rem; }
+  main:has(#panel[data-tab]) :is(#scale, #toast) { bottom: 0.6rem; }
 
   #cost { top: 0.6rem; right: 0.6rem; }
   #show { top: 0.6rem; left: 0.6rem; }
   #status { top: 3.4rem; }
   #scale { right: 0.6rem; bottom: 5.4rem; }
-  #toast { bottom: 9rem; width: max-content; }
+  #toast { bottom: 5.4rem; width: max-content; }
 }
 
 @media (max-width: 64rem) and (max-height: 32rem) and (orientation: landscape) {
