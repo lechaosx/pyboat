@@ -13,7 +13,7 @@ use game::{
     procedural_world_environment, sailor_targets,
 };
 use protocol::{
-    BOAT_KEY_QUERY, BoatSnapshot, ClientMessage, PlayerSummary, ServerMessage,
+    BOAT_KEY_QUERY, BoatSnapshot, ClientMessage, CloseReason, PlayerSummary, ServerMessage,
     decode_client_message, encode_server_message,
 };
 use rapier2d::prelude::Vector;
@@ -71,6 +71,7 @@ const MAX_CLIENT_MESSAGE_BYTES: usize = 1024;
 const WEBTRANSPORT_PATH: &str = "/game";
 const WEBTRANSPORT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECTION_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
+const SHUTDOWN_CLOSE_TEXT: &[u8] = b"Server shutting down";
 const SPAWN_CLEARANCE_M: f64 = 8.0;
 const MINIMUM_SPAWN_WATER_DEPTH_M: f64 = 1.5;
 const SPAWN_BEARING_CANDIDATES: u32 = 32;
@@ -138,7 +139,7 @@ enum IncomingMessage {
 #[derive(Clone)]
 enum OutboundMessage {
     Snapshot(ServerMessage, Arc<Vec<PlayerSummary>>),
-    Close(String),
+    Close(CloseReason),
 }
 
 struct SessionState {
@@ -168,7 +169,7 @@ impl SessionState {
         }
         if !game_match.has_player_capacity() && !game_match.make_room() {
             self.outbound
-                .send_replace(Some(OutboundMessage::Close("Match is full".into())));
+                .send_replace(Some(OutboundMessage::Close(CloseReason::MatchFull)));
             return;
         }
         let boat_id = format!("player-{next_boat_number}");
@@ -959,9 +960,8 @@ where
         tokio::select! {
             result = &mut shutdown => {
                 result.map_err(|error| Box::new(error) as Box<dyn Error + Send + Sync>)?;
-                endpoint.close(VarInt::from_u32(1), b"Server shutting down");
                 for session in connections.values() {
-                    session.outbound.send_replace(Some(OutboundMessage::Close("Server shutting down".into())));
+                    session.outbound.send_replace(Some(OutboundMessage::Close(CloseReason::Restarting)));
                 }
                 drop(timeout(CONNECTION_SHUTDOWN_TIMEOUT, async {
                     while !connections.is_empty() {
@@ -974,12 +974,13 @@ where
                             game_match.remove_player(&boat_id);
                         }
                     }
-                    // Keep the QUIC socket alive while its connection-close
-                    // frames drain; dropping the endpoint here can strand peers
-                    // until their idle timeout expires.
-                    endpoint.wait_idle().await;
                 })
                 .await);
+                endpoint.close(VarInt::from_u32(1), SHUTDOWN_CLOSE_TEXT);
+                // Keep the QUIC socket alive while its connection-close
+                // frames drain; dropping the endpoint here can strand peers
+                // until their idle timeout expires.
+                drop(timeout(CONNECTION_SHUTDOWN_TIMEOUT, endpoint.wait_idle()).await);
                 return Ok(());
             }
             incoming_session = endpoint.accept(), if upgrades.len() < MAX_PENDING_CONNECTION_EVENTS => {
@@ -1018,7 +1019,7 @@ where
                     if sessions.len() >= MAX_ACTIVE_SESSIONS + replaced.len()
                         || connections.len() >= MAX_ACTIVE_SESSIONS
                     {
-                        connection.close(VarInt::from_u32(1), b"Match is full");
+                        upgrades.spawn(async move { end_session(&connection, CloseReason::MatchFull).await });
                         continue;
                     }
                     let player_number = next_player_number;
@@ -1247,7 +1248,7 @@ async fn handle_connection(
                             });
                         }
                         Some(OutboundMessage::Close(reason)) => {
-                            connection.close(VarInt::from_u32(1), reason.as_bytes());
+                            end_session(&connection, reason).await;
                             break Ok(());
                         }
                         None => {}
@@ -1276,8 +1277,32 @@ async fn handle_connection(
             })
             .await,
     );
-    result?;
-    Ok(())
+    if result.is_err() && connection.quic_connection().close_reason().is_none() {
+        end_session(&connection, CloseReason::InvalidMessage).await;
+    }
+    result
+}
+
+/// Tells the page why its session ends. The page closes it once it has read
+/// that; closing it here at once would throw away what the page has not read.
+async fn end_session(connection: &Connection, reason: CloseReason) {
+    drop(
+        timeout(CONNECTION_SHUTDOWN_TIMEOUT, async {
+            let message = encode_server_message(&ServerMessage::Closing(reason))?;
+            send_reliable_message(connection, &message).await?;
+            connection.closed().await;
+            ConnectionResult::Ok(())
+        })
+        .await,
+    );
+    // Native clients read this text. A shutdown closes the whole endpoint after
+    // the same wait, so both use the same words.
+    let text: &[u8] = match reason {
+        CloseReason::MatchFull => b"Match is full",
+        CloseReason::Restarting => SHUTDOWN_CLOSE_TEXT,
+        CloseReason::InvalidMessage => b"Invalid message",
+    };
+    connection.close(VarInt::from_u32(1), text);
 }
 
 fn receive_messages(
@@ -1651,14 +1676,15 @@ mod tests {
         let session = session_for("player-1");
         session
             .outbound
-            .send_replace(Some(OutboundMessage::Close("Match is full".into())));
+            .send_replace(Some(OutboundMessage::Close(CloseReason::MatchFull)));
         session.publish_snapshot(
             GameMatch::new(42).snapshot_for("", &[]),
             Arc::new(Vec::new()),
         );
-        assert!(
-            matches!(session.outbound.borrow().as_ref(), Some(OutboundMessage::Close(reason)) if reason == "Match is full")
-        );
+        assert!(matches!(
+            session.outbound.borrow().as_ref(),
+            Some(OutboundMessage::Close(CloseReason::MatchFull))
+        ));
     }
 
     #[test]

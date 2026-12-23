@@ -4,6 +4,7 @@ export class BrowserGame {
   state = "connecting";
   roster: [string, string][] = [];
   calls: string[] = [];
+  heardMs = Date.now();
   /** Called when the page asks who is at sea, which it does with every new state. */
   seen = (): void => {};
 
@@ -18,6 +19,7 @@ export class BrowserGame {
   join(name: string) { this.calls.push(`join ${name}`); this.state = "joining"; }
   leave_boat() { this.calls.push("leave"); this.state = "leaving"; }
   reconnect() { this.calls.push("reconnect"); this.state = "connecting"; }
+  last_heard_ms() { return this.heardMs; }
   supports_leaving_boat() { return true; }
   graphics_settings() { return "quality=medium&waves=medium&material=medium&caustics=soft&renderScale=&pixelRatio=2&fps=60&autoResolution=0&effectiveRenderScale=1"; }
   presented_frames() { return performance.now() / 17; }

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use protocol::{
-    BOAT_KEY_QUERY, BoatSnapshot, ClientMessage, PROTOCOL_VERSION, ServerMessage,
+    BOAT_KEY_QUERY, BoatSnapshot, ClientMessage, CloseReason, PROTOCOL_VERSION, ServerMessage,
     decode_server_message, encode_client_message,
 };
 use simulation::WorldGeometry;
@@ -162,6 +162,14 @@ async fn receive_snapshot(client: &TestClient) -> ServerMessage {
     .await
     .unwrap();
     decode_server_message(&message).unwrap()
+}
+
+async fn close_reason(client: &TestClient) -> CloseReason {
+    loop {
+        if let ServerMessage::Closing(reason) = receive_snapshot(client).await {
+            return reason;
+        }
+    }
 }
 
 fn close(client: &TestClient) {
@@ -643,7 +651,9 @@ async fn server_rejects_client_messages_larger_than_one_kibibyte() {
     let (client, _) = connect(&server).await;
     send_reliable(&client.connection, &vec![0; 1025]).await;
 
-    timeout(Duration::from_secs(1), client.connection.closed())
+    assert_eq!(close_reason(&client).await, CloseReason::InvalidMessage);
+    // The server gives the page a second to read the reason.
+    timeout(Duration::from_secs(5), client.connection.closed())
         .await
         .unwrap();
     server.task.abort();
@@ -662,7 +672,8 @@ async fn unsupported_reliable_protocol_version_closes_the_session() {
     viewport[0] = PROTOCOL_VERSION - 1;
     send_reliable(&client.connection, &viewport).await;
 
-    timeout(Duration::from_secs(1), client.connection.closed())
+    // The server gives the page a second to read the reason.
+    timeout(Duration::from_secs(5), client.connection.closed())
         .await
         .unwrap();
     server.task.abort();
@@ -703,19 +714,13 @@ async fn shutdown_signal_stops_server_and_closes_connections() {
     let (client, _) = connect(&server).await;
 
     shutdown.send(()).unwrap();
+    assert_eq!(close_reason(&client).await, CloseReason::Restarting);
+    close(&client);
     timeout(Duration::from_secs(1), server.task)
         .await
         .unwrap()
         .unwrap()
         .unwrap();
-    let close = timeout(Duration::from_secs(1), client.connection.closed())
-        .await
-        .unwrap();
-    let ConnectionError::ApplicationClosed(close) = close else {
-        panic!("expected application close, got {close:?}");
-    };
-    assert_eq!(close.code(), 1_u32.into());
-    assert_eq!(close.reason(), b"Server shutting down");
 }
 
 #[tokio::test]
@@ -741,6 +746,8 @@ async fn shutdown_flushes_close_before_server_runtime_stops() {
         .connect(&format!("https://127.0.0.1:{}/game", address.port()))
         .await
         .unwrap();
+    receive_reliable(&connection).await;
+    // The first snapshot shows that the match knows the session and ends it too.
     receive_reliable(&connection).await;
 
     shutdown.send(()).unwrap();
@@ -1048,6 +1055,19 @@ async fn a_player_whose_connection_drops_gets_their_boat_back() {
         .unwrap();
         close(&stranger);
     }
+    server.task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_full_server_says_so_to_the_next_visitor() {
+    let server = start_server();
+    let mut visitors = Vec::new();
+    for _ in 0..64 {
+        visitors.push(connect_spectator(&server).await.0);
+    }
+
+    let (_, message) = connect_spectator(&server).await;
+    assert_eq!(message, ServerMessage::Closing(CloseReason::MatchFull));
     server.task.abort();
 }
 

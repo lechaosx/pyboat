@@ -21,7 +21,9 @@ use game::{
     scalar_field_time_coordinates_interpolated, vector_field_time_coordinates_interpolated,
     world_celestial_conditions,
 };
-use protocol::{ServerMessage, decode_server_message_with_leave_support, encode_client_message};
+use protocol::{
+    CloseReason, ServerMessage, decode_server_message_with_leave_support, encode_client_message,
+};
 use rapier2d_f64::glamx::Vec2 as Vector;
 use simulation::{TICKS_PER_SECOND, WorldGeometry};
 use url::Url;
@@ -3035,6 +3037,7 @@ pub struct BrowserGame {
     spawn_camera: Option<(Vector, f64)>,
     sound_sampler: crate::sound::SoundSampler,
     boat_key: u128,
+    last_heard_ms: f64,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -3043,7 +3046,9 @@ enum ConnectionStatus {
     Open,
     Unreachable,
     Incompatible,
-    Refused,
+    Full,
+    Restarting,
+    Rejected,
     Lost,
 }
 
@@ -3052,6 +3057,16 @@ impl From<protocol::ProtocolError> for ConnectionStatus {
         match error {
             protocol::ProtocolError::UnsupportedVersion(_) => Self::Incompatible,
             _ => Self::Lost,
+        }
+    }
+}
+
+impl From<CloseReason> for ConnectionStatus {
+    fn from(reason: CloseReason) -> Self {
+        match reason {
+            CloseReason::MatchFull => Self::Full,
+            CloseReason::Restarting => Self::Restarting,
+            CloseReason::InvalidMessage => Self::Rejected,
         }
     }
 }
@@ -3148,6 +3163,7 @@ impl BrowserGame {
             spawn_camera: None,
             sound_sampler: crate::sound::SoundSampler::default(),
             boat_key,
+            last_heard_ms: 0.0,
         })
     }
 
@@ -3167,6 +3183,7 @@ impl BrowserGame {
                 && let Some(snapshot) = self.pending_snapshot.borrow_mut().take()
             {
                 client.accept(snapshot);
+                self.last_heard_ms = js_sys::Date::now();
             }
         }
         let inputs = self.client.borrow_mut().take_inputs(elapsed_seconds);
@@ -3388,7 +3405,9 @@ impl BrowserGame {
             ConnectionStatus::Connecting => "connecting",
             ConnectionStatus::Unreachable => "unreachable",
             ConnectionStatus::Incompatible => "incompatible",
-            ConnectionStatus::Refused => "refused",
+            ConnectionStatus::Full => "full",
+            ConnectionStatus::Restarting => "restarting",
+            ConnectionStatus::Rejected => "rejected",
             ConnectionStatus::Lost => "lost",
             ConnectionStatus::Open if !self.world_presented => "loading",
             ConnectionStatus::Open if self.joining => "joining",
@@ -3471,6 +3490,12 @@ impl BrowserGame {
             }
         });
         Ok(())
+    }
+
+    /// When the last snapshot arrived, by the clock that also runs while the
+    /// device sleeps.
+    pub fn last_heard_ms(&self) -> f64 {
+        self.last_heard_ms
     }
 
     pub fn presented_frames(&self) -> f64 {
@@ -3602,7 +3627,7 @@ fn receive_datagrams(
 ) {
     spawn_local(async move {
         while let Ok(message) = session.recv_datagram().await {
-            if let Err(error) = accept_server_message(
+            if let Err(failure) = accept_server_message(
                 &message,
                 &protocol_client,
                 &pending_snapshot,
@@ -3614,7 +3639,7 @@ fn receive_datagrams(
                     &pending_snapshot,
                     &connection_status,
                     &transport,
-                    error.into(),
+                    failure,
                 );
                 break;
             }
@@ -3675,7 +3700,7 @@ fn receive_reliable_messages(
                     break;
                 }
             };
-            if let Err(error) = accept_server_message(
+            if let Err(failure) = accept_server_message(
                 &message,
                 &protocol_client,
                 &pending_snapshot,
@@ -3687,7 +3712,7 @@ fn receive_reliable_messages(
                     &pending_snapshot,
                     &connection_status,
                     &transport,
-                    error.into(),
+                    failure,
                 );
                 break;
             }
@@ -3721,7 +3746,7 @@ fn accept_server_message(
     protocol_client: &RefCell<MultiplayerClient>,
     pending_snapshot: &RefCell<Option<ServerMessage>>,
     connection_status: &Cell<ConnectionStatus>,
-) -> Result<(), protocol::ProtocolError> {
+) -> Result<(), ConnectionStatus> {
     if connection_status.get() != ConnectionStatus::Open {
         return Ok(());
     }
@@ -3743,6 +3768,7 @@ fn accept_server_message(
             }
             queue_latest_snapshot(&mut pending_snapshot.borrow_mut(), message);
         }
+        ServerMessage::Closing(reason) => return Err(reason.into()),
     }
     Ok(())
 }
@@ -3764,7 +3790,7 @@ fn fail_protocol(
     );
     connection_status.set(failure);
     transport.borrow_mut().take();
-    session.close(1, "Protocol error");
+    session.close(1, "");
 }
 
 fn watch_connection_close(
@@ -3776,14 +3802,6 @@ fn watch_connection_close(
 ) {
     spawn_local(async move {
         let error = session.closed().await;
-        // The server closes the QUIC connection and not the session, so its
-        // reason doesn't reach a browser. A full match closes a connection
-        // before the welcome, but so can a lost one.
-        let closed = if protocol_client.borrow().is_ready() {
-            ConnectionStatus::Lost
-        } else {
-            ConnectionStatus::Refused
-        };
         transport.borrow_mut().take();
         disconnect_and_clear_pending_snapshot(
             &mut protocol_client.borrow_mut(),
@@ -3791,7 +3809,7 @@ fn watch_connection_close(
         );
         log_transport_error(&error.to_string());
         if connection_status.get() == ConnectionStatus::Open {
-            connection_status.set(closed);
+            connection_status.set(ConnectionStatus::Lost);
         }
     });
 }

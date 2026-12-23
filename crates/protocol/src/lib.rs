@@ -53,6 +53,16 @@ pub enum ServerMessage {
         removed_player_ids: Vec<String>,
         impacts: Vec<HullImpact>,
     },
+    /// The last message of a session that the server ends. A browser does not
+    /// learn the reason in the close of the QUIC connection.
+    Closing(CloseReason),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CloseReason {
+    MatchFull,
+    Restarting,
+    InvalidMessage,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

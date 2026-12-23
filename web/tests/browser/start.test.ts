@@ -228,8 +228,8 @@ test("a trouble while the game loads takes back Set sail, also from under a half
   await page.locator("#join").click();
   await startEngine(page);
   await page.locator("#nickname").fill("Old Mar");
-  await answer(page, "refused");
-  await page.getByRole("heading", { name: "Can’t join right now" }).waitFor();
+  await answer(page, "lost");
+  await page.getByRole("heading", { name: "Connection lost" }).waitFor();
   await reconnected(page);
   await answer(page, "ready");
   assert.deepEqual(await calls(page), ["reconnect"]);
@@ -267,6 +267,35 @@ test("a player who loses the connection returns by themselves and learns what ha
   await answer(page, "ready", [["player-1", "First"]]);
   assert.match(await page.locator("#status").innerText(), /your boat/);
   assert.ok(await page.getByRole("button", { name: "Set sail" }).isVisible());
+});
+
+test("a lost player hears of their boat only while it can still be there", async (t) => {
+  const page = await openPage(t);
+  await startEngine(page);
+  const status = page.locator("#status");
+  await answer(page, "playing");
+  await answer(page, "lost");
+  assert.match(await status.innerText(), /your boat/);
+  await answer(page, "playing");
+  // A phone that slept learns of the loss late.
+  await page.evaluate(() => { window.engine.heardMs = Date.now() - 10 * 60_000; });
+  await answer(page, "lost");
+  assert.doesNotMatch(await status.innerText(), /your boat/);
+});
+
+test("a restarting server is named until it is back, then the new match", async (t) => {
+  const page = await openPage(t);
+  await startEngine(page);
+  await answer(page, "playing");
+  await answer(page, "restarting");
+  const title = page.locator("#welcome-title");
+  assert.equal(await title.innerText(), "The server is restarting");
+  await reconnected(page);
+  await answer(page, "unreachable");
+  assert.equal(await title.innerText(), "The server is restarting");
+  await reconnected(page);
+  await answer(page, "ready");
+  assert.match(await page.locator("#status").innerText(), /new match/);
 });
 
 test("losing the connection leaves a visitor in the settings and claims no lost boat", async (t) => {
