@@ -4,6 +4,12 @@ mod playground_boat;
 mod playground_boat_web;
 #[cfg(feature = "playground")]
 pub use playground_boat::PlaygroundBoat;
+#[cfg(feature = "playground")]
+mod places;
+#[cfg(feature = "playground")]
+pub use places::{
+    NAMED_PLACES, PLACE_QUANTITIES, PlaceConditions, PlaceView, describe_place, find_place,
+};
 use std::collections::HashMap;
 
 mod baked_surface;

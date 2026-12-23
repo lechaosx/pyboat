@@ -14,13 +14,15 @@ use browser::{
     BakedSurfaceSizes, BakedSurfaceTextures, BedLightInput, BedLightMap, BedLightPass, BoatSprites,
     Caustics, ClothMotion, DroneCamera, ENVIRONMENT_FIELD_LAYERS, ENVIRONMENT_FIELD_TEXTURE_TEXELS,
     FieldGridHistory, FieldGridTuning, FieldGrids, GraphicsDetail, GraphicsQuality,
-    LANDFORM_HORIZON_LAYER, OCCLUDER_FIELD_LAYERS, OCCLUDER_FIELD_TEXELS,
-    OCCLUDER_FIELD_TEXTURE_LAYERS, OCEAN_WAVE_BAND_ROTATION_ROWS, SETTLED_ADAPTATION_SECONDS,
-    SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, TerrainCache, TerrainCacheFrame, TerrainCachePass,
-    TerrainDepth, WAVE_GRID_LAYER, WaveTileUniforms, WaveTiles, baked_surface_sizes, boat_scene,
-    cloud_noise_time_uniforms, exposure_target, field_grids, noise_time_uniform,
-    ocean_wave_uniforms, sample_view_cloud_state, seasonal_phase_factors, surface_height_texture,
-    view_orbital_displacement_m, view_width_m, visual_pixel_footprint_m, wave_tile_uniforms,
+    LANDFORM_HORIZON_LAYER, NAMED_PLACES, OCCLUDER_FIELD_LAYERS, OCCLUDER_FIELD_TEXELS,
+    OCCLUDER_FIELD_TEXTURE_LAYERS, OCEAN_WAVE_BAND_ROTATION_ROWS, PLACE_QUANTITIES,
+    PlaceConditions, PlaceView, SETTLED_ADAPTATION_SECONDS, SURFACE_HEIGHT_CLEAR,
+    SURFACE_HEIGHT_FORMAT, TerrainCache, TerrainCacheFrame, TerrainCachePass, TerrainDepth,
+    WAVE_GRID_LAYER, WaveTileUniforms, WaveTiles, baked_surface_sizes, boat_scene,
+    cloud_noise_time_uniforms, describe_place, exposure_target, field_grids, find_place,
+    noise_time_uniform, ocean_wave_uniforms, sample_view_cloud_state, seasonal_phase_factors,
+    surface_height_texture, view_orbital_displacement_m, view_width_m, visual_pixel_footprint_m,
+    wave_tile_uniforms,
 };
 use bytemuck::{Pod, Zeroable};
 use game::{
@@ -886,12 +888,31 @@ fn run() -> Result<(), String> {
     match parse_options()? {
         Command::Capture(options) => pollster::block_on(render(&options)),
         Command::Bench(options) => pollster::block_on(bench::run(&options)),
+        Command::Find(options, conditions) => find(&options, &conditions),
     }
 }
 
 enum Command {
     Capture(Box<Options>),
     Bench(bench::BenchOptions),
+    Find(Box<Options>, PlaceConditions),
+}
+
+/// Prints the found view as capture options, and what is there.
+fn find(options: &Options, conditions: &PlaceConditions) -> Result<(), String> {
+    let start = PlaceView {
+        center_m: Vector::new(options.camera_x_m, options.camera_y_m),
+        height_m: options.view_height_m,
+        world_time_seconds: options.world_time_seconds,
+    };
+    let view = find_place(options.seed, start, conditions)
+        .ok_or("found no place that meets the conditions within a month")?;
+    eprintln!("{}", describe_place(options.seed, view));
+    println!(
+        "--seed {:#x} --camera-x {} --camera-y {} --view-height {} --world-time {}",
+        options.seed, view.center_m.x, view.center_m.y, view.height_m, view.world_time_seconds,
+    );
+    Ok(())
 }
 
 fn default_options() -> Options {
@@ -951,6 +972,7 @@ fn visibility_inspection(options: &Options) -> bool {
 fn parse_options() -> Result<Command, String> {
     let mut options = default_options();
     let mut bench = false;
+    let mut find = None;
     let mut output_dir = None;
     let mut baseline = None;
     let mut warmup_iterations = 5;
@@ -995,6 +1017,7 @@ fn parse_options() -> Result<Command, String> {
         }
         match argument.as_str() {
             "--bench" => bench = true,
+            "--find" => find = Some(value(&mut arguments)?.parse()?),
             "--output-dir" => output_dir = Some(PathBuf::from(value(&mut arguments)?)),
             "--baseline" => baseline = Some(PathBuf::from(value(&mut arguments)?)),
             "--warmup" => warmup_iterations = parse(&value(&mut arguments)?, &argument)?,
@@ -1198,6 +1221,12 @@ fn parse_options() -> Result<Command, String> {
         || !(8_000.0..=256_000.0).contains(&options.world_height_m)
     {
         return Err("world dimensions must be between 8000 and 256000 metres".to_owned());
+    }
+    if let Some(conditions) = find {
+        if (options.world_width_m, options.world_height_m) != (64_000.0, 64_000.0) {
+            return Err("--find searches only the game's world size".to_owned());
+        }
+        return Ok(Command::Find(Box::new(options), conditions));
     }
     Ok(Command::Capture(Box::new(options)))
 }
@@ -2148,6 +2177,14 @@ fn print_help() {
            --boat-unhidden        draw the boat in front of every surface\n\n\
          The PNG gets a JSON sidecar containing world inputs, derived conditions,\n\
          and image metrics.\n\n\
+         playground-capture --find 'CONDITIONS' [--seed N] [--camera-x M] [--camera-y M]\n\
+                            [--view-height METRES] [--world-time SECONDS]\n\n\
+         Prints the options of the nearest view, in place and later time, that meets every\n\
+         condition, without drawing it. CONDITIONS are ranges such as 'wind=8..12 sun=30..'\n\
+         or one of these names:\n\
+{}\n\
+         A range can ask for:\n\
+{}\n\
          playground-capture --bench --output-dir DIR [--baseline DIR] [options]\n\n\
          Times the production terrain-cache, surface-bake, environment-field, occluder-field,\n\
          scene, and upscale passes for each built-in scenario in\n\
@@ -2170,7 +2207,14 @@ fn print_help() {
            --frame-budget MS      sequence frames longer than this count as over budget\n\
                                   (default 16.7)\n\n\
          Timing uses GPU timestamp queries when the adapter supports them and\n\
-         falls back to submit-to-completion wall-clock time."
+         falls back to submit-to-completion wall-clock time.",
+        NAMED_PLACES
+            .map(|(name, conditions)| format!("  {name:<18}{conditions}\n"))
+            .concat(),
+        PLACE_QUANTITIES
+            .each_ref()
+            .map(|quantity| format!("  {:<18}{}\n", quantity.name, quantity.meaning))
+            .concat(),
     );
 }
 

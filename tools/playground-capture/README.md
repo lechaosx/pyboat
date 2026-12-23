@@ -20,6 +20,18 @@ A fresh capture doesn't match a cloud view that has been running for a while,
 even at the same clock, because its clouds haven't drifted yet. `--cloud-motion`
 supplies the drift.
 
+## Finding a place
+
+```sh
+cargo run -p playground-capture -- --find storm
+cargo run -p playground-capture -- --find 'depth=1..4 wind=8..12 sun=30..' --view-height 60
+```
+
+This needs no GPU. It prints the options that capture the nearest view, in place
+and later time, that meets every condition, and what else is there. The search
+starts from `--camera-x`, `--camera-y` and `--world-time`. `--help` lists the
+named places and what a range can ask for.
+
 ## Timing the rendering
 
 ```sh

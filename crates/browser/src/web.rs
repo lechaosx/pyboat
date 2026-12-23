@@ -343,6 +343,36 @@ pub fn playground_terrain_elevation_m(
 }
 
 #[cfg(feature = "playground")]
+/// The camera x, camera y and world time of the nearest view, in place and
+/// later time, that meets `conditions`: one of `NAMED_PLACES`, or ranges as
+/// `PlaceConditions` reads them. Nothing if the search
+/// finds none within a month.
+#[wasm_bindgen]
+pub fn playground_find_place(
+    match_seed: u64,
+    camera_x_m: f32,
+    camera_y_m: f32,
+    view_height_m: f32,
+    world_time_seconds: f64,
+    conditions: &str,
+) -> Result<Option<Vec<f64>>, String> {
+    let start = crate::PlaceView {
+        center_m: Vector::new(camera_x_m, camera_y_m),
+        height_m: view_height_m,
+        world_time_seconds,
+    };
+    Ok(
+        crate::find_place(match_seed, start, &conditions.parse()?).map(|view| {
+            vec![
+                f64::from(view.center_m.x),
+                f64::from(view.center_m.y),
+                view.world_time_seconds,
+            ]
+        }),
+    )
+}
+
+#[cfg(feature = "playground")]
 #[wasm_bindgen]
 pub fn environment_field_shader_source() -> String {
     ENVIRONMENT_FIELD_SHADER.to_owned()
