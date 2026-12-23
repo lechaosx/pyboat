@@ -682,6 +682,25 @@ fn terrain_simplex_fractal_footprint_sample_from_circle(
     );
 }
 
+fn terrain_simplex_fractal_value(
+    field: u32,
+    position_m: vec2<f32>,
+    initial_wavelength_m: f32,
+    octave_count: u32,
+    persistence: f32,
+    circle_octave_count: u32,
+) -> f32 {
+    return terrain_simplex_fractal_value_from_circle(
+        field,
+        position_m,
+        periodic_noise_circle_position(position_m),
+        initial_wavelength_m,
+        octave_count,
+        persistence,
+        circle_octave_count,
+    );
+}
+
 fn terrain_simplex_fractal_value_from_circle(
     field: u32,
     position_m: vec2<f32>,

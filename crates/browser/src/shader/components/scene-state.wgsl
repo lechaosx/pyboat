@@ -130,6 +130,8 @@ var<uniform> scene: SceneUniforms;
 
 // Keep synchronized with `TERRAIN_ELEVATION_SCALE` in crates/game/src/lib.rs.
 const TERRAIN_ELEVATION_SCALE: f32 = 3.0;
+// The land density at sea level, as in crates/game/src/lib.rs.
+const SHORELINE_LAND_DENSITY: f32 = 0.30;
 const TERRAIN_CLIFF_SLOPE: f32 = 0.08;
 override LANDFORM_SHADOW_REACH_M: f32 = 320.0;
 // Lab-only worst-case timing: evaluate work that conditions normally skip, then

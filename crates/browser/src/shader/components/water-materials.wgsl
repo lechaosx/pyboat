@@ -7,35 +7,26 @@ fn visual_hash_unit_pair(value: u32) -> vec2<f32> {
     return vec2<f32>(vec2<u32>(value & 0xffffu, value >> 16u)) / 65536.0;
 }
 
-fn ocean_current_m_s_from_surface(
+// The current, as `procedural_current_velocity_m_s` in crates/game/src/lib.rs
+// gives it, which holds its reasons and constants.
+fn ocean_current_m_s(
     position_m: vec2<f32>,
     terrain_cluster: TerrainNoiseSample,
-    terrain_elevation_m: f32,
+    water_depth_m: f32,
     atmosphere: SurfaceAtmosphereSample,
     surface_tide: SurfaceTideSample,
 ) -> vec2<f32> {
+    if water_depth_m <= 0.0 {
+        return vec2<f32>(0.0);
+    }
     let latitude_rad = radians(surface_latitude_degrees_at(position_m));
-    let cluster = terrain_cluster;
-    // The open-water envelope and cos² of latitude stand in for basin geometry
-    // bounding the gyres.
-    let transition = clamp((cluster.value - 0.02) / 0.46, 0.0, 1.0);
-    let open_water = 1.0 - transition * transition * (3.0 - 2.0 * transition);
-    let open_water_derivative = select(
-        -6.0 * transition * (1.0 - transition) / 0.46,
-        0.0,
-        transition == 0.0 || transition == 1.0,
-    );
-    let polar_capacity = pow(cos(latitude_rad), 2.0);
-    let basin = open_water * polar_capacity;
-    let basin_gradient = open_water_derivative * cluster.gradient * polar_capacity
-        + vec2<f32>(
-            0.0,
-            -open_water * sin(2.0 * latitude_rad)
-                * surface_latitude_gradient_rad_per_m_at(position_m),
-        );
-    let basin_squared = basin * basin;
-    let basin_squared_gradient = 2.0 * basin * basin_gradient;
-
+    let sine = sin(latitude_rad);
+    let cosine = cos(latitude_rad);
+    let polar_capacity = cosine * cosine;
+    let gyre_envelope = sine * polar_capacity * polar_capacity;
+    let gyre_envelope_gradient_y_per_m = cosine * polar_capacity
+        * (polar_capacity - 4.0 * sine * sine)
+        * surface_latitude_gradient_rad_per_m_at(position_m);
     let gyre = spatiotemporal_fractal_sample(
         OCEAN_CURRENT_NOISE_FIELD,
         position_m,
@@ -44,29 +35,80 @@ fn ocean_current_m_s_from_surface(
         3u,
         0.5,
     );
-    let hemisphere = sin(latitude_rad);
-    let hemisphere_gradient_y_per_m =
-        cos(latitude_rad) * surface_latitude_gradient_rad_per_m_at(position_m);
-    let base_gradient = 5500.0
-        * (hemisphere * (basin_squared * gyre.gradient + gyre.value * basin_squared_gradient)
-            + vec2<f32>(
-                0.0,
-                basin_squared * gyre.value * hemisphere_gradient_y_per_m,
-            ));
-
     let pressure = atmosphere.pressure;
-    let pressure_envelope = basin_squared * hemisphere;
-    let pressure_envelope_gradient = hemisphere * basin_squared_gradient
-        + vec2<f32>(0.0, basin_squared * hemisphere_gradient_y_per_m);
-    let weather_gradient = 0.006
-        * (pressure_envelope * pressure.gradient_m_s
-            + pressure.potential_m2_s * pressure_envelope_gradient);
+    let gyre_gradient_m_s =
+        gyre_envelope * (5500.0 * gyre.gradient + 0.006 * pressure.gradient_m_s)
+        + vec2<f32>(
+            0.0,
+            (5500.0 * gyre.value + 0.006 * pressure.potential_m2_s)
+                * gyre_envelope_gradient_y_per_m,
+        );
+    let tidal_stream_m_s = -2400.0 * polar_capacity
+        * pow(1.0 + 400.0 / (water_depth_m + 15.0), 0.75)
+        * ocean_tide_height_sample(atmosphere, surface_tide).gradient;
+    let stream_m_s = stream_round_land_m_s(
+        position_m,
+        terrain_cluster,
+        rotate_left(gyre_gradient_m_s) + tidal_stream_m_s,
+    );
+    let drag_speed_m_s = 1.4e-4 * water_depth_m / (2.0 * 0.0025);
+    return stream_m_s * 2.0 / (1.0 + sqrt(1.0 + 2.0 * length(stream_m_s) / drag_speed_m_s));
+}
 
-    let tide = ocean_tide_height_sample(atmosphere, surface_tide);
-    let tidal_potential_gradient = 1200.0
-        * (basin * tide.gradient + tide.value * basin_gradient);
-    let current_m_s = rotate_left(base_gradient + weather_gradient) - tidal_potential_gradient;
-    return select(vec2<f32>(0.0), current_m_s, tide.value > terrain_elevation_m);
+fn stream_round_land_m_s(
+    position_m: vec2<f32>,
+    cluster: TerrainNoiseSample,
+    stream_m_s: vec2<f32>,
+) -> vec2<f32> {
+    let island = terrain_simplex_fractal_sample_from_circle(
+        TERRAIN_ISLAND_NOISE_FIELD,
+        position_m,
+        periodic_noise_circle_position(position_m),
+        1536.0,
+        3u,
+        0.35,
+        TERRAIN_ISLAND_CIRCLE_OCTAVE_COUNT,
+    );
+    let depth = max(SHORELINE_LAND_DENSITY - 0.78 * cluster.value - 0.22 * island.value, 0.0);
+    let rise_per_m = 0.78 * cluster.gradient + 0.22 * island.gradient;
+    let slope_per_m = max(length(rise_per_m), 1.0e-9);
+    let onshore = rise_per_m / slope_per_m;
+    let shore = 1.0 + depth / slope_per_m / 400.0;
+    let bent_m_s = stream_m_s + reflect(stream_m_s, onshore) / (shore * shore);
+    let step_m = 400.0 * bent_m_s / max(length(bent_m_s), 1.0e-9);
+    return bent_m_s * stream_open_share(position_m, step_m)
+        * stream_open_share(position_m, -step_m);
+}
+
+fn stream_open_share(position_m: vec2<f32>, step_m: vec2<f32>) -> f32 {
+    let land_density = vec2<f32>(
+        smooth_land_density(position_m + step_m),
+        smooth_land_density(position_m + 2.0 * step_m),
+    );
+    let blocked = smoothstep(
+        vec2<f32>(-0.05),
+        vec2<f32>(0.05),
+        land_density - SHORELINE_LAND_DENSITY,
+    );
+    return 1.0 - dot(vec2<f32>(0.5), blocked);
+}
+
+fn smooth_land_density(position_m: vec2<f32>) -> f32 {
+    return 0.78 * terrain_simplex_fractal_value(
+        TERRAIN_CLUSTER_NOISE_FIELD,
+        position_m,
+        8192.0,
+        3u,
+        0.5,
+        TERRAIN_CLUSTER_CIRCLE_OCTAVE_COUNT,
+    ) + 0.22 * terrain_simplex_fractal_value(
+        TERRAIN_ISLAND_NOISE_FIELD,
+        position_m,
+        1536.0,
+        3u,
+        0.35,
+        TERRAIN_ISLAND_CIRCLE_OCTAVE_COUNT,
+    );
 }
 
 fn ocean_forcing_at(position_m: vec2<f32>) -> vec3<f32> {
@@ -75,10 +117,10 @@ fn ocean_forcing_at(position_m: vec2<f32>) -> vec3<f32> {
     let tide = surface_tide_sample_at(position_m);
     let forcing = ocean_forcing_from_surface(position_m, terrain.elevation_m, atmosphere, tide);
     return vec3<f32>(
-        ocean_current_m_s_from_surface(
+        ocean_current_m_s(
             position_m,
             terrain.cluster,
-            terrain.elevation_m,
+            forcing.water_depth_m,
             atmosphere,
             tide,
         ),

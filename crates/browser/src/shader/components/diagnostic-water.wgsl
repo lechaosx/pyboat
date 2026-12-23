@@ -2,8 +2,9 @@ fn diagnostic_water_tide_height(input: VertexOutput) -> vec4<f32> {
     return vec4<f32>(signed_debug_color(tide_height_m() / 2.0), 1.0);
 }
 
+// The current, coloured as a wind ten times as fast.
 fn diagnostic_water_ocean_current(input: VertexOutput) -> vec4<f32> {
-    return vec4<f32>(wind_debug_color(ocean_forcing_at(input.world_position_m).xy), 1.0);
+    return vec4<f32>(wind_debug_color(10.0 * ocean_forcing_at(input.world_position_m).xy), 1.0);
 }
 
 fn diagnostic_water_visual_normals(input: VertexOutput) -> vec4<f32> {

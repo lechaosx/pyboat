@@ -248,7 +248,7 @@ fn procedural_bedrock_sample_from_circle(
         terrain_circle_position,
     );
     var unscaled: TerrainNoiseSample;
-    unscaled.value = 18.0 * (0.78 * cluster.value + 0.22 * island.value - 0.30);
+    unscaled.value = 18.0 * (0.78 * cluster.value + 0.22 * island.value - SHORELINE_LAND_DENSITY);
     unscaled.gradient = 18.0 * (0.78 * cluster.gradient + 0.22 * island.gradient);
     let island_ruggedness = terrain_smoothstep_sample(0.32, 0.58, cluster);
     var negative_cluster: TerrainNoiseSample;
@@ -717,7 +717,7 @@ fn broad_landform_elevation_m(position_m: vec2<f32>) -> f32 {
         0.35,
         TERRAIN_ISLAND_CIRCLE_OCTAVE_COUNT,
     );
-    let unscaled_elevation_m = 18.0 * (0.78 * cluster + 0.22 * island - 0.30);
+    let unscaled_elevation_m = 18.0 * (0.78 * cluster + 0.22 * island - SHORELINE_LAND_DENSITY);
     let island_ruggedness = smoothstep(0.32, 0.58, cluster);
     let trench_depth = smoothstep(0.50, 0.74, -cluster);
     let elevation_scale = TERRAIN_ELEVATION_SCALE
