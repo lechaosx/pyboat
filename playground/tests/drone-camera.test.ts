@@ -2,10 +2,9 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
   droneAnchorShiftM,
-  droneCameraAtHeight,
+  droneCameraShowing,
   droneViewHeightM,
   droneViewScaleM,
-  wheeledDroneCamera,
   type DroneCamera,
 } from "../src/drone-camera.ts";
 
@@ -22,66 +21,45 @@ function rayOffsetM(camera: DroneCamera, u: number, elevationM: number): number 
 }
 
 describe("playground drone camera", () => {
-  test("a wheel step moves the camera at its field of view", () => {
-    const wheeled = wheeledDroneCamera(camera, 2, { ctrlKey: false, shiftKey: false });
+  test("showing more or less sea keeps the camera's height", () => {
+    const wider = droneCameraShowing(camera, 2 * droneViewHeightM(camera));
 
-    assert.equal(wheeled.fieldOfViewDegrees, camera.fieldOfViewDegrees);
-    assertClose(wheeled.heightM, 2000);
-    assertClose(droneViewHeightM(wheeled), 2 * droneViewHeightM(camera));
+    assert.equal(wider.heightM, camera.heightM);
+    assertClose(droneViewHeightM(wider), 2 * droneViewHeightM(camera));
   });
 
-  test("a Ctrl+wheel step changes the field of view at the camera's height", () => {
-    const wheeled = wheeledDroneCamera(camera, 2, { ctrlKey: true, shiftKey: false });
+  test("showing more sea than the widest lens can raises the camera", () => {
+    const highest = droneCameraShowing(camera, 100_000);
 
-    assert.equal(wheeled.heightM, camera.heightM);
-    assertClose(wheeled.fieldOfViewDegrees, 60);
+    assertClose(highest.fieldOfViewDegrees, 170);
+    assertClose(droneViewHeightM(highest), 100_000);
   });
 
-  test("a Shift+wheel step dolly zooms at the sea-level view height", () => {
-    const wheeled = wheeledDroneCamera(camera, 0.5, { ctrlKey: false, shiftKey: true });
-
-    assertClose(wheeled.fieldOfViewDegrees, 15);
-    assertClose(droneViewHeightM(wheeled), droneViewHeightM(camera));
-    assert.ok(wheeled.heightM > 2 * camera.heightM);
-  });
-
-  test("a wheel step keeps the field of view inside the lens's range", () => {
-    for (const shiftKey of [false, true]) {
-      const modifiers = { ctrlKey: !shiftKey, shiftKey };
-      assert.equal(wheeledDroneCamera(camera, 100, modifiers).fieldOfViewDegrees, 170);
-      assert.equal(wheeledDroneCamera(camera, 1e-9, modifiers).fieldOfViewDegrees, 0.01);
-    }
-  });
-
-  test("moved to another height keeps the sea-level view height", () => {
-    const moved = droneCameraAtHeight(camera, 250);
-
-    assert.equal(moved.heightM, 250);
-    assertClose(droneViewHeightM(moved), droneViewHeightM(camera));
-  });
-
-  test("every wheel step keeps the terrain point under the cursor there", () => {
+  test("zooming or raising the camera keeps the terrain point under the cursor there", () => {
     // A 90° lens's image edge ray reaches as far sideways as it has descended.
     assertClose(0.5 * droneViewScaleM({ heightM: 1000, fieldOfViewDegrees: 90 }, 300), 700);
     const u = 0.37;
+    const view = droneViewHeightM(camera);
     for (const elevationM of [0, 300]) {
-      for (const scale of [0.5, 2]) {
-        for (const [ctrlKey, shiftKey] of [[false, false], [true, false], [false, true]]) {
-          const next = wheeledDroneCamera(camera, scale, { ctrlKey, shiftKey });
-          const centerShiftM = u * droneAnchorShiftM(camera, next, elevationM);
+      for (const next of [
+        droneCameraShowing(camera, view / 2),
+        droneCameraShowing(camera, view * 2),
+        droneCameraShowing({ ...camera, heightM: 500 }, view),
+        droneCameraShowing({ ...camera, heightM: 2000 }, view),
+      ]) {
+        const centerShiftM = u * droneAnchorShiftM(camera, next, elevationM);
 
-          assertClose(
-            rayOffsetM(camera, u, elevationM) - centerShiftM,
-            rayOffsetM(next, u, elevationM),
-          );
-        }
+        assertClose(
+          rayOffsetM(camera, u, elevationM) - centerShiftM,
+          rayOffsetM(next, u, elevationM),
+        );
       }
     }
   });
 
   test("a point not below the camera anchors input at sea level", () => {
     assertClose(droneViewScaleM(camera, camera.heightM), droneViewHeightM(camera));
-    const below = droneCameraAtHeight(camera, 200);
+    const below = droneCameraShowing({ ...camera, heightM: 200 }, droneViewHeightM(camera));
     for (const [from, to] of [[camera, below], [below, camera]]) {
       assertClose(
         droneAnchorShiftM(from, to, 300),

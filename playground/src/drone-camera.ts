@@ -3,6 +3,7 @@
 export type DroneCamera = { heightM: number; fieldOfViewDegrees: number };
 
 export const droneFieldOfViewLimitsDegrees = { min: 0.01, max: 170 };
+export const droneViewHeightLimitsM = { min: 0.1, max: 1e7 };
 
 export function droneViewHeightM(camera: DroneCamera): number {
   return 2 * camera.heightM * Math.tan(camera.fieldOfViewDegrees * Math.PI / 360);
@@ -12,33 +13,14 @@ export function droneFieldOfViewDegrees(viewHeightM: number, heightM: number): n
   return 2 * Math.atan(viewHeightM / (2 * heightM)) * 180 / Math.PI;
 }
 
-// A wheel step scales the camera's height at its field of view; with Ctrl it
-// scales the field of view at its height, and with Shift it scales the field
-// of view and moves the camera to keep the sea-level view height (a dolly
-// zoom).
-export function wheeledDroneCamera(
-  camera: DroneCamera,
-  scale: number,
-  modifiers: { ctrlKey: boolean; shiftKey: boolean },
-): DroneCamera {
-  if (!modifiers.ctrlKey && !modifiers.shiftKey) {
-    return { ...camera, heightM: camera.heightM * scale };
-  }
-  const fieldOfViewDegrees = Math.min(
-    droneFieldOfViewLimitsDegrees.max,
-    Math.max(droneFieldOfViewLimitsDegrees.min, camera.fieldOfViewDegrees * scale),
+// The camera with a lens that shows `viewHeightM` of sea. Where no lens is wide
+// enough, the camera rises.
+export function droneCameraShowing(camera: DroneCamera, viewHeightM: number): DroneCamera {
+  const heightM = Math.max(
+    camera.heightM,
+    viewHeightM / (2 * Math.tan(droneFieldOfViewLimitsDegrees.max * Math.PI / 360)),
   );
-  if (modifiers.ctrlKey) return { ...camera, fieldOfViewDegrees };
-  return {
-    heightM: droneViewHeightM(camera) / (2 * Math.tan(fieldOfViewDegrees * Math.PI / 360)),
-    fieldOfViewDegrees,
-  };
-}
-
-// The camera moved to `heightM`, with the field of view that keeps its
-// sea-level view height.
-export function droneCameraAtHeight(camera: DroneCamera, heightM: number): DroneCamera {
-  return { heightM, fieldOfViewDegrees: droneFieldOfViewDegrees(droneViewHeightM(camera), heightM) };
+  return { heightM, fieldOfViewDegrees: droneFieldOfViewDegrees(viewHeightM, heightM) };
 }
 
 // Metres per image height between the point below the camera and where the eye

@@ -142,5 +142,5 @@ describe("the built pages", { concurrency: true }, () => {
     }));
 
   test("the playground draws its full scene", () =>
-    openPage("/playground/", (page) => page.getByText("full scene ready").waitFor()));
+    openPage("/playground/", (page) => page.locator("#preview[aria-busy=false]").waitFor()));
 });

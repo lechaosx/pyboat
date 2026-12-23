@@ -1,6 +1,7 @@
 import type { Caustics } from "./bed-light.ts";
 import { defaultPreset, presets, sailorId, sailorSettings, type Settings, type Shape } from "./controller-settings.ts";
 import { mapShaders, type DiagnosticSelection } from "./diagnostics.ts";
+import { droneViewHeightLimitsM } from "./drone-camera.ts";
 import { maximumProceduralTimeSeconds } from "./world-date.ts";
 
 export const levels = ["low", "medium", "high"] as const;
@@ -85,7 +86,7 @@ export function sceneFromQuery(search: string, defaults: Scene, details: DetailP
     seed: readableSeed(query.get("seed")) ?? defaults.seed,
     x: number("x", defaults.x),
     y: number("y", defaults.y),
-    view: number("view", defaults.view, 0.1, 1e7),
+    view: number("view", defaults.view, droneViewHeightLimitsM.min, droneViewHeightLimitsM.max),
     height: number("height", defaults.height, 0.1, 1e7),
     time: number("time", defaults.time, 0, maximumProceduralTimeSeconds),
     clock: number("clock", defaults.clock, 0, 100_000),

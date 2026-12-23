@@ -20,26 +20,33 @@ export const lanternLayoutEntries: GPUBindGroupLayoutEntry[] = [
 export type BoatWorld = { width: number; height: number; seed: bigint; tick: bigint };
 export type BoatView = { x: number; y: number; height: number; cameraHeight: number; outputWidth: number; outputHeight: number; sceneHeight: number; time: number };
 
+/** Whether keys pressed there write text instead of steering. */
+export function isTyping(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest("textarea, input:not([type=checkbox], [type=range])"));
+}
+
 export class DrivingBoat {
   driver: PlaygroundBoatDriver | undefined;
   readonly element = document.createElement("section");
-  readonly follow: HTMLInputElement;
-  readonly readout: HTMLElement;
   readonly message: HTMLElement;
+  /** Whether the picture stays with the boat. */
+  following = false;
+  paused = false;
+  private readonly readout: HTMLElement;
   private readonly sailor: HTMLSelectElement;
-  private readonly shape: HTMLSelectElement;
+  private readonly shapes: HTMLButtonElement[];
   private readonly axes = new Map(fields.map(field => [field, document.createElement("select")]));
+  private hull: Shape = "Dinghy";
   private settings: Settings = presets.Dinghy[defaultPreset.Dinghy]!.settings;
   private readonly heading: HTMLSelectElement;
   private readonly policyHelp: HTMLElement;
+  private readonly go: HTMLButtonElement;
   private readonly restart: HTMLButtonElement;
   private readonly remove: HTMLButtonElement;
-  private readonly pause: HTMLButtonElement;
   private readonly keys = new Set<string>();
   private pointer: { id: number; x: number; y: number; dx: number; dy: number } | undefined;
   private readonly stick = document.createElement("div");
   private world: BoatWorld | undefined;
-  private course = 0;
   private start: { world: BoatWorld; center: [number, number]; heading: number } | undefined;
 
   private readonly getWorld: () => BoatWorld;
@@ -54,59 +61,62 @@ export class DrivingBoat {
     playback: (active: boolean, paused: boolean) => void,
   ) {
     this.getWorld = getWorld; this.getCenter = getCenter; this.spawned = spawned; this.playback = playback;
-    this.element.className = "panel-section boat-controls";
-    this.element.innerHTML = `<h2>Drive a boat</h2>
-      <label>Boat <select id="boat-shape"><option>Dinghy</option><option>Brig</option></select></label>
-      <div class="boat-actions"><button id="boat-spawn">Spawn / respawn</button><button id="boat-restart" disabled>Repeat start</button><button id="boat-remove" disabled>Remove</button><button id="boat-pause" disabled>Pause</button></div>
-      <label for="boat-heading">Starting course <select id="boat-heading">
+    this.element.id = "sail";
+    this.element.innerHTML = `<h2>Sail</h2>
+      <div id="boat-shape" class="segments" role="group" aria-label="Boat"><button type="button" value="Dinghy">Dinghy</button><button type="button" value="Brig">Brig</button></div>
+      <div class="field"><label for="boat-heading">Start</label><select id="boat-heading">
         <option value="0">Downwind</option>
-        <option value="90">Beam reach (port wind)</option>
-        <option value="-90">Beam reach (starboard wind)</option>
-        <option value="180">Headwind</option>
-      </select></label>
-      <label for="boat-sailor">Preset <select id="boat-sailor" aria-describedby="boat-policy-help"></select></label>
-      <p id="boat-policy-help"></p>
-      <details id="boat-controls"><summary>Controller settings</summary></details>
-      <p><a href="./controller-lab/">Compare sailors in the Controller Lab</a></p>
-      <label><input id="boat-follow" type="checkbox" checked> Follow boat / drive with pointer</label>
-      <p>W/S power · A/D turn · gamepad or drag to steer toward a world direction. Disable follow to pan.</p>
-      <p>Driving uses real time; pause remains available.</p>
-      <output id="boat-readout"></output><p id="boat-message" role="status"></p>`;
-    this.follow = this.element.querySelector<HTMLInputElement>("#boat-follow")!;
+        <option value="90">Wind from port</option>
+        <option value="-90">Wind from starboard</option>
+        <option value="180">Into the wind</option>
+      </select></div>
+      <div class="actions"><button id="boat-go" class="primary" type="button" title="W, S, A and D, a gamepad, or drag on the water">Sail from here</button><button id="boat-restart" type="button" hidden>Start again</button><button id="boat-remove" class="quiet" type="button" hidden>Leave</button></div>
+      <p id="boat-message" class="hint" role="status"></p>
+      <p id="boat-readout" class="hint"></p>
+      <div class="field"><label for="boat-sailor">Steering</label><select id="boat-sailor" aria-describedby="boat-policy-help"></select></div>
+      <p id="boat-policy-help" class="hint"></p>
+      <details><summary>Set each part yourself</summary><div id="boat-controls"></div></details>
+      <p><a href="./controller-lab/">Compare ways of steering</a></p>`;
     this.readout = this.element.querySelector<HTMLElement>("#boat-readout")!;
     this.message = this.element.querySelector<HTMLElement>("#boat-message")!;
     this.sailor = this.element.querySelector<HTMLSelectElement>("#boat-sailor")!;
-    this.shape = this.element.querySelector<HTMLSelectElement>("#boat-shape")!;
+    this.shapes = [...this.element.querySelectorAll<HTMLButtonElement>("#boat-shape button")];
     this.heading = this.element.querySelector<HTMLSelectElement>("#boat-heading")!;
     this.policyHelp = this.element.querySelector<HTMLElement>("#boat-policy-help")!;
+    this.go = this.element.querySelector<HTMLButtonElement>("#boat-go")!;
     this.restart = this.element.querySelector<HTMLButtonElement>("#boat-restart")!;
     this.remove = this.element.querySelector<HTMLButtonElement>("#boat-remove")!;
-    this.pause = this.element.querySelector<HTMLButtonElement>("#boat-pause")!;
     this.sailor.addEventListener("change", () => this.applySettings(presets[this.hull][this.sailor.value]!.settings));
-    this.shape.addEventListener("change", () => {
-      this.applySettings(presets[this.hull][defaultPreset[this.hull]]!.settings);
-    });
+    for (const button of this.shapes) {
+      button.addEventListener("click", () => {
+        const shape = button.value as Shape;
+        if (shape === this.hull) return;
+        if (this.start) this.sail({ shape, course: this.start.heading });
+        else this.setHull(shape);
+      });
+    }
     const controls = this.element.querySelector("#boat-controls")!;
     for (const [field, select] of this.axes) {
+      const row = document.createElement("div");
+      row.className = "field";
       const label = document.createElement("label");
-      label.append(axes[field][0], select);
-      select.id = "boat-" + field;
+      label.textContent = axes[field][0];
+      select.id = label.htmlFor = "boat-" + field;
       select.addEventListener("change", () => this.applySettings(changeAxis(this.settings, field, select.value)));
-      controls.append(label);
+      row.append(label, select);
+      controls.append(row);
     }
-    this.applySettings(this.settings);
-    this.element.querySelector("#boat-spawn")!.addEventListener("click", () => {
-      this.spawn(this.getWorld(), this.getCenter(), Number(this.heading.value), false);
+    this.setHull(this.hull);
+    this.go.addEventListener("click", () => {
+      if (this.driver) this.setPaused(!this.paused);
+      else this.spawn(this.getWorld(), this.getCenter(), Number(this.heading.value));
     });
     this.restart.addEventListener("click", () => {
-      if (this.start) this.spawn(this.start.world, this.start.center, this.start.heading, this.pause.textContent === "Resume");
+      if (this.start) this.spawn(this.start.world, this.start.center, this.start.heading);
     });
     this.remove.addEventListener("click", () => this.leave());
-    this.pause.addEventListener("click", () => {
-      this.setPaused(this.pause.textContent === "Pause");
-    });
     window.addEventListener("keydown", (event) => {
-      if (!this.driver || (event.target instanceof HTMLElement && event.target.closest("input, select, textarea"))) return;
+      if (!this.driver || event.ctrlKey || event.metaKey || event.altKey || isTyping(event.target)) return;
       if (["KeyW", "KeyS", "KeyA", "KeyD"].includes(event.code)) {
         this.keys.add(event.code); event.preventDefault();
       }
@@ -114,17 +124,21 @@ export class DrivingBoat {
     window.addEventListener("keyup", (event) => this.keys.delete(event.code));
     window.addEventListener("blur", () => this.clearInput());
     document.addEventListener("visibilitychange", () => { if (document.hidden) this.clearInput(); });
-    window.addEventListener("focusin", (event) => { if (event.target instanceof HTMLElement && event.target.closest("input, select, textarea")) this.clearInput(); });
-    this.follow.addEventListener("change", () => this.clearInput());
+    // An open list can keep the release of a held key to itself.
+    for (const type of ["focusin", "pointerdown"]) {
+      window.addEventListener(type, ({ target }) => {
+        if (isTyping(target) || target instanceof HTMLSelectElement) this.clearInput();
+      });
+    }
     this.stick.className = "boat-stick"; this.stick.hidden = true;
     this.stick.innerHTML = "<span></span>";
-    canvas.parentElement!.append(this.stick);
+    canvas.after(this.stick);
     canvas.addEventListener("pointerdown", (event) => {
-      if (!this.driving || event.button !== 0 || this.pointer) return;
+      if (!this.driving || event.button !== 0 || !event.isPrimary) return;
       this.pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, dx: 0, dy: 0 };
-      canvas.setPointerCapture(event.pointerId);
       this.stick.hidden = false;
-      const rect = canvas.parentElement!.getBoundingClientRect();
+      this.stick.firstElementChild!.removeAttribute("style");
+      const rect = canvas.getBoundingClientRect();
       this.stick.style.left = `${event.clientX - rect.left}px`;
       this.stick.style.top = `${event.clientY - rect.top}px`;
     });
@@ -136,49 +150,61 @@ export class DrivingBoat {
       this.pointer.dx = dx / scale; this.pointer.dy = dy / scale;
       this.stick.firstElementChild!.setAttribute("style", `transform: translate(${this.pointer.dx * 48}px, ${-this.pointer.dy * 48}px)`);
     });
-    const release = (event: PointerEvent) => { if (this.pointer?.id === event.pointerId) { this.pointer = undefined; this.stick.hidden = true; } };
+    const release = (event: PointerEvent) => { if (this.pointer?.id === event.pointerId) this.releaseStick(); };
     canvas.addEventListener("pointerup", release);
     canvas.addEventListener("pointercancel", release);
     canvas.addEventListener("lostpointercapture", release);
   }
-  /** What sails next; without a sailor, the chosen one if it knows the boat. */
-  choose({ shape, course, sailor }: Omit<BoatStart, "sailor"> & { sailor?: Settings }): void {
-    this.heading.value = String(course);
-    if (shape !== this.hull) {
-      this.shape.value = shape;
-      this.settings = presets[shape][defaultPreset[shape]]!.settings;
-    }
-    this.applySettings(sailor ?? this.settings);
-  }
-  /** Sails from the view's centre. */
-  sail(start: Parameters<DrivingBoat["choose"]>[0]): void {
-    this.leave();
-    this.choose(start);
-    this.spawn(this.getWorld(), this.getCenter(), start.course, false);
-  }
-  leave(): void {
-    if (!this.driver) return;
-    this.driver.free(); this.driver = undefined; this.clearInput();
-    this.shape.disabled = false; this.shape.title = "";
-    this.start = undefined;
-    this.restart.disabled = this.remove.disabled = this.pause.disabled = true;
-    this.readout.textContent = ""; this.message.textContent = "";
-    this.playback(false, false);
-  }
+  /** Whether a drag on the water steers instead of moving the view. */
+  get driving(): boolean { return Boolean(this.driver) && !this.paused; }
   get steering(): Omit<BoatStart, "course"> { return { shape: this.hull, sailor: this.settings }; }
   /** The start direction on the list, which lacks most courses a link can name. */
   get startCourse(): number | undefined { return this.heading.value ? Number(this.heading.value) : undefined; }
   /** What a link needs to start a boat like this one here. */
   get sailing(): BoatStart | undefined {
-    return this.driver && { ...this.steering, course: this.course };
+    return this.start && { ...this.steering, course: this.start.heading };
   }
-  get driving(): boolean { return Boolean(this.driver && this.follow.checked); }
+  /** What sails next; without a sailor, the chosen one if it knows the boat. */
+  choose({ shape, course, sailor }: Omit<BoatStart, "sailor"> & { sailor?: Settings }): void {
+    this.heading.value = String(course);
+    if (shape !== this.hull) this.setHull(shape);
+    if (sailor) this.applySettings(sailor);
+  }
+  /** Sails from the view's centre, or tells why it can't. */
+  sail(start: Parameters<DrivingBoat["choose"]>[0]): string | undefined {
+    this.leave();
+    this.choose(start);
+    this.spawn(this.getWorld(), this.getCenter(), start.course);
+    return this.driver ? undefined : this.message.textContent;
+  }
+  leave(): void {
+    if (!this.driver) return;
+    this.driver.free(); this.driver = undefined; this.clearInput();
+    this.start = undefined;
+    this.following = this.paused = false;
+    this.readout.textContent = this.message.textContent = "";
+    this.syncActions();
+    this.playback(false, false);
+  }
   setPaused(paused: boolean): void {
-    this.pause.textContent = paused ? "Resume" : "Pause";
+    this.paused = paused;
+    if (!paused) this.following = true;
+    this.clearInput();
+    this.syncActions();
     this.playback(true, paused);
   }
-  private clearInput(): void { this.keys.clear(); this.pointer = undefined; this.stick.hidden = true; }
-  private get hull(): Shape { return this.shape.value as Shape; }
+  releaseStick(): void { this.pointer = undefined; this.stick.hidden = true; }
+  private clearInput(): void { this.keys.clear(); this.releaseStick(); }
+  private syncActions(): void {
+    this.go.textContent = !this.driver ? "Sail from here" : this.paused ? "Sail on" : "Pause";
+    this.go.classList.toggle("primary", !this.driving);
+    this.restart.hidden = this.remove.hidden = !this.driver;
+  }
+  private setHull(shape: Shape): void {
+    this.hull = shape;
+    for (const button of this.shapes) button.setAttribute("aria-pressed", String(button.value === shape));
+    this.applySettings(presets[shape][defaultPreset[shape]]!.settings);
+  }
   private applySettings(settings: Settings): void {
     this.driver?.set_controller(serialize(this.hull, settings));
     this.settings = settings;
@@ -188,17 +214,15 @@ export class DrivingBoat {
       fillAxis(select, field, settings, next => controller_error(serialize(this.hull, next)));
     }
   }
-  private spawn(world: BoatWorld, center: [number, number], heading: number, paused: boolean): void {
+  private spawn(world: BoatWorld, center: [number, number], heading: number): void {
     try {
       const driver = new PlaygroundBoatDriver(world.width, world.height, world.seed, world.tick, ...center, heading, serialize(this.hull, this.settings));
       this.driver?.free(); this.driver = driver;
-      this.shape.disabled = true; this.shape.title = "Remove the boat to switch hulls.";
       this.start = { world, center, heading };
       this.heading.value = String(heading);
-      this.course = heading;
-      this.world = world; this.clearInput(); this.follow.checked = true;
-      this.restart.disabled = this.remove.disabled = this.pause.disabled = false;
-      this.setPaused(paused);
+      this.world = world;
+      this.following = true;
+      this.setPaused(false);
       const state = driver.state(); this.spawned([state[0]!, state[1]!], world.tick, driver.length_m());
       this.message.textContent = "";
     } catch (error) { this.message.textContent = String(error); }
@@ -209,9 +233,8 @@ export class DrivingBoat {
     if (!this.world || world.width !== this.world.width || world.height !== this.world.height || world.seed !== this.world.seed || world.tick !== this.world.tick) {
       this.driver.rebase(world.width, world.height, world.seed, world.tick);
       this.world = world;
-      this.start = undefined;
-      this.restart.disabled = true;
-      this.message.textContent = "World changed. Respawn to save a new start.";
+      // Starting again begins at the time and in the world now chosen.
+      if (this.start) this.start.world = world;
     }
   }
   step(): void {
@@ -225,10 +248,11 @@ export class DrivingBoat {
   state(): Float64Array | undefined {
     const state = this.driver?.state();
     if (state) {
+      const degrees = (radians: number) => (radians * 180 / Math.PI).toLocaleString("en", { maximumFractionDigits: 0, signDisplay: "negative" }) + "°";
       const trim = this.hull === "Brig"
-        ? "yards " + [state[12]!, state[13]!].map(rad => (rad * 180 / Math.PI).toFixed(0) + "°").join(" / ")
-        : "boom " + (state[7]! * 180 / Math.PI).toFixed(0) + "°";
-      this.readout.textContent = `${state[3]!.toFixed(2)} m/s · yaw ${(state[4]! * 180 / Math.PI).toFixed(1)}°/s · ${trim} · canvas ${(100 * state[11]!).toFixed(1)}% · depth ${state[10]!.toFixed(1)} m · intent ${state[5]!.toFixed(2)}, ${state[6]!.toFixed(2)}`;
+        ? "yards " + [state[12]!, state[13]!].map(degrees).join(" / ")
+        : "boom " + degrees(state[7]!);
+      this.readout.textContent = `${state[3]!.toFixed(1)} m/s · turning ${degrees(state[4]!)}/s · ${trim} · sail ${(100 * state[11]!).toFixed(0)}% open · ${state[10]!.toFixed(state[10]! < 10 ? 1 : 0)} m deep`;
     }
     return state;
   }
