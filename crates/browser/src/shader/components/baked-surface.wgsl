@@ -1,9 +1,10 @@
 // The static surface kept between frames in a toroidal clipmap on
 // world-anchored lattices. Each level holds, per texel, a half-precision layer
-// of elevation with land ice and its gradient, then eight-bit layers of the
+// of elevation with land ice, its gradient, and what stands there as in
+// `BakedHeight`, then eight-bit layers of the
 // dry, snowless, unseasoned land colour, which also colours the bed beneath
 // water, and unresolved detail slope;
-// the land detail gradient, wettable share, and surface grade; the autumn
+// the land detail gradient, wettable share, and `snow_rank`; the autumn
 // colour change, or on texels with land ice its colour grade and relief, and
 // the snow detail scale; the dormancy colour
 // change and land ice amount; the sea-ice plate noises with their relief
@@ -91,10 +92,11 @@ fn baked_bilinear(corners: BakedCorners, fraction: vec2<f32>) -> vec4<f32> {
 
 // Elevation by bicubic Hermite reconstruction from the baked slopes, with the
 // cross derivative estimated from their differences across the cell, then
-// the kelp's `kelp_zone_density`.
+// what stands there: the kelp's `kelp_zone_density` on beds, and on land the
+// height in metres of the stone, shrub or tree, negated.
 struct BakedHeight {
     elevation: TerrainNoiseSample,
-    kelp: f32,
+    standing: f32,
 };
 
 fn baked_height_at(cell: BakedSurfaceCell) -> BakedHeight {
@@ -127,7 +129,7 @@ struct BakedLand {
     unresolved_slope: f32,
     detail_gradient: vec2<f32>,
     wettable_share: f32,
-    surface_grade: f32,
+    snow_rank: f32,
     autumn_color: vec3<f32>,
     snow_detail_scale: f32,
     dormancy_color: vec3<f32>,
@@ -234,6 +236,50 @@ fn baked_sea_ice_detail_at(cell: BakedSurfaceCell) -> SeaIceDetail {
         2.0 * detail.y - 1.0,
         decode_detail_gradient(detail.zw, BAKED_SEA_ICE_GRADIENT_RANGE),
     );
+}
+
+// The highest body the bake stands on the ground, and the farthest its
+// shadow is followed.
+const HIGHEST_BODY_M: f32 = 6.8;
+const LONGEST_BODY_SHADOW_M: f32 = 9.0;
+const BODY_SHADOW_STEPS: u32 = 7u;
+
+// The share of the beam toward `light` that the stones, shrubs and trees around
+// `position_m` leave on what stands `height_m` above the ground there.
+// Compromises: the ground between them is taken as level; shadows of a low
+// Sun end after `LONGEST_BODY_SHADOW_M`; bodies too small for the bake's
+// texels cast none, so distant views stand a little too bright; and only the
+// Sun's shadows are drawn, and only on land, so stones and trees cast none by
+// moonlight or on water.
+fn ground_body_light(position_m: vec2<f32>, height_m: f32, light: vec3<f32>) -> f32 {
+    let horizontal = length(light.xy);
+    let slanted = light.z > 0.0 && horizontal >= 1e-3;
+    if !slanted && !EVALUATE_ALL_BRANCHES {
+        return 1.0;
+    }
+    let grid = scene.baked_surface_grid_m;
+    let size = textureDimensions(baked_height).xy;
+    let relative_m = camera_relative_position_m(position_m);
+    let climb = light.z / horizontal;
+    let reach_m = min((HIGHEST_BODY_M - height_m) / climb, LONGEST_BODY_SHADOW_M);
+    var hidden = 0.0;
+    for (var index = 1u; index <= BODY_SHADOW_STEPS; index++) {
+        let share = f32(index) / f32(BODY_SHADOW_STEPS);
+        let distance_m = reach_m * share * share;
+        let texel = round((relative_m + distance_m * light.xy / horizontal - grid.xy) / grid.zw);
+        if all(texel >= vec2<f32>(0.0)) && all(texel < vec2<f32>(scene.baked_surface_texels.zw)) {
+            // Both terms stay below the size, so one subtraction wraps them.
+            let unwrapped = scene.baked_surface_texels.xy + vec2<u32>(texel);
+            let slot = select(unwrapped, unwrapped - size, unwrapped >= size);
+            let above_m = -textureLoad(baked_height, slot, scene.baked_surface_level.x, 0).w
+                - height_m - climb * distance_m;
+            // What the beam clears between two steps blurs the edge, which
+            // would otherwise show the steps.
+            let step_m = reach_m * (2.0 * share + 1.0 / f32(BODY_SHADOW_STEPS)) / f32(BODY_SHADOW_STEPS);
+            hidden = max(hidden, smoothstep(0.0, 0.15 + climb * step_m, above_m));
+        }
+    }
+    return select(1.0, 1.0 - 0.9 * hidden, slanted);
 }
 
 fn scene_surface_at(
@@ -402,11 +448,12 @@ fn scene_surface_at(
     var wettable = 0.0;
     if bare_land || EVALUATE_ALL_BRANCHES {
         let land = baked_land_at(cell, color);
-        let snow_amount = smoothstep(
+        let snow_share = smoothstep(
             0.10,
             0.55,
             local_snow_cover_from_atmosphere(elevation.value, atmosphere),
         );
+        let snow_amount = ranked_snow(snow_share, land.snow_rank);
         surface = select_terrain_surface(
             surface,
             baked_land_surface(land, elevation.value, snow_amount, atmosphere),
@@ -424,7 +471,7 @@ fn scene_surface_at(
         lighting.z,
         length(baked_elevation.gradient),
         bed_unresolved_slope,
-        baked_height.kelp,
+        baked_height.standing,
     );
 }
 
@@ -458,7 +505,7 @@ fn baked_land_surface(
     let snowy = snow_amount > 0.0 && baked.land_ice_amount < 1.0;
     if snowy || EVALUATE_ALL_BRANCHES {
         var cover = TerrainSurface(
-            solid_material_color_visibility().y * snow_color(baked.surface_grade),
+            solid_material_color_visibility().y * snow_color(baked.snow_rank),
             baked.snow_detail_scale * baked.detail_gradient,
             // Snow keeps the land's unresolved slope, mostly the terrain's.
             baked.unresolved_slope,

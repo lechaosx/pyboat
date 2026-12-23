@@ -33,17 +33,12 @@ const SIDE_MARGIN_TEXELS: f64 = 2.0 * (VIEW_MARGIN_TEXELS + 2.0);
 /// A finer rung replaces the read one only once it holds a view this much
 /// wider, so a view near a rung boundary does not alternate between rebakes.
 const ZOOM_IN_MARGIN: f64 = 1.05;
-/// A view no level holds bakes a level this many octaves coarser first, a
-/// sixteenth of the texels, which one frame's budget covers.
+/// A view no level holds bakes a level this many octaves coarser first. A
+/// frame bakes no more than that takes, about a sixteenth of a level, so a
+/// teleport reads the coarse level for some sixteen frames. In 1080p zoom
+/// sequences on a Radeon 780M slowed by a busy processor the shipped bake pass
+/// took 19-24 ms for these texels.
 const COLD_START_OCTAVES: i32 = 2;
-/// A frame bakes an eighth of a level, so a teleport reads a complete level
-/// within eight frames, but at most `FILL_CAP_TEXELS`, and never less than a
-/// sixteenth, which holds a cold start's coarse view.
-const FILL_FRACTION: f64 = 1.0 / 8.0;
-const MINIMUM_FILL_FRACTION: f64 = 1.0 / 16.0;
-/// An eighth of a 1080p scene's level: in 1080p zoom and teleport sequences on
-/// a Radeon 780M the shipped bake pass took 4.9-8.0 ms for these texels.
-const FILL_CAP_TEXELS: f64 = (1 << 19) as f64;
 /// Without a rung change in sight, the standby bakes at least this share of a
 /// level per frame, completing within half a second.
 const STANDBY_FLOOR_FRACTION: f64 = 1.0 / 32.0;
@@ -87,15 +82,13 @@ pub fn baked_surface_sizes(scene_size: (u32, u32), memory_bytes: u64) -> BakedSu
     while density > 0.0 && bake_bytes(texels(density)) > memory_bytes {
         density *= 0.99;
     }
-    let texels = texels(density);
-    let level = f64::from(texels[0]) * f64::from(texels[1]);
     BakedSurfaceSizes {
-        texels,
+        texels: texels(density),
         density,
-        fill_budget_texels: (FILL_FRACTION * level)
-            .min(FILL_CAP_TEXELS)
-            .max(MINIMUM_FILL_FRACTION * level)
-            .ceil() as i64,
+        fill_budget_texels: texels(density / 2.0_f64.powi(COLD_START_OCTAVES))
+            .iter()
+            .map(|&side| i64::from(side))
+            .product(),
     }
 }
 
@@ -1155,19 +1148,28 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_bakes_a_bounded_share_of_a_large_level_and_a_cold_start_level_at_once() {
-        for scene in [(3840, 2160), (2560, 1440)] {
+    fn a_cold_start_shows_its_view_at_once_and_bakes_little_of_a_level_a_frame() {
+        let world = WorldGeometry::default();
+        for scene in [(960, 540), (1170, 540), (1920, 1080), (3840, 2160)] {
             let sizes = baked_surface_sizes(scene, 512 << 20);
             let level = i64::from(sizes.texels[0]) * i64::from(sizes.texels[1]);
-            assert!(sizes.fill_budget_texels * 8 < level, "{scene:?}: {sizes:?}");
-            assert!(
-                sizes.fill_budget_texels * 16 >= level,
-                "{scene:?}: {sizes:?}"
-            );
+            // Pixels from a rung's lower bound to its upper one.
+            for step in 0..16 {
+                let footprint_m = 0.25 * 2.0_f32.powf(step as f32 / 32.0);
+                let view = [scene.0, scene.1].map(|side| side as f32 * footprint_m);
+                let mut surface = BakedSurface::new(sizes);
+                let frame = surface.frame(world, SEED, [800.0, 0.0], view, footprint_m);
+                assert!(
+                    view_baked(&frame, world, view),
+                    "{scene:?} at {footprint_m} m leaves the view to direct evaluation",
+                );
+                assert!(
+                    i64::from(frame.fill_texels) * 15 <= level,
+                    "{scene:?} at {footprint_m} m bakes {} of {level} texels",
+                    frame.fill_texels,
+                );
+            }
         }
-        let small = sizes();
-        let level = i64::from(small.texels[0]) * i64::from(small.texels[1]);
-        assert!(small.fill_budget_texels * 8 >= level, "{small:?}");
     }
 
     #[test]
@@ -1207,7 +1209,7 @@ mod tests {
         let camera_m = [800.0, 0.0];
         let mut surface = BakedSurface::new(sizes());
         let fine = footprint_m(BOAT_VIEW_M);
-        let mut settled = |footprint| {
+        let settled = |surface: &mut BakedSurface, footprint| {
             for _ in 0..64 {
                 let frame = surface.frame(world, SEED, camera_m, BOAT_VIEW_M, footprint);
                 surface.commit();
@@ -1217,17 +1219,17 @@ mod tests {
             }
             panic!("the baked surface keeps filling at a fixed footprint");
         };
-        let fine_spacing = settled(fine);
+        let fine_spacing = settled(&mut surface, fine);
         let coarse = fine * (rung_ratio() as f32).powi(3) * 1.01;
         let frame = surface.frame(world, SEED, camera_m, BOAT_VIEW_M, coarse);
         surface.commit();
         assert!(view_baked(&frame, world, BOAT_VIEW_M));
-        let read_spacing = spacing_y_m(&frame);
-        assert!(read_spacing > fine_spacing);
+        assert!(spacing_y_m(&frame) > fine_spacing);
+        let coarse_spacing = settled(&mut surface, coarse);
         for rect in rects(&frame) {
             assert!(
-                rect.spacing_m[1] <= read_spacing * 1.001,
-                "bakes {} m texels to read {read_spacing} m ones",
+                rect.spacing_m[1] <= coarse_spacing * 1.001,
+                "bakes {} m texels to settle on {coarse_spacing} m ones",
                 rect.spacing_m[1]
             );
         }

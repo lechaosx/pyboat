@@ -96,8 +96,8 @@ struct SceneSurface {
     sand_cover: f32,
     slope: f32,
     bed_unresolved_slope: f32,
-    // The baked `kelp_zone_density`, none where composed directly.
-    kelp: f32,
+    // The baked `BakedHeight.standing`, none where composed directly.
+    standing: f32,
 };
 
 fn composed_scene_surface(
@@ -920,7 +920,11 @@ fn lit_scene_surface(
             land_relief_light(scene_surface, surface_direct_light, vec2<f32>(1.0)),
             view.z,
         );
-        response.sun *= split.normal.x;
+        response.sun *= split.normal.x * ground_body_light(
+            position_m,
+            max(-scene_surface.standing, 0.0),
+            surface_direct_light.sun_direction,
+        );
         response.moon *= split.normal.y;
     } else if !illumination {
         let depth_m = water_height_m - scene_surface.elevation_m;
@@ -938,8 +942,8 @@ fn lit_scene_surface(
         // sparing the deeper beds the water shows the shadow's reads: only
         // beds within the kelp's depths take its shadow, which ends where the
         // bed beside a canopy drops below them.
-        let kelp_zone = -scene_surface.elevation_m < KELP_DEEPEST_M.y && scene_surface.kelp > 0.0;
-        let kelp_density = max(scene_surface.kelp - 1.0, 0.0);
+        let kelp_zone = -scene_surface.elevation_m < KELP_DEEPEST_M.y && scene_surface.standing > 0.0;
+        let kelp_density = max(scene_surface.standing - 1.0, 0.0);
         // Kelp is drawn only with caustics; otherwise the bake holds none.
         let drawn = kelp_drawn();
         let sun_shadow = underwater_sun_boat_shadow(

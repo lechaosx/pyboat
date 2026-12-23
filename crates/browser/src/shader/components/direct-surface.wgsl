@@ -9,6 +9,7 @@ fn scene_surface_at(
         circle_position,
         atmosphere.climate,
     );
+    covers_broken = true;
     return composed_scene_surface(
         position_m,
         terrain,
@@ -36,6 +37,12 @@ fn kelp_drawn() -> bool {
 
 fn bed_sunlight(relative_m: vec2<f32>, sigma_m: f32) -> vec2<f32> {
     return vec2<f32>(1.0);
+}
+
+// Compromise: stones and crowns cast no shadow here, since following one would
+// compose the ground anew at every step.
+fn ground_body_light(position_m: vec2<f32>, height_m: f32, light: vec3<f32>) -> f32 {
+    return 1.0;
 }
 
 // Direct composition holds no kelp.

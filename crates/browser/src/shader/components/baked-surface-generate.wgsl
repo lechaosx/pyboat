@@ -56,7 +56,7 @@ fn baked_surface_texel(invocation: u32) -> BakedSurfaceTexel {
 }
 
 struct BakedSurfaceValues {
-    // Elevation and its gradient, then padding.
+    // Elevation and its gradient, then the height of the stone, shrub or tree.
     height: vec4<f32>,
     color: vec3<f32>,
     unresolved_slope: f32,
@@ -67,7 +67,9 @@ struct BakedSurfaceValues {
     wettable_share: f32,
     sediment_share: f32,
     sand_cover: f32,
-    surface_grade: f32,
+    // Before its cover breaks up, which kelp's far wider beds average over.
+    sand_share: f32,
+    snow_rank: f32,
     autumn_color: vec3<f32>,
     snow_detail_scale: f32,
     dormancy_color: vec3<f32>,
@@ -156,6 +158,7 @@ fn baked_surface_values_at(position_m: vec2<f32>, spacing_m: f32) -> BakedSurfac
     var surface = ice;
     if land_shows || EVALUATE_ALL_BRANCHES {
         surface_baking = true;
+        covers_broken = true;
         var atmosphere: SurfaceAtmosphereSample;
         atmosphere.climate = climate;
         let land = terrain_surface(
@@ -182,7 +185,9 @@ fn baked_surface_values_at(position_m: vec2<f32>, spacing_m: f32) -> BakedSurfac
         values.wettable_share = kept * factors.wettable_share;
         values.sediment_share = factors.sediment_share;
         values.sand_cover = factors.sand_cover;
-        values.surface_grade = factors.surface_grade;
+        values.sand_share = factors.sand_share;
+        values.height.w = kept * factors.body_height_m;
+        values.snow_rank = factors.snow_rank;
         values.autumn_color = kept * factors.autumn_color;
         values.dormancy_color = kept * factors.dormancy_color;
         values.snow_detail_scale = length(factors.snow_detail_gradient)
@@ -215,7 +220,7 @@ fn baked_surface_values_at(position_m: vec2<f32>, spacing_m: f32) -> BakedSurfac
     let fringe_m = KELP_SHALLOWEST_M.y - KELP_SHALLOWEST_M.x;
     let suited = select(
         0.0,
-        kelp_suitability(-terrain.elevation_m, 1.0 - values.sand_cover, warmest_water_c, freezes)
+        kelp_suitability(-terrain.elevation_m, 1.0 - values.sand_share, warmest_water_c, freezes)
             * smoothstep(hold_depth_m, hold_depth_m + fringe_m, -terrain.elevation_m),
         values.holds_kelp,
     );
@@ -252,7 +257,11 @@ fn generate_baked_surface(@builtin(global_invocation_id) invocation_id: vec3<u32
         baked_height_output,
         texel.slot,
         texel.level,
-        vec4<f32>(values.height.xyz, kelp_zone_density(values.kelp_zone, values.kelp.density)),
+        vec4<f32>(values.height.xyz, select(
+            kelp_zone_density(values.kelp_zone, values.kelp.density),
+            -values.height.w,
+            values.height.w > 0.0 && (values.height.x >= 0.0 || !values.kelp_zone),
+        )),
     );
     let layer = BAKED_SURFACE_COLOR_LAYERS * texel.level;
     textureStore(
@@ -264,7 +273,7 @@ fn generate_baked_surface(@builtin(global_invocation_id) invocation_id: vec3<u32
     var detail_or_kelp = vec4<f32>(
             encode_detail_gradient(values.detail_gradient, BAKED_DETAIL_GRADIENT_RANGE),
             values.wettable_share,
-            values.surface_grade,
+            values.snow_rank,
     );
     if values.holds_kelp {
         detail_or_kelp = vec4<f32>(
