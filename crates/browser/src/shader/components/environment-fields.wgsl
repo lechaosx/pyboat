@@ -17,6 +17,7 @@ var environment_fields: texture_2d_array<f32>;
 // The scene lattice's layers, then the cloud weather lattice's; keep the total
 // synchronized with ENVIRONMENT_FIELD_LAYERS in field_grids.rs.
 const ENVIRONMENT_FIELD_LAYERS: u32 = 6u;
+// The gusts' velocity, then the deck's rain index.
 const SURFACE_GUST_FIELD: u32 = 6u;
 const CUMULUS_DRIVER_FIELD: u32 = 7u;
 const DECK_DRIVER_FIELD: u32 = 8u;
@@ -30,8 +31,9 @@ struct EnvironmentFieldSample {
     glide: vec2<f32>,
     upper_air_temperature: f32,
     tide: SurfaceTideSample,
-    // The cover and optical depth that `climate_deck` returns.
-    deck: vec2<f32>,
+    // What `climate_deck` returns. A stored sample leaves the rain index out,
+    // which `deck_rain_index_from_environment_fields` reads.
+    deck: vec3<f32>,
 }
 
 fn procedural_environment_field_sample(position_m: vec2<f32>) -> EnvironmentFieldSample {
@@ -55,7 +57,7 @@ fn procedural_environment_field_sample(position_m: vec2<f32>) -> EnvironmentFiel
                 upper_air_temperature,
             ),
             climate_temperature_gradient,
-        ).xy,
+        ),
     );
 }
 
@@ -121,7 +123,7 @@ fn environment_field_sample_from_layers(
             TerrainNoiseSample(layers[3].z, layers[4].xy),
             TerrainNoiseSample(layers[3].w, layers[4].zw),
         ),
-        vec2<f32>(layers[0].w, layers[1].w),
+        vec3<f32>(layers[0].w, layers[1].w, 0.0),
     );
 }
 
@@ -191,6 +193,15 @@ fn surface_gust_velocity_m_s_from_environment_fields(position_m: vec2<f32>) -> v
     return environment_field_layer(lookup.texel, lookup.weight, SURFACE_GUST_FIELD).xy;
 }
 
+fn deck_rain_index_from_environment_fields(position_m: vec2<f32>) -> f32 {
+    let lookup = environment_field_lookup(
+        position_m,
+        scene.environment_field_grid_m,
+        scene.environment_field_texels,
+    );
+    return environment_field_layer(lookup.texel, lookup.weight, SURFACE_GUST_FIELD).z;
+}
+
 fn cloud_weather_lookup(position_m: vec2<f32>) -> EnvironmentFieldLookup {
     return environment_field_lookup(
         position_m,
@@ -241,7 +252,7 @@ fn cloud_weather_field_from_environment_fields(
             ),
             fields.wind_gradient,
             fields.glide,
-            fields.deck,
+            fields.deck.xy,
         ),
     );
 }

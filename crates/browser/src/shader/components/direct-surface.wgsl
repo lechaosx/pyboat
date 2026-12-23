@@ -51,3 +51,16 @@ fn surface_gust_velocity_m_s(position_m: vec2<f32>, resolved_m_s: vec2<f32>) -> 
         upper_wind_m_s_at(position_m),
     );
 }
+
+fn deck_rain_index(position_m: vec2<f32>, atmosphere: SurfaceAtmosphereSample) -> f32 {
+    return climate_deck(
+        position_m,
+        atmosphere,
+        upper_air_temperature_500_hpa_c_from_atmosphere(
+            position_m,
+            atmosphere.temperature_anomaly.value,
+            atmosphere.climate,
+        ),
+        climate_air_temperature_gradient_at(position_m, atmosphere.climate),
+    ).z;
+}
