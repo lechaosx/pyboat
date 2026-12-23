@@ -9,11 +9,14 @@ use rapier2d_f64::glamx::Vec2 as Vector;
 use simulation::WorldGeometry;
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 
-use crate::boat_asset::{QUAD_INDICES, SAIL_GRID_VERTEX_COUNT, SAIL_INDICES, indexed_boat_mesh};
+use crate::boat_asset::{
+    BOAT_HULL_DRAFT_M, BOAT_SHEER_ABOVE_KEEL_M, QUAD_INDICES, SAIL_GRID_VERTEX_COUNT, SAIL_INDICES,
+    indexed_boat_mesh,
+};
 
 use crate::{
-    BOAT_IMAGES, BoatScene, ClothPose, drawn_boat_pose, hull_sprite_mesh, sprite_mip_chain,
-    tilted_by_deck, windsock_mesh_with_cloth,
+    BOAT_IMAGES, BoatScene, ClothPose, FOUNDERING_SECONDS, drawn_boat_pose, hull_sprite_mesh,
+    sprite_mip_chain, tilted_by_deck, windsock_mesh_with_cloth,
 };
 
 /// The scene pass's second target: the height above mean sea level of the
@@ -50,17 +53,30 @@ pub fn surface_height_texture(device: &wgpu::Device, size: (u32, u32)) -> wgpu::
 
 const INITIAL_VERTEX_CAPACITY: usize = 32768;
 
+// How far a foundering wreck sinks where the bed lets it, enough to take the
+// masthead under, and the steepest slope its bow dips by before it levels out.
+const FOUNDERED_DEPTH_M: f32 = 5.0;
+const FOUNDERING_TRIM: f32 = 0.35;
+// The share of its foundering after which a wreck starts to fade.
+// Compromise: the fade stands in for a wreck that stays on the bed, where
+// clear shallows would keep showing it.
+const FOUNDERING_FADE_START: f32 = 0.7;
+pub(crate) const AFLOAT: [f32; 2] = [1.0, 2.0];
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(crate) struct Vertex {
     pub(crate) position: [f32; 3],
     color: [f32; 3],
     coverage_or_projected_sheer_m: f32,
+    /// Negative where a foundering wreck casts no shadow, then the share of it
+    /// still drawn; `AFLOAT` for other boats.
+    foundering: [f32; 2],
 }
 
 impl Vertex {
-    const ATTRIBUTES: [wgpu::VertexAttribute; 3] =
-        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32];
+    const ATTRIBUTES: [wgpu::VertexAttribute; 4] =
+        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32, 3 => Float32x2];
 
     pub(crate) fn layout() -> wgpu::VertexBufferLayout<'static> {
         wgpu::VertexBufferLayout {
@@ -1068,7 +1084,7 @@ pub(crate) fn sprite_vertices(
         let stern_m = (scene.hull_m[7] + scene.hull_m[8]) * 0.5;
         let center_m = (scene.hull_m[0] + stern_m) * 0.5;
         let forward = scene.hull_m[0] - stern_m;
-        let pose = drawn_boat_pose(
+        let mut pose = drawn_boat_pose(
             world_geometry,
             match_seed,
             time_seconds,
@@ -1077,6 +1093,22 @@ pub(crate) fn sprite_vertices(
             scene.sea.as_ref(),
             scene_footprint_m,
         );
+        let waterline_m = pose.sheer_m - (BOAT_SHEER_ABOVE_KEEL_M - BOAT_HULL_DRAFT_M);
+        let foundered = scene.foundering_seconds / FOUNDERING_SECONDS as f32;
+        if foundered > 0.0 {
+            let ground_m = game::procedural_ground_elevation_m(
+                world_geometry,
+                match_seed,
+                time_seconds,
+                center_m,
+            );
+            pose.sheer_m = (pose.sheer_m - FOUNDERED_DEPTH_M * foundered.powi(3))
+                .max(ground_m + BOAT_SHEER_ABOVE_KEEL_M);
+            pose.deck_slope -= forward.normalize()
+                * (FOUNDERING_TRIM * (std::f32::consts::PI * foundered).sin().powi(2));
+        }
+        let remaining = 1.0
+            - ((foundered - FOUNDERING_FADE_START) / (1.0 - FOUNDERING_FADE_START)).clamp(0.0, 1.0);
         let mut center_offset_m = center_m - camera_m;
         center_offset_m.x -= (center_offset_m.x / world_geometry.width_m() as f32).round()
             * world_geometry.width_m() as f32;
@@ -1184,6 +1216,13 @@ pub(crate) fn sprite_vertices(
                     (pose.sheer_m + pose.deck_slope.dot(ray_m - center_offset_m)) / sheer_scale
                 } else {
                     sprite.opacity
+                },
+                foundering: if foundered > 0.0 {
+                    // Its shadow shrinks to the masthead as it fades.
+                    let shaded_m = waterline_m + (1.0 - remaining) * FOUNDERED_DEPTH_M;
+                    [height_m - shaded_m, remaining]
+                } else {
+                    AFLOAT
                 },
             });
         }

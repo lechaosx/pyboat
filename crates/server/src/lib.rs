@@ -84,8 +84,8 @@ const STERN_STRENGTH_MULTIPLIER: f64 = 0.6;
 // wreck founders early when a player joins. The swamped hull loses all
 // buoyancy, though a light unballasted wooden boat would float awash. A boat
 // abandoned intact founders on the same clock, and a wreck leaves the match
-// whole on the tick it goes under, without settling lower in view or coming
-// to rest on a shallow bed first.
+// whole on the tick it goes under: it settles no lower before that, the
+// browser alone draws it sinking, and it never comes to rest on a shallow bed.
 const WRECK_FOUNDERING_TICKS: u64 = 3 * 60 * TICKS_PER_SECOND;
 
 enum ConnectionEvent {

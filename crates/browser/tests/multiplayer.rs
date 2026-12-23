@@ -263,6 +263,67 @@ fn destroyed_player_spectates_the_match_once_their_wreck_founders() {
 }
 
 #[test]
+fn wrecks_that_founder_in_view_sink_for_the_players_who_saw_them_afloat() {
+    let snapshot = |tick, boats| ServerMessage::Snapshot {
+        tick,
+        controlled_boat_id: Some("player-1".into()),
+        focus_m: [0.0, 2.0],
+        players: None,
+        boats,
+        removed_player_ids: Vec::new(),
+        impacts: Vec::new(),
+    };
+    let joined = || {
+        let mut client = MultiplayerClient::new();
+        client.accept(ServerMessage::Welcome {
+            player_id: "player-1".to_owned(),
+            match_seed: 42,
+            world_geometry: WorldGeometry::default(),
+        });
+        client.update_viewport(30.0);
+        client
+    };
+    let wreck = |id, x| BoatSnapshot {
+        wreck: true,
+        ..boat(id, x)
+    };
+    let foundering = |client: &MultiplayerClient| {
+        client
+            .scenes()
+            .into_iter()
+            .filter(|scene| !scene.is_local)
+            .map(|scene| (scene.id.unwrap(), scene.wreck, scene.foundering_seconds))
+            .collect::<Vec<_>>()
+    };
+
+    let mut client = joined();
+    client.accept(snapshot(
+        1,
+        vec![
+            boat("player-1", 0.0),
+            wreck("foundering", 10.0),
+            wreck("leaving-view", 40.0),
+            boat("quitting", 12.0),
+        ],
+    ));
+    client.accept(snapshot(2, vec![boat("player-1", 0.0)]));
+    client.take_inputs(0.5);
+    assert_eq!(
+        foundering(&client),
+        [("foundering".to_owned(), true, 0.5)],
+        "only a wreck lost within view sinks"
+    );
+    client.accept(snapshot(3, vec![boat("player-1", 0.0)]));
+    assert_eq!(foundering(&client).len(), 1);
+    client.take_inputs(10.0);
+    assert!(foundering(&client).is_empty());
+
+    let mut late = joined();
+    late.accept(snapshot(3, vec![boat("player-1", 0.0)]));
+    assert!(foundering(&late).is_empty());
+}
+
+#[test]
 fn multiplayer_client_derives_camera_and_scenes_from_authoritative_state() {
     let mut client = MultiplayerClient::new();
     let world_geometry = WorldGeometry::new(80_000.0, 40_000.0).unwrap();

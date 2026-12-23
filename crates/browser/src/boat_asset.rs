@@ -34,11 +34,11 @@ pub const BOAT_IMAGES: [&[u8]; 5] = [
 // a level hull, ignoring keel rocker.
 /// The gunwale above the lowest keel point amidships: the keel's offset from
 /// the base line plus D, less 38 mm (rules 1.4.1 and 1.4.3).
-const BOAT_SHEER_ABOVE_KEEL_M: f32 = 0.50;
+pub(crate) const BOAT_SHEER_ABOVE_KEEL_M: f32 = 0.50;
 /// The crewed hull's draft with the board up, an estimate from integrating
 /// the rule 1.4.3 sections to the 250 kg loaded displacement; the class
 /// association's 0.09 m is unladen.
-const BOAT_HULL_DRAFT_M: f32 = 0.19;
+pub(crate) const BOAT_HULL_DRAFT_M: f32 = 0.19;
 pub(crate) const COCKPIT_FLOOR_BELOW_SHEER_M: f32 = 0.15;
 pub(crate) const THWART_TOP_M: f32 = -0.025;
 const FORE_THWART_PX: [(f32, f32); 4] = [
