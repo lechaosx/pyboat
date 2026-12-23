@@ -251,6 +251,9 @@ const TERRAIN_OUTER_REEF_OCTAVE_COUNT: usize = 8;
 const TERRAIN_CLUSTER_CIRCLE_OCTAVE_COUNT: usize = 3;
 const TERRAIN_ISLAND_CIRCLE_OCTAVE_COUNT: usize = 3;
 const TERRAIN_REGIONAL_CIRCLE_OCTAVE_COUNT: usize = 3;
+/// The land density, 0.78 cluster + 0.22 island noise, at sea level.
+/// scene-state.wgsl mirrors it.
+const SHORELINE_LAND_DENSITY: f64 = 0.30;
 /// Vertical scale of the broad landform. scene-state.wgsl mirrors it.
 pub const TERRAIN_ELEVATION_SCALE: f64 = 3.0;
 const TIDE_OCTAVE_COUNT: usize = 3;
@@ -267,7 +270,26 @@ const OCEAN_CURRENT_PRESSURE_COUPLING: f64 = 0.006;
 // gameplay values without hydrodynamic calibration; only the gyre wavelength
 // fraction carries the Earth-scale analogy.
 const OCEAN_CURRENT_EVOLUTION_SPEED_M_S: f32 = 0.012;
-const OCEAN_TIDAL_POTENTIAL_SCALE_M2_S: f64 = 1_200.0;
+const OCEAN_TIDAL_POTENTIAL_SCALE_M2_S: f64 = 2_400.0;
+// The tidal stream speeds up over the shelf as a long wave does on a slope, by
+// Green's law as depth to the power −3/4: from the first depth, and no further
+// below the second. Compromise: both depths and the potential's scale are
+// tuned, so that water 5–40 m deep typically runs at 0.3 m/s and one place in a
+// hundred at 1.0 m/s, like real open shelves rather than famous straits.
+const TIDAL_SHELF_DEPTH_M: f32 = 400.0;
+const TIDAL_LEAST_GAIN_DEPTH_M: f32 = 15.0;
+// The lunar semidiurnal tide.
+const TIDAL_FREQUENCY_RAD_S: f32 = 1.4e-4;
+// The usual quadratic drag coefficient of tidal models.
+const SEABED_DRAG_COEFFICIENT: f32 = 0.0025;
+// The radius of the island a stream bends round, and the step at which it looks
+// for land ahead and behind. Tuned against solved potential flow round eight
+// stretches of coast.
+const STREAM_ISLAND_RADIUS_M: f32 = 400.0;
+// How far the land density has to pass the shoreline's for land to block a
+// stream wholly; as far below it, it doesn't block at all. Tuned so that a
+// stream fades into slack water rather than stopping at an edge.
+const STREAM_BLOCKING_LAND_DENSITY: f64 = 0.05;
 // OpenSimplex2's CC0 24-direction 2D gradient layout reduces repeated contour
 // features when a field is thresholded. Keep values and order synchronized with
 // `crates/browser/src/shader/components/noise.wgsl` so its hash selects the same gradient.
@@ -507,7 +529,6 @@ struct OceanQuery {
     weather: ProceduralWeather,
     pressure_potential_m2_s: f64,
     tidal_sample: TidalSample,
-    water_height_m: f32,
     wave_forcing: OceanWaveForcing,
     waterplane: Option<Waterplane>,
 }
@@ -1415,6 +1436,7 @@ fn procedural_tidal_sample(
         f64::from(position_m.y),
         131_072.0,
         TIDE_OCTAVE_COUNT,
+        0.5,
         TIDE_CIRCLE_OCTAVE_COUNT,
     );
     let lag = terrain_fractal_noise_sample(
@@ -1425,6 +1447,7 @@ fn procedural_tidal_sample(
         f64::from(position_m.y),
         131_072.0,
         TIDE_OCTAVE_COUNT,
+        0.5,
         TIDE_CIRCLE_OCTAVE_COUNT,
     );
     TidalSample {
@@ -2531,7 +2554,6 @@ fn world_environment_and_hull_fit(
         weather,
         pressure_potential_m2_s,
         tidal_sample,
-        water_height_m,
         wave_forcing,
         waterplane,
     });
@@ -2584,13 +2606,30 @@ fn procedural_ocean_state(query: OceanQuery) -> (OceanState, Option<SurfaceFit>,
     (waves, hull, sea)
 }
 
+/// Slow gyres and the weather's drift in the open sea, and the tide's stream,
+/// which gathers over the shelf, runs round the land and dies in the shallows.
+/// Compromise: one tide sweeps round the world, so its stream runs east and
+/// west until land turns it, where real tides turn about points in each basin.
+/// `ocean_current_m_s` in
+/// `crates/browser/src/shader/components/water-materials.wgsl` mirrors it.
 fn procedural_current_velocity_m_s(query: OceanQuery) -> Vector {
-    let basin = ocean_basin_capacity_sample(
+    let latitude_rad = f64::from(query.celestial.geographic_latitude_degrees).to_radians();
+    let latitude_gradient_rad_per_m = f64::from(field_latitude_gradient_degrees_per_m(
         query.world_geometry,
-        query.match_seed,
-        query.position_m,
-        query.celestial,
-    );
+        query.position_m.y,
+    ))
+    .to_radians();
+    let (sine, cosine) = (libm::sin(latitude_rad), libm::cos(latitude_rad));
+    let polar_capacity = cosine * cosine;
+    // The gyres turn with the hemisphere, weaken toward the equator with the
+    // Coriolis force, where only the envelope's slope drives them along it, and
+    // fade toward the poles, where powers of cos² stand in for the narrowing
+    // basins.
+    let gyre_envelope = sine * polar_capacity * polar_capacity;
+    let gyre_envelope_gradient_y_per_m = cosine
+        * polar_capacity
+        * (polar_capacity - 4.0 * sine * sine)
+        * latitude_gradient_rad_per_m;
     let gyre = spatiotemporal_fractal_noise_sample(
         query.world_geometry,
         query.match_seed,
@@ -2601,45 +2640,113 @@ fn procedural_current_velocity_m_s(query: OceanQuery) -> Vector {
         OCEAN_CURRENT_OCTAVE_COUNT,
         0.5,
     );
-    let basin_squared = (basin.value * basin.value) as f32;
-    let basin_squared_gradient = Vector::new(
-        (2.0 * basin.value * basin.gradient_x_per_m) as f32,
-        (2.0 * basin.value * basin.gradient_y_per_m) as f32,
+    let streamfunction_m2_s = OCEAN_CURRENT_STREAMFUNCTION_SCALE_M2_S * gyre.value
+        + OCEAN_CURRENT_PRESSURE_COUPLING * query.pressure_potential_m2_s;
+    let streamfunction_gradient_m_s = OCEAN_CURRENT_STREAMFUNCTION_SCALE_M2_S as f32
+        * Vector::new(gyre.gradient_x_per_m as f32, gyre.gradient_y_per_m as f32)
+        + (OCEAN_CURRENT_PRESSURE_COUPLING as f32 * PRESSURE_WIND_SCALE_M_S_PER_HPA_PER_M)
+            * query.weather.primary.pressure_potential_gradient_hpa_per_m;
+    let gyre_gradient_m_s = gyre_envelope as f32 * streamfunction_gradient_m_s
+        + Vector::new(
+            0.0,
+            (streamfunction_m2_s * gyre_envelope_gradient_y_per_m) as f32,
+        );
+    let water_depth_m = query.wave_forcing.water_depth_m;
+    let shelf_gain = libm::powf(
+        1.0 + TIDAL_SHELF_DEPTH_M / (water_depth_m + TIDAL_LEAST_GAIN_DEPTH_M),
+        0.75,
     );
-    let gyre_gradient = Vector::new(gyre.gradient_x_per_m as f32, gyre.gradient_y_per_m as f32);
-    let latitude_rad = f64::from(query.celestial.geographic_latitude_degrees).to_radians();
-    let hemisphere = libm::sin(latitude_rad) as f32;
-    let hemisphere_gradient_y_per_m = (libm::cos(latitude_rad)
-        * f64::from(field_latitude_gradient_degrees_per_m(
-            query.world_geometry,
-            query.position_m.y,
-        ))
-        .to_radians()) as f32;
-    let base_gradient = OCEAN_CURRENT_STREAMFUNCTION_SCALE_M2_S as f32
-        * (hemisphere
-            * (basin_squared * gyre_gradient + gyre.value as f32 * basin_squared_gradient)
-            + Vector::new(
-                0.0,
-                basin_squared * gyre.value as f32 * hemisphere_gradient_y_per_m,
-            ));
-    let pressure_potential_m2_s = query.pressure_potential_m2_s;
-    let pressure_gradient_m_s = query.weather.primary.pressure_potential_gradient_hpa_per_m
-        * PRESSURE_WIND_SCALE_M_S_PER_HPA_PER_M;
-    let pressure_envelope = basin_squared * hemisphere;
-    let pressure_envelope_gradient = hemisphere * basin_squared_gradient
-        + Vector::new(0.0, basin_squared * hemisphere_gradient_y_per_m);
-    let weather_gradient = OCEAN_CURRENT_PRESSURE_COUPLING as f32
-        * (pressure_envelope * pressure_gradient_m_s
-            + pressure_potential_m2_s as f32 * pressure_envelope_gradient);
+    let tidal_stream_m_s = -(OCEAN_TIDAL_POTENTIAL_SCALE_M2_S * polar_capacity) as f32
+        * shelf_gain
+        * tide_height_gradient_per_m(query.world_geometry, query.celestial, query.tidal_sample);
+    let stream_m_s = stream_round_land(
+        query.world_geometry,
+        query.match_seed,
+        query.position_m,
+        Vector::new(-gyre_gradient_m_s.y, gyre_gradient_m_s.x) + tidal_stream_m_s,
+    );
+    // The speed at which quadratic bed drag, C|u|u over the depth, and the
+    // tide's acceleration, ω|u|, take up what drives the stream, ω times its
+    // speed without drag.
+    let drag_speed_m_s = TIDAL_FREQUENCY_RAD_S * water_depth_m / (2.0 * SEABED_DRAG_COEFFICIENT);
+    stream_m_s * 2.0 / (1.0 + libm::sqrtf(1.0 + 2.0 * stream_m_s.length() / drag_speed_m_s))
+}
 
-    let tide_gradient =
-        tide_height_gradient_per_m(query.world_geometry, query.celestial, query.tidal_sample);
-    let tidal_potential_gradient = OCEAN_TIDAL_POTENTIAL_SCALE_M2_S as f32
-        * (basin.value as f32 * tide_gradient
-            + query.water_height_m
-                * Vector::new(basin.gradient_x_per_m as f32, basin.gradient_y_per_m as f32));
-    let streamfunction_gradient = base_gradient + weather_gradient;
-    Vector::new(-streamfunction_gradient.y, streamfunction_gradient.x) - tidal_potential_gradient
+/// `stream_m_s` as the land around `position_m` bends and blocks it.
+///
+/// Close to land it runs as potential flow past a round island: at a distance d
+/// from a shore of radius R, the part along the shore gains the share
+/// (1 + d/R)⁻² and the part across it loses as much, so it runs twice as fast
+/// off points and never into a beach. Land up or down the stream blocks it, so
+/// bays, lagoons and an island's two ends along the stream lie slack.
+/// Compromise: water is not conserved. A strait runs fast for being shallow,
+/// not narrow, no back-eddies turn behind points, and a bay wider than the
+/// distance the stream looks ahead keeps some stream.
+fn stream_round_land(
+    world_geometry: WorldGeometry,
+    match_seed: u64,
+    position_m: Vector,
+    stream_m_s: Vector,
+) -> Vector {
+    // The land density without its finest island octaves gives a smooth shore,
+    // whose distance follows from depth over slope.
+    let noise = |noise_field, wavelength_m, persistence| {
+        let sample = terrain_fractal_noise_sample(
+            world_geometry,
+            match_seed,
+            noise_field,
+            f64::from(position_m.x),
+            f64::from(position_m.y),
+            wavelength_m,
+            3,
+            persistence,
+            3,
+        );
+        (
+            sample.value as f32,
+            Vector::new(
+                sample.gradient_x_per_m as f32,
+                sample.gradient_y_per_m as f32,
+            ),
+        )
+    };
+    let cluster = noise(TERRAIN_CLUSTER_NOISE_FIELD, 8192.0, 0.5);
+    let island = noise(TERRAIN_ISLAND_NOISE_FIELD, 1536.0, 0.35);
+    let depth = (SHORELINE_LAND_DENSITY as f32 - 0.78 * cluster.0 - 0.22 * island.0).max(0.0);
+    let rise_per_m = 0.78 * cluster.1 + 0.22 * island.1;
+    let slope_per_m = rise_per_m.length().max(1.0e-9);
+    let onshore = rise_per_m / slope_per_m;
+    let shore_distance_m = depth / slope_per_m;
+    let share = (1.0 + shore_distance_m / STREAM_ISLAND_RADIUS_M).powi(-2);
+    let mirrored_m_s = stream_m_s - 2.0 * stream_m_s.dot(onshore) * onshore;
+    let bent_m_s = stream_m_s + share * mirrored_m_s;
+
+    let step_m = STREAM_ISLAND_RADIUS_M * bent_m_s.normalize_or_zero();
+    let open_share = |step_m: Vector| {
+        let blocked = |steps: f32| {
+            let noise = |noise_field, wavelength_m, persistence| {
+                f64::from(terrain_simplex_fractal_noise(
+                    world_geometry,
+                    match_seed,
+                    noise_field,
+                    position_m + steps * step_m,
+                    wavelength_m,
+                    3,
+                    persistence,
+                    3,
+                ))
+            };
+            let land_density = 0.78 * noise(TERRAIN_CLUSTER_NOISE_FIELD, 8192.0, 0.5)
+                + 0.22 * noise(TERRAIN_ISLAND_NOISE_FIELD, 1536.0, 0.35);
+            smoothstep_range(
+                -STREAM_BLOCKING_LAND_DENSITY,
+                STREAM_BLOCKING_LAND_DENSITY,
+                land_density - SHORELINE_LAND_DENSITY,
+            ) as f32
+        };
+        1.0 - 0.5 * (blocked(1.0) + blocked(2.0))
+    };
+    bent_m_s * open_share(step_m) * open_share(-step_m)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2677,50 +2784,6 @@ fn spatiotemporal_fractal_noise_sample(
         value: f64::from(value / amplitude_sum),
         gradient_x_per_m: f64::from(gradient.x / amplitude_sum),
         gradient_y_per_m: f64::from(gradient.y / amplitude_sum),
-    }
-}
-
-fn ocean_basin_capacity_sample(
-    world_geometry: WorldGeometry,
-    match_seed: u64,
-    position_m: Vector,
-    celestial: CelestialConditions,
-) -> ScalarNoiseSample {
-    let cluster = terrain_fractal_noise_sample(
-        world_geometry,
-        match_seed,
-        TERRAIN_CLUSTER_NOISE_FIELD,
-        f64::from(position_m.x),
-        f64::from(position_m.y),
-        8192.0,
-        TERRAIN_CLUSTER_OCTAVE_COUNT,
-        TERRAIN_CLUSTER_CIRCLE_OCTAVE_COUNT,
-    );
-    // The open-water envelope and cos² of latitude stand in for basin geometry
-    // bounding the gyres.
-    let threshold_low = 0.02;
-    let threshold_high = 0.48;
-    let transition =
-        ((cluster.value - threshold_low) / (threshold_high - threshold_low)).clamp(0.0, 1.0);
-    let open_water = 1.0 - smoothstep(transition);
-    let open_water_derivative = if transition == 0.0 || transition == 1.0 {
-        0.0
-    } else {
-        -6.0 * transition * (1.0 - transition) / (threshold_high - threshold_low)
-    };
-    let latitude_rad = f64::from(celestial.geographic_latitude_degrees).to_radians();
-    let polar_capacity = libm::cos(latitude_rad).powi(2);
-    let polar_gradient_y_per_m = -libm::sin(2.0 * latitude_rad)
-        * f64::from(field_latitude_gradient_degrees_per_m(
-            world_geometry,
-            position_m.y,
-        ))
-        .to_radians();
-    ScalarNoiseSample {
-        value: open_water * polar_capacity,
-        gradient_x_per_m: open_water_derivative * cluster.gradient_x_per_m * polar_capacity,
-        gradient_y_per_m: open_water_derivative * cluster.gradient_y_per_m * polar_capacity
-            + open_water * polar_gradient_y_per_m,
     }
 }
 
@@ -3439,7 +3502,7 @@ fn procedural_terrain_surface_causes(
             f64::from(field_latitude_degrees(world_geometry, position_m.y).abs()),
         );
     let maritime_temperature_anomaly_c = (16.0 * polar_taper * cluster) as f32;
-    let unscaled_elevation_m = 18.0 * (local_density - 0.30);
+    let unscaled_elevation_m = 18.0 * (local_density - SHORELINE_LAND_DENSITY);
     let island_ruggedness = smoothstep_range(0.32, 0.58, cluster);
     let trench_depth = smoothstep_range(0.50, 0.74, -cluster);
     let elevation_scale =
@@ -3618,7 +3681,7 @@ fn procedural_terrain_surface_causes(
     }
 }
 
-/// `broad_landform_elevation_m` peaks at 18 m × (1 − 0.30) × 20 per unit of
+/// `broad_landform_elevation_m` peaks at 18 m × (1 − `SHORELINE_LAND_DENSITY`) × 20 per unit of
 /// elevation scale. Keep synchronized with `highest_shadow_receiver_m` in
 /// `crates/browser/src/shader/components/terrain.wgsl`.
 pub const BROAD_LANDFORM_HIGHEST_M: f64 = 252.0 * TERRAIN_ELEVATION_SCALE;
@@ -3652,7 +3715,7 @@ pub fn broad_landform_elevation_m(
         0.35,
         TERRAIN_ISLAND_CIRCLE_OCTAVE_COUNT,
     ) as f64;
-    let unscaled_elevation_m = 18.0 * (0.78 * cluster + 0.22 * island - 0.30);
+    let unscaled_elevation_m = 18.0 * (0.78 * cluster + 0.22 * island - SHORELINE_LAND_DENSITY);
     let island_ruggedness = smoothstep_range(0.32, 0.58, cluster);
     let trench_depth = smoothstep_range(0.50, 0.74, -cluster);
     (unscaled_elevation_m
@@ -4380,6 +4443,7 @@ fn terrain_fractal_noise_sample(
     position_y_m: f64,
     mut wavelength_m: f64,
     octave_count: usize,
+    persistence: f64,
     circle_octave_count: usize,
 ) -> ScalarNoiseSample {
     let mut value = 0.0;
@@ -4404,7 +4468,7 @@ fn terrain_fractal_noise_sample(
         gradient_x_per_m += amplitude * sample.gradient_x_per_m;
         gradient_y_per_m += amplitude * sample.gradient_y_per_m;
         amplitude_sum += amplitude;
-        amplitude *= 0.5;
+        amplitude *= persistence;
         wavelength_m *= 0.5;
     }
     ScalarNoiseSample {

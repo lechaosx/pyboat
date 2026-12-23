@@ -765,6 +765,52 @@ fn rendered_resolved_wind_direction_matches_authoritative_rust() {
 }
 
 #[test]
+fn rendered_current_matches_authoritative_rust() {
+    let world = WorldGeometry::default();
+    let mut compared = 0;
+    for index in 0..400 {
+        let position_m = Vector::new(
+            (index % 20) as f32 * 1_610.0 - 16_000.0,
+            (index / 20) as f32 * 1_630.0 - 16_000.0,
+        );
+        // Shelf water, where the land bends and blocks the stream.
+        if !(-9.0..-1.0).contains(&broad_landform_elevation_m(world, SEED, position_m)) {
+            continue;
+        }
+        let current_m_s = procedural_world_environment(world, SEED, 0, position_m)
+            .ocean
+            .current_velocity_m_s;
+        let speed_m_s = current_m_s.length();
+        if speed_m_s < 0.05 {
+            continue;
+        }
+        // `wind_debug_color` of the current as a wind ten times as fast.
+        let direction = current_m_s / speed_m_s;
+        let share = (10.0 * speed_m_s / 20.0).min(1.0);
+        let brightness = 0.35 + 0.65 * share * share * (3.0 - 2.0 * share);
+        let expected = [direction.x, direction.y, -direction.x]
+            .map(|component| linear_channel_byte(brightness * (0.5 + 0.5 * component)));
+        let actual = render_diagnostic_image_with_view_at(
+            world,
+            position_m,
+            0.0,
+            1.0,
+            "water_ocean_current",
+            1,
+            1,
+        );
+        for channel in 0..3 {
+            assert!(
+                actual[channel].abs_diff(expected[channel]) <= 4,
+                "current at {position_m:?}: rendered {actual:?}, Rust {expected:?} ({current_m_s:?} m/s)",
+            );
+        }
+        compared += 1;
+    }
+    assert!(compared >= 10, "only {compared} positions compared");
+}
+
+#[test]
 fn rendered_snow_cover_matches_authoritative_rust() {
     let world = WorldGeometry::default();
     let world_time_seconds = world_time_for_season_phase(0.06);

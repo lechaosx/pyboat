@@ -1,9 +1,10 @@
 use game::{
     OCEAN_WAVE_BANDS_PER_OCTAVE, OCEAN_WAVE_LONGEST_M, OceanWaveForcing, Swell, Waterplane,
-    background_swell, dinghy_parameters, hull_wave_fit, ocean_wave_state,
-    procedural_match_environment, procedural_world_environment,
-    procedural_world_environment_interpolated, sea_orbital_displacement_m, surface_drift_m_s,
-    swell_climate_knots, wind_sea, wind_sea_components, wind_sea_slope_variance,
+    background_swell, broad_landform_elevation_m, dinghy_parameters, hull_wave_fit,
+    ocean_wave_state, procedural_match_environment, procedural_terrain_elevation_m,
+    procedural_world_environment, procedural_world_environment_interpolated,
+    sea_orbital_displacement_m, surface_drift_m_s, swell_climate_knots, wind_sea,
+    wind_sea_components, wind_sea_slope_variance,
 };
 use physics::glamx::Vec2 as Vector;
 use simulation::{TICKS_PER_SECOND, WorldGeometry};
@@ -138,40 +139,124 @@ fn currents_have_no_worldwide_prevailing_transport() {
     );
 }
 
+/// The gyres turn with the Coriolis force, so what a tide's cycle leaves of the
+/// current is weaker at the equator than in the subtropics.
 #[test]
 fn coriolis_suppresses_rotating_currents_at_the_equator() {
     let world = geometry();
-    let mut equatorial_energy = 0.0;
-    let mut subtropical_energy = 0.0;
-    let mut samples = 0;
-
-    for seed in 0..32 {
-        for x_index in 0..32 {
-            let x_m = -0.5 * (world.width_m() as f32)
-                + (x_index as f32 + 0.5) * (world.width_m() as f32) / 32.0;
-            equatorial_energy +=
-                procedural_world_environment(world, seed, TICK, Vector::new(x_m, 0.0))
-                    .ocean
-                    .current_velocity_m_s
-                    .length_squared();
-            subtropical_energy += procedural_world_environment(
-                world,
-                seed,
-                TICK,
-                Vector::new(x_m, 0.25 * (world.height_m() as f32)),
-            )
-            .ocean
-            .current_velocity_m_s
-            .length_squared();
-            samples += 1;
+    let tide_ticks = 12 * 3_600 * TICKS_PER_SECOND;
+    let residual_energy = |y_m: f32| {
+        let mut energy = 0.0;
+        for seed in 0..16 {
+            for x_index in 0..8 {
+                let x_m = world.width_m() as f32 * ((x_index as f32 + 0.5) / 8.0 - 0.5);
+                let mean = (0..8)
+                    .map(|eighth| {
+                        procedural_world_environment(
+                            world,
+                            seed,
+                            TICK + eighth * tide_ticks / 8,
+                            Vector::new(x_m, y_m),
+                        )
+                        .ocean
+                        .current_velocity_m_s
+                    })
+                    .sum::<Vector>()
+                    / 8.0;
+                energy += mean.length_squared();
+            }
         }
-    }
-
-    let equatorial_rms = (equatorial_energy / samples as f32).sqrt();
-    let subtropical_rms = (subtropical_energy / samples as f32).sqrt();
+        energy
+    };
+    let equatorial = residual_energy(0.0);
+    let subtropical = residual_energy(0.25 * world.height_m() as f32);
     assert!(
-        equatorial_rms < subtropical_rms,
-        "equatorial RMS {equatorial_rms}, subtropical RMS {subtropical_rms}",
+        equatorial < subtropical,
+        "equatorial energy {equatorial}, subtropical energy {subtropical}",
+    );
+}
+
+/// Close to a beach the stream turns along it instead of carrying boats ashore.
+#[test]
+fn streams_run_along_beaches_not_onto_them() {
+    let world = WorldGeometry::default();
+    let mut ashore = 0;
+    let mut streams = 0;
+    for case in 0..40_000_u64 {
+        let fraction = |step: f64| (case as f64 * step).fract() as f32 - 0.5;
+        let seed = case % 8;
+        let position_m = Vector::new(
+            fraction(0.618_033_988_75) * world.width_m() as f32,
+            0.6 * fraction(0.754_877_666_25) * world.height_m() as f32,
+        );
+        if !(-3.0..0.0).contains(&broad_landform_elevation_m(world, seed, position_m)) {
+            continue;
+        }
+        let tick = case * 3_600 * TICKS_PER_SECOND;
+        let sample = procedural_world_environment(world, seed, tick, position_m);
+        let current_m_s = sample.ocean.current_velocity_m_s;
+        if !(0.6..5.0).contains(&sample.environment.water_depth_m) || current_m_s.length() < 0.05 {
+            continue;
+        }
+        let ahead_m = position_m + 60.0 * current_m_s.normalize();
+        streams += 1;
+        ashore += u32::from(procedural_terrain_elevation_m(world, seed, ahead_m) > 0.0);
+    }
+    assert!(streams >= 500, "{streams}");
+    assert!(
+        f64::from(ashore) < 0.03 * f64::from(streams),
+        "{ashore} of {streams} streams run ashore",
+    );
+}
+
+/// A sailor's rule: the stream runs harder on the shelf round islands than in
+/// the deep sea, and dies at the waterline.
+#[test]
+fn streams_run_on_the_shelf_and_die_at_the_waterline() {
+    let world = WorldGeometry::default();
+    // Sums of the squared speed and counts: deep, shelf, waterline.
+    let mut groups = [(0.0_f32, 0); 3];
+    for case in 0..30_000_u64 {
+        let fraction = |step: f64| (case as f64 * step).fract() as f32 - 0.5;
+        let seed = case / 32 % 8;
+        let position_m = Vector::new(
+            fraction(0.618_033_988_75) * world.width_m() as f32,
+            0.6 * fraction(0.754_877_666_25) * world.height_m() as f32,
+        );
+        let landform_m = broad_landform_elevation_m(world, seed, position_m);
+        // Thinned to similar counts, as most of the sea is deep.
+        let thinning = match landform_m {
+            ..-10.0 => 32,
+            -10.0..-1.0 => 8,
+            -1.0..0.0 => 1,
+            _ => continue,
+        };
+        if case % thinning != 0 {
+            continue;
+        }
+        // An hour later each time, so spring and neap tides both count.
+        let tick = case * 3_600 * TICKS_PER_SECOND;
+        let sample = procedural_world_environment(world, seed, tick, position_m);
+        let depth_m = sample.environment.water_depth_m;
+        let group = if landform_m < -10.0 {
+            0
+        } else if depth_m >= 5.0 {
+            1
+        } else if (0.0..0.3).contains(&depth_m) {
+            2
+        } else {
+            continue;
+        };
+        groups[group].0 += sample.ocean.current_velocity_m_s.length_squared();
+        groups[group].1 += 1;
+    }
+    let [deep, shelf, waterline] = groups.map(|(energy, count)| {
+        assert!(count >= 20, "{groups:?}");
+        (energy / count as f32).sqrt()
+    });
+    assert!(
+        shelf > 1.6 * deep && waterline < 0.5 * shelf,
+        "rms streams in m/s: deep {deep}, shelf {shelf}, waterline {waterline}",
     );
 }
 
