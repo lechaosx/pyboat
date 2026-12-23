@@ -459,8 +459,10 @@ const WET_SURFACE_WATER_MM: f32 = 0.4;
 // sunlight it has received since the water last reached it, which the tide's
 // phase dates. Waves raise the reach by their `run_up_m`. Compromises: the
 // phase advances at the lunar tide's rate, which drifts over the spring-neap
-// cycle; a higher earlier tide is forgotten; and the beach's water table,
-// which lags the falling tide and seeps out below its level, is left out.
+// cycle; the present amplitude stands in for the last high water's, so toward
+// springs ground just above that water already counts as reached; a higher
+// earlier tide is forgotten; and the beach's water table, which lags the
+// falling tide and seeps out below its level, is left out.
 fn tidal_wet_share(
     position_m: vec2<f32>,
     elevation_m: f32,

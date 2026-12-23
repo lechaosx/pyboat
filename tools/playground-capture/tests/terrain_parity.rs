@@ -10,9 +10,10 @@ use browser::{PlaceView, find_place};
 use game::{
     OceanWaveForcing, Swell, Waterplane, background_swell, broad_landform_elevation_m,
     celestial_disc_visibility_at_height, celestial_lighting, celestial_lighting_at_height,
-    hull_wave_fit, ocean_wave_state, procedural_ground_elevation_m, procedural_terrain_elevation_m,
-    procedural_water_depth_m, procedural_world_environment,
-    procedural_world_environment_interpolated, world_celestial_conditions,
+    hull_wave_fit, moon_phase, ocean_wave_state, procedural_ground_elevation_m,
+    procedural_terrain_elevation_m, procedural_water_depth_m, procedural_water_height_m,
+    procedural_world_environment, procedural_world_environment_interpolated,
+    world_celestial_conditions,
 };
 use rapier2d_f64::glamx::Vec2 as Vector;
 use simulation::{TICKS_PER_SECOND, WorldGeometry};
@@ -363,6 +364,33 @@ fn rendered_surface_conditions_match_authoritative_rust_at_world_positions() {
                     "{diagnostic} at {position_m:?}: {actual:?} != {expected:?}",
                 );
             }
+        }
+    }
+}
+
+/// Three and a half days from a syzygy, where the Moon's lead or lag on the
+/// Sun moves high water the most.
+#[test]
+fn rendered_tide_matches_authoritative_rust_at_an_octant_moon() {
+    let world = WorldGeometry::default();
+    let position_m = Vector::new(1_234.5, -6_789.25);
+    let octant = (0..28 * 24)
+        .map(|hour| f64::from(hour) * 3_600.0)
+        .find(|&time| {
+            let phase = moon_phase(world_celestial_conditions(world, time, position_m));
+            (phase - 0.125).abs() < 0.002
+        })
+        .unwrap();
+    for quarter_day in 0..4 {
+        let time = octant + 21_600.0 * f64::from(quarter_day);
+        let height_m = procedural_water_height_m(world, SEED, time, position_m);
+        let actual = render_diagnostic_image_at(world, position_m, time, "water_tide_height", 1, 1);
+        let expected = signed_debug_pixel(height_m / 2.0);
+        for channel in 0..3 {
+            assert!(
+                actual[channel].abs_diff(expected[channel]) <= 8,
+                "{time} s: {actual:?} != {expected:?} for {height_m} m",
+            );
         }
     }
 }

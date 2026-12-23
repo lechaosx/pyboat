@@ -218,6 +218,9 @@ fn tidal_wetness(clocks: &[f64]) -> Vec<Vec<(f64, bool)>> {
     tidal_wetness_row(clocks, 0)
 }
 
+/// The height above the water to which `tidal_wet_share` wets sand.
+const SAND_CAPILLARY_RISE_M: f64 = 0.33;
+
 /// The elevation of the step `lighting_tidal_wetness` puts in `column`.
 fn step_elevation_m(column: usize) -> f64 {
     -2.0 + 0.03 * column as f64
@@ -298,11 +301,13 @@ fn a_falling_tide_leaves_a_wider_wet_band_than_a_rising_tide() {
 }
 
 /// From a high water at dusk down to the next low water, ground never wets
-/// again without water, and ground the tide left in the first hour after dusk
-/// stays wet until that low water before sunrise.
+/// again without water, but for the few millimetres by which the tide grows
+/// until its next high water, which the model takes as reached; and ground the
+/// tide left in the first hour after dusk stays wet until that low water before
+/// sunrise.
 #[test]
 fn ground_the_tide_leaves_at_dusk_stays_wet_through_the_night() {
-    let (lows, highs) = tide_turns(30.0);
+    let (lows, highs) = tide_turns(140.0);
     let high = *highs
         .iter()
         .find(|&&high| {
@@ -314,6 +319,9 @@ fn ground_the_tide_leaves_at_dusk_stays_wet_through_the_night() {
         })
         .expect("a high water at dusk followed by a low water at night");
     let low = *lows.iter().find(|&&low| low > high).unwrap();
+    let next_high = *highs.iter().find(|&&next| next > high).unwrap();
+    let growth_m = water_height_m(high) + SAND_CAPILLARY_RISE_M
+        ..water_height_m(next_high) + SAND_CAPILLARY_RISE_M;
     let clocks: Vec<f64> = (0..=12)
         .map(|step| high + (low - high) * f64::from(step) / 12.0)
         .collect();
@@ -321,7 +329,7 @@ fn ground_the_tide_leaves_at_dusk_stays_wet_through_the_night() {
     for (earlier, later) in profiles.iter().zip(&profiles[1..]) {
         for (column, ((before, _), (after, _))) in earlier.iter().zip(later).enumerate() {
             assert!(
-                *after <= before + 0.01,
+                *after <= before + 0.01 || growth_m.contains(&step_elevation_m(column)),
                 "ground {} m wets from {before} to {after} without water",
                 step_elevation_m(column),
             );

@@ -1,10 +1,11 @@
 use game::{
-    CelestialConditions, ClimateConditions, celestial_orbit, climate_surface,
-    cloud_field_time_coordinates, current_air_temperature_c, derive_weather, dinghy_parameters,
-    procedural_atmosphere_primary, procedural_match_environment, procedural_world_environment,
-    scalar_field_time_coordinates, scalar_field_time_coordinates_interpolated,
-    vector_field_time_coordinates, vector_field_time_coordinates_interpolated,
-    world_celestial_conditions, world_climate_conditions,
+    CelestialConditions, ClimateConditions, TidalConditions, celestial_lighting, celestial_orbit,
+    climate_surface, cloud_field_time_coordinates, current_air_temperature_c, derive_weather,
+    dinghy_parameters, procedural_atmosphere_primary, procedural_match_environment,
+    procedural_world_environment, scalar_field_time_coordinates,
+    scalar_field_time_coordinates_interpolated, tide_height_m, vector_field_time_coordinates,
+    vector_field_time_coordinates_interpolated, world_celestial_conditions,
+    world_climate_conditions,
 };
 use physics::glamx::Vec2 as Vector;
 use simulation::{TICKS_PER_SECOND, WorldGeometry};
@@ -75,6 +76,36 @@ fn longitude_sets_local_solar_time_without_changing_global_cycles() {
     assert_eq!(east.day_phase, repeated.day_phase);
     assert_eq!(reference.season_phase, east.season_phase);
     assert_eq!(reference.lunar_longitude_phase, east.lunar_longitude_phase,);
+}
+
+/// Where the tide has no basin lag, the sea stands highest within an hour of
+/// the Moon crossing the meridian, overhead or underfoot: the Sun's tide pulls
+/// high water at most 14 degrees away from it.
+#[test]
+fn high_water_follows_the_moon_through_its_month() {
+    let world = geometry();
+    let tide = TidalConditions {
+        reference_range_m: 2.0,
+        phase_offset: 0.0,
+    };
+    for day in 0..28 {
+        let around_the_equator = (0..360).map(|degree| {
+            world_celestial_conditions(
+                world,
+                f64::from(day) * WORLD_DAY_SECONDS,
+                Vector::new(world.width_m() as f32 * degree as f32 / 360.0, 0.0),
+            )
+        });
+        let high_water = around_the_equator
+            .max_by(|a, b| tide_height_m(tide, *a).total_cmp(&tide_height_m(tide, *b)))
+            .unwrap();
+        let [east, _, up] = celestial_lighting(high_water).moon_direction;
+        let from_meridian = east.abs().atan2(up.abs()).to_degrees();
+        assert!(
+            from_meridian < 16.0,
+            "day {day}: high water {from_meridian} degrees from the Moon's meridian",
+        );
+    }
 }
 
 #[test]
