@@ -56,6 +56,9 @@ pub enum ServerMessage {
     /// The last message of a session that the server ends. A browser does not
     /// learn the reason in the close of the QUIC connection.
     Closing(CloseReason),
+    /// Whether a player who joins gets a boat. Holds from `tick` on, and is
+    /// true until the first of these messages.
+    Places { tick: u64, boat_free: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

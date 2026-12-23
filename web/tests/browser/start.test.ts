@@ -284,6 +284,19 @@ test("a lost player hears of their boat only while it can still be there", async
   assert.doesNotMatch(await status.innerText(), /your boat/);
 });
 
+test("a match that ended keeps no boat, whatever goes wrong next", async (t) => {
+  const page = await openPage(t);
+  await startEngine(page);
+  await answer(page, "playing");
+  await answer(page, "lost");
+  for (const trouble of ["restarting", "lost", "incompatible"]) {
+    await answer(page, trouble);
+    assert.doesNotMatch(await page.locator("#status").innerText(), /your boat/);
+  }
+  await answer(page, "ready");
+  assert.match(await page.locator("#status").innerText(), /new match/);
+});
+
 test("a page returns to its boat after a reload and after it was closed, but not beside itself", async (t) => {
   const keyOf = async (page: Page) => {
     await startEngine(page);
@@ -318,6 +331,76 @@ test("a press held while the page returns to the boat is used up by that", async
   await answer(page, "dead");
   assert.deepEqual(await calls(page), []);
   assert.equal(await page.locator("#join").innerText(), "Set sail again");
+});
+
+test("one press waits for a place in a full match, with the others in view", async (t) => {
+  const page = await openPage(t);
+  const button = page.locator("#join");
+  await startEngine(page);
+  const others: [string, string][] = [["player-1", "First"], ["player-2", "Second"]];
+  await answer(page, "crowded", others);
+  assert.equal(await page.locator("#welcome-title").innerText(), "The match is full");
+  await button.click();
+  assert.equal(await button.innerText(), "Stop waiting");
+  await page.getByRole("button", { name: "Next boat" }).click();
+  assert.deepEqual(await calls(page), ["spectate player-1", "spectate player-2"]);
+  await answer(page, "ready", others);
+  assert.match((await calls(page)).join(), /join/);
+  // Someone else was quicker.
+  await answer(page, "crowded", others);
+  assert.equal(await button.innerText(), "Stop waiting");
+  await answer(page, "ready", others);
+  assert.match((await calls(page)).join(), /join/);
+});
+
+for (const [place, go] of Object.entries<(page: Page) => Promise<unknown>>({
+  // As Android's Back leaves it, which only hides the keyboard.
+  "the name": page => page.locator("#nickname").focus(),
+  "the settings": page => page.getByRole("button", { name: "Settings" }).click(),
+})) test(`a player who waits in ${place} still gets the free place`, async (t) => {
+  const page = await openPage(t);
+  await startEngine(page);
+  await answer(page, "crowded");
+  await page.locator("#join").click();
+  await go(page);
+  await answer(page, "ready");
+  await page.waitForFunction(() => window.engine.state === "joining");
+  await answer(page, "playing");
+  assert.ok(await page.getByRole("button", { name: "Menu" }).isVisible());
+});
+
+test("a press holds while a full server turns the page away", async (t) => {
+  const page = await openPage(t);
+  const button = page.locator("#join");
+  await startEngine(page);
+  await answer(page, "full");
+  await button.click();
+  await reconnected(page);
+  assert.equal(await button.innerText(), "Stop waiting");
+  await answer(page, "full");
+  await reconnected(page);
+  await answer(page, "ready");
+  assert.match((await calls(page)).join(), /^reconnect,reconnect,join /);
+});
+
+test("a player can stop waiting for a place", async (t) => {
+  const page = await openPage(t);
+  const button = page.locator("#join");
+  await startEngine(page);
+  for (const stop of [
+    () => page.keyboard.press("Escape"),
+    () => page.evaluate(() => { window.dispatchEvent(new Event("blur")); }),
+  ]) {
+    await answer(page, "crowded");
+    await button.click();
+    assert.equal(await button.innerText(), "Stop waiting");
+    await stop();
+    assert.equal(await button.innerText(), "Wait for a place");
+    await answer(page, "ready");
+    assert.deepEqual(await calls(page), []);
+    // Sooner the next press would be a double-click.
+    await page.waitForTimeout(600);
+  }
 });
 
 test("a restarting server is named until it is back, then the new match", async (t) => {

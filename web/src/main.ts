@@ -129,17 +129,23 @@ function showPanel(panel: "home" | "settings" | "play"): void {
   settings.hidden = panel !== "settings";
   menuButton.hidden = panel !== "play";
 }
-// Set sail works from the first moment. Pressed while the game loads, it stays
-// pressed as long as the player stays with the page: nobody is put to sea who
-// may be away.
+// Set sail works from the first moment. Pressed while the game loads or the
+// match is full, it stays pressed as long as the player stays with the page:
+// nobody is put to sea who may be away.
 let sailWhenReady = false;
+let showPress = (): void => { joinButton.textContent = sailWhenReady ? "Sailing when it’s ready" : "Set sail"; };
 function setSailWhenReady(wanted: boolean): void {
   sailWhenReady = wanted;
   joinButton.classList.toggle("waiting", wanted);
-  joinButton.textContent = wanted ? "Sailing when it’s ready" : "Set sail";
+  showPress();
   // Sailing waits while the name is being edited.
   if (wanted) joinButton.focus();
 }
+// The name can keep the focus after its editing, as when Android's Back hides
+// the keyboard, so it holds sailing up only for a moment.
+let editedNameAtMs = -Infinity;
+for (const event of ["focus", "input"]) nickname.addEventListener(event, () => { editedNameAtMs = performance.now(); });
+const editingName = (): boolean => document.activeElement === nickname && performance.now() - editedNameAtMs < 3000;
 let pressedAtMs = -Infinity;
 /** A second press takes the first back; Enter in the name only finishes the name. */
 function pressEarly(): void {
@@ -165,7 +171,7 @@ function showFailure(title: string, message: string, detail: unknown, action = "
   for (const element of [course, captain, leaveButton, copyLinkButton, watch, steeringHint]) element.hidden = true;
   welcomeTitle.textContent = title; status.textContent = message;
   errorMessage.textContent = String(detail); errorDetails.hidden = false;
-  setSailWhenReady(false);
+  sailWhenReady = false; joinButton.classList.remove("waiting");
   joinButton.disabled = false; joinButton.textContent = action;
   submit = act;
   canvas.classList.add("still");
@@ -284,7 +290,7 @@ try {
     unreachable: ["Can’t reach the server", "Check your internet connection. The server may also be restarting. The page keeps trying."],
     lost: ["Connection lost", "Check your internet connection. The page keeps trying."],
     restarting: ["The server is restarting", "A new match begins in a moment. The page keeps trying."],
-    full: ["The match is full", "Every place is taken. The page keeps trying."],
+    full: ["The match is full", "The page keeps trying to get in."],
     rejected: ["The server ended the connection", "It couldn’t read what this page sent. The page keeps trying. If this comes back, reload the page."],
     incompatible: ["Waiting for the server’s update", "The game was just updated and its server follows. The page keeps trying."],
   };
@@ -387,7 +393,7 @@ try {
       retryAtMs = nowMs + (nowMs - troubleSinceMs < 180_000 ? 5000 : 30_000);
       if (!previousTrouble) { lostBoat = previous === "playing"; matchEnded = false; }
       if (currentState === "restarting") matchEnded = true;
-      takeBackPress();
+      if (trouble !== "full") takeBackPress();
       // A server that stopped for an update needs the page published with it.
       if (trouble !== previousTrouble || trouble === "incompatible") updatePage();
     } else if (!connecting) {
@@ -400,6 +406,8 @@ try {
       // A page that returns to its boat can still hold a press.
       takeBackPress();
     }
+    // Someone else took the last place.
+    if (previous === "joining" && (currentState === "ready" || currentState === "crowded") && document.hasFocus()) setSailWhenReady(true);
     showStart();
     updatePlayers();
     // After leaving the boat a reload interrupts nothing; after sinking it would
@@ -412,20 +420,27 @@ try {
       if (currentState === "ready" && previous === "leaving" && !welcome.hidden) joinButton.focus();
     }
   }
+  showPress = (): void => {
+    lastRoster = "";
+    showStart();
+    updatePlayers();
+  };
   function showStart(): void {
     const playing = currentState === "playing", leaving = currentState === "leaving", dead = currentState === "dead";
     const busy = leaving || currentState === "joining";
-    const [title, message] = (trouble && troubles[trouble]) || [playing ? "At the helm" : dead ? "Your boat sank" : "Under sail", playing ? "The sea doesn’t pause. Your boat drifts until you’re back." : busy || dead ? "" : currentState === "connecting" ? "Connecting…" : "Drawing the sea…"];
+    const crowded = currentState === "crowded", full = crowded || trouble === "full";
+    const [title, message] = crowded ? ["The match is full", "Every boat is taken. Watch the others, or wait for a place."] : (trouble && troubles[trouble]) || [playing ? "At the helm" : dead ? "Your boat sank" : "Under sail", playing ? "The sea doesn’t pause. Your boat drifts until you’re back." : busy || dead ? "" : currentState === "connecting" ? "Connecting…" : "Drawing the sea…"];
     welcomeTitle.textContent = title;
     // A server that hears nothing notices the loss after 30 seconds and then
     // keeps the boat for 30 more.
     const boatWaits = trouble && lostBoat && !matchEnded && Date.now() - game.last_heard_ms() < 60_000;
-    status.textContent = boatWaits ? `${message} If that works soon, you usually get your boat back.` : message;
+    status.textContent = full && sailWhenReady ? "You set sail as soon as there is a place for you." : boatWaits ? `${message} If that works soon, you usually get your boat back.` : message;
     errorDetails.hidden = true;
     course.hidden = trouble !== undefined;
     captain.hidden = playing || trouble !== undefined;
     nickname.disabled = busy;
-    joinButton.textContent = trouble ? currentState in troubles ? "Try now" : "Trying…"
+    joinButton.textContent = full ? sailWhenReady ? "Stop waiting" : "Wait for a place"
+      : trouble ? currentState in troubles ? "Try now" : "Trying…"
       : sailWhenReady ? "Sailing when it’s ready" : playing ? "Keep sailing" : leaving ? "Leaving…" : busy ? "Setting sail…" : dead ? "Set sail again" : "Set sail";
     joinButton.disabled = busy;
     leaveButton.hidden = !playing || !game.supports_leaving_boat();
@@ -437,11 +452,11 @@ try {
   }
   function updatePlayers(): void {
     const players = game.players() as [string, string][];
-    const choosing = currentState === "ready" || currentState === "dead";
+    const visiting = currentState === "ready" || currentState === "crowded", choosing = visiting || currentState === "dead";
     if (!choosing || !players.some(([id]) => id === selectedPlayer)) selectedPlayer = undefined;
     // The server shows the boat with the first id to those who chose none.
     // After sinking the picture stays where the boat went down.
-    if (currentState === "ready" && !selectedPlayer && players.length) return watchPlayer(players.map(([id]) => id).sort()[0]!);
+    if (visiting && !selectedPlayer && players.length) return watchPlayer(players.map(([id]) => id).sort()[0]!);
     const key = JSON.stringify([players, currentState, selectedPlayer]);
     if (key === lastRoster) return;
     lastRoster = key;
@@ -486,7 +501,7 @@ try {
         settleName();
         game.join(nickname.value);
         updateSession();
-      } else if (!trouble) pressEarly();
+      } else if (!trouble || trouble === "full") pressEarly();
       else if (currentState in troubles) reconnect();
     } catch (error) {
       if (error instanceof WebAssembly.RuntimeError) { stopGame(error); return; }
@@ -619,8 +634,8 @@ try {
       game.frame(elapsedSeconds);
       updateSession();
       if (currentState in troubles && timeMs >= retryAtMs) reconnect();
-      const connected = ["ready", "playing", "dead", "joining", "leaving"].includes(currentState);
-      if (sailWhenReady && document.hasFocus() && (currentState === "ready" || currentState === "dead") && !welcome.hidden && document.activeElement !== nickname) submit();
+      const connected = ["ready", "crowded", "playing", "dead", "joining", "leaving"].includes(currentState);
+      if (sailWhenReady && document.hasFocus() && (currentState === "ready" || currentState === "dead") && !editingName()) submit();
       audio.setActive(connected);
       if (audio.due(timeMs)) audio.update(game.sound_scene(timeMs / 1000, audio.playbackEpoch));
       if (timeMs >= nextRosterMs) { updatePlayers(); nextRosterMs = timeMs + 250; }

@@ -16,7 +16,7 @@ use simulation::{BoatMotion, Environment, MotionIntent, SharedSimulation, TICKS_
 const SEED: u64 = 42;
 
 const RECORDED_VERSION: u8 = 29;
-const RECORDED_MESSAGES: [&str; 7] = [
+const RECORDED_MESSAGES: [&str; 8] = [
     "0004416e6e6502",
     "01040000003f000080be",
     "02060000a042010162",
@@ -24,6 +24,7 @@ const RECORDED_MESSAGES: [&str; 7] = [
     "00016104000000000040ef40000000000040ef4001",
     "0105010161000000000000f03f000000000000004001016104416e6e650000c040010701000000000000204000000000000022400000000000002440000000000000264000000000000028400000000000002a400000000000002c400000000000002e4000000000000030400000000000003140010000003f01000080be01240101016104416e6e65010162011314000000000000354000000000000036400000b841",
     "0202",
+    "031801",
 ];
 const RECORDED_WORLD: [[f64; 8]; 16] = [
     [
@@ -193,6 +194,10 @@ fn messages() -> Vec<String> {
             }],
         },
         ServerMessage::Closing(CloseReason::InvalidMessage),
+        ServerMessage::Places {
+            tick: 24,
+            boat_free: true,
+        },
     ];
     // Where a new message stops these from compiling, add it to the list above
     // too.
@@ -208,7 +213,8 @@ fn messages() -> Vec<String> {
         match message {
             ServerMessage::Welcome { .. }
             | ServerMessage::Snapshot { .. }
-            | ServerMessage::Closing(_) => {}
+            | ServerMessage::Closing(_)
+            | ServerMessage::Places { .. } => {}
         }
     }
     client

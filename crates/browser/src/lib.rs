@@ -154,7 +154,7 @@ pub(crate) fn queue_latest_snapshot(pending: &mut Option<ServerMessage>, snapsho
         ServerMessage::Snapshot {
             tick: pending_tick, ..
         } => tick >= pending_tick,
-        ServerMessage::Welcome { .. } | ServerMessage::Closing(_) => true,
+        _ => true,
     });
     if should_replace {
         *pending = Some(snapshot);
@@ -610,6 +610,8 @@ pub struct MultiplayerClient {
     world_geometry: Option<WorldGeometry>,
     #[cfg(target_arch = "wasm32")]
     supports_leaving_boat: bool,
+    boat_free: bool,
+    places_tick: u64,
     session_state: ClientSessionState,
     boats: HashMap<String, ReplicatedBoat>,
     impacts: Vec<protocol::HullImpact>,
@@ -655,6 +657,8 @@ impl MultiplayerClient {
             world_geometry: None,
             #[cfg(target_arch = "wasm32")]
             supports_leaving_boat: false,
+            boat_free: true,
+            places_tick: 0,
             session_state: ClientSessionState::AwaitingWelcome,
             boats: HashMap::new(),
             impacts: Vec::new(),
@@ -744,6 +748,12 @@ impl MultiplayerClient {
                 self.rebuild_prediction(&visible_player_ids);
                 self.start_correction(previous_motion, &visible_player_ids);
             }
+            ServerMessage::Places { tick, boat_free } => {
+                if tick >= self.places_tick {
+                    self.places_tick = tick;
+                    self.boat_free = boat_free;
+                }
+            }
             ServerMessage::Closing(_) => {}
         }
     }
@@ -777,6 +787,14 @@ impl MultiplayerClient {
 
     pub fn player_id(&self) -> Option<&str> {
         self.player_id.as_deref()
+    }
+
+    /// Whether the match is full and the player has no boat in it. The news that
+    /// the last boat is taken can overtake the snapshot that gives it to them.
+    pub fn turned_away(&self) -> bool {
+        !self.boat_free
+            && self.player_id.is_none()
+            && self.tick.is_some_and(|tick| tick >= self.places_tick)
     }
 
     pub fn match_seed(&self) -> Option<u64> {

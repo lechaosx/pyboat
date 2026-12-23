@@ -55,8 +55,9 @@ Keep the generated name or choose your own, then Set sail. Until then you can
 watch any player. Escape or Menu opens the menu during play, where you can leave
 the boat; it stays at sea as a wreck for a few minutes and then sinks. If your
 connection breaks off, or you reload or close the page, your boat drifts for half
-a minute, and until then the page takes you back to it. While the match is full,
-or the server is away or runs another version, the page keeps trying to connect.
+a minute, and until then the page takes you back to it. In a full match you can
+wait for a place and watch the others. While the server is away or runs another
+version, the page keeps trying to connect.
 
 Settings open before joining and from the menu during play. Presets set the visual
 detail, and each part of it can be changed on its own. Touch screens start with

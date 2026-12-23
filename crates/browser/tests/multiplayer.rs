@@ -1366,3 +1366,32 @@ fn spectator_and_spawn_camera_show_neighbors_across_the_longitude_seam() {
         }
     }
 }
+
+#[test]
+fn news_of_a_full_match_turns_a_player_away_only_with_a_snapshot_without_their_boat() {
+    let snapshot = |tick, boat_id: Option<&str>| ServerMessage::Snapshot {
+        tick,
+        controlled_boat_id: boat_id.map(Into::into),
+        focus_m: [0.0, 0.0],
+        players: None,
+        boats: boat_id.map(|id| boat(id, 0.0)).into_iter().collect(),
+        removed_player_ids: Vec::new(),
+        impacts: Vec::new(),
+    };
+    for (boat_id, turned_away) in [(Some("player-1"), false), (None, true)] {
+        let mut client = MultiplayerClient::new();
+        client.accept(ServerMessage::Welcome {
+            player_id: "player-1".to_owned(),
+            match_seed: 42,
+            world_geometry: WorldGeometry::default(),
+        });
+        client.accept(snapshot(1, None));
+        client.accept(ServerMessage::Places {
+            tick: 2,
+            boat_free: false,
+        });
+        assert!(!client.turned_away());
+        client.accept(snapshot(2, boat_id));
+        assert_eq!(client.turned_away(), turned_away);
+    }
+}
