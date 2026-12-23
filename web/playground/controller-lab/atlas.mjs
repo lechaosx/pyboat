@@ -2,7 +2,7 @@ import {
   colorAt, formatReadout, indexAt, intentMetrics, metricsFor, paint, scaleFor, speedName, windName,
 } from "./atlas-data.mjs";
 import {
-  axes, fields, changeAxis, describe, fillAxis, fillPreset, presets, presetFor, serialize,
+  axes, defaultPreset, fields, changeAxis, describe, fillAxis, fillPreset, presets, presetFor, serialize,
 } from "../../../playground/src/controller-settings.ts";
 import { controller_error } from "browser/playground";
 import schemaUrl from "./schema.json?url&no-inline";
@@ -245,7 +245,7 @@ function setupComparison(data) {
     const brig = hull === "Brig";
     data.fields = brig ? data.schema.brig_fields : data.schema.fields;
     metrics = metricsFor(hull);
-    sides[0].settings = presets[hull]["angle-canvas"].settings;
+    sides[0].settings = presets[hull][defaultPreset[hull]].settings;
     sides[1].settings = presets[hull][brig ? "transfer" : "strict"].settings;
     for (const axis of fields) links[axis].checked = false;
     const previous = measurements.map(m => m.field).filter(key => key in metrics);

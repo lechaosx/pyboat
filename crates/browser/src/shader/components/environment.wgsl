@@ -8,15 +8,9 @@ struct PressureFieldSample {
     // xx, xy, yy, as `PressureSample.hessian_per_s` in crates/game/src/lib.rs.
     hessian_per_s: vec3<f32>,
     synoptic_gradient_m_s: vec2<f32>,
-    broad_synoptic_gradient_m_s: vec2<f32>,
-    climate_potential_m2_s: f32,
-    synoptic_potential_m2_s: f32,
-    local_potential_m2_s: f32,
     surface_gust_signal: f32,
-    // Sea-level pressure's departure from its mean, and the climate
-    // potential's share of it.
+    // Sea-level pressure's departure from its mean.
     departure_hpa: f32,
-    climate_departure_hpa: f32,
     // The climate band's and zonal belts' share of the gradient and Hessian.
     climate_gradient_m_s: vec2<f32>,
     climate_hessian_per_s: vec3<f32>,
@@ -258,13 +252,8 @@ fn procedural_pressure_sample_filtered_bands(
     sample.gradient_m_s = vec2<f32>(0.0);
     sample.hessian_per_s = vec3<f32>(0.0);
     sample.synoptic_gradient_m_s = vec2<f32>(0.0);
-    sample.broad_synoptic_gradient_m_s = vec2<f32>(0.0);
-    sample.climate_potential_m2_s = 0.0;
-    sample.synoptic_potential_m2_s = 0.0;
-    sample.local_potential_m2_s = 0.0;
     sample.surface_gust_signal = 0.0;
     sample.departure_hpa = 0.0;
-    sample.climate_departure_hpa = 0.0;
     sample.climate_gradient_m_s = vec2<f32>(0.0);
     sample.climate_hessian_per_s = vec3<f32>(0.0);
     for (var band = first_band; band < band_count; band++) {
@@ -358,8 +347,7 @@ fn procedural_pressure_sample_filtered_bands(
                 + relative_scale_gradient_derivative_per_m2);
         let gradient_m_s = potential_scale_m2_s * noise.gradient
             + vec2<f32>(0.0, potential_scale_gradient_m_s * noise.value);
-        let potential_m2_s = potential_scale_m2_s * noise.value;
-        sample.potential_m2_s += potential_m2_s;
+        sample.potential_m2_s += potential_scale_m2_s * noise.value;
         sample.gradient_m_s += gradient_m_s;
         let hessian_per_s = potential_scale_m2_s * noise.hessian
             + vec3<f32>(
@@ -370,30 +358,23 @@ fn procedural_pressure_sample_filtered_bands(
             );
         sample.hessian_per_s += hessian_per_s;
         sample.synoptic_gradient_m_s += synoptic_coupling[band] * gradient_m_s;
-        if band <= 1u { sample.broad_synoptic_gradient_m_s += gradient_m_s; }
         if band == 0u {
-            sample.climate_potential_m2_s = potential_m2_s;
             sample.climate_gradient_m_s = gradient_m_s;
             sample.climate_hessian_per_s = hessian_per_s;
         }
-        if band == 1u { sample.synoptic_potential_m2_s = potential_m2_s; }
-        if band == 2u { sample.local_potential_m2_s = potential_m2_s; }
     }
     let zonal_phase = 6.0 * latitude_rad;
     let zonal_potential_scale_m2_s = 3.1 * scene.world_size_m.y / (6.0 * PI);
     let zonal_gradient_m_s = vec2<f32>(0.0, 3.1 * sin(zonal_phase));
     sample.potential_m2_s -= zonal_potential_scale_m2_s * cos(zonal_phase);
-    sample.climate_potential_m2_s -= zonal_potential_scale_m2_s * cos(zonal_phase);
     sample.gradient_m_s += zonal_gradient_m_s;
     sample.climate_gradient_m_s += zonal_gradient_m_s;
     let zonal_hessian_yy_per_s = 6.0 * 3.1 * cos(zonal_phase) * latitude_gradient_rad_per_m;
     sample.hessian_per_s.z += zonal_hessian_yy_per_s;
     sample.climate_hessian_per_s.z += zonal_hessian_yy_per_s;
     sample.synoptic_gradient_m_s += zonal_gradient_m_s;
-    sample.broad_synoptic_gradient_m_s += zonal_gradient_m_s;
     let hpa_per_potential = pressure_hpa_per_potential_m2_s(degrees(latitude_rad));
     sample.departure_hpa = hpa_per_potential * sample.potential_m2_s;
-    sample.climate_departure_hpa = hpa_per_potential * sample.climate_potential_m2_s;
     return sample;
 }
 
@@ -504,13 +485,6 @@ fn resolved_surface_wind_gradient_at(
     );
 }
 
-fn resolved_surface_wind_m_s_at(position_m: vec2<f32>) -> vec2<f32> {
-    return resolved_surface_wind_m_s_from_pressure(
-        position_m,
-        procedural_pressure_sample_without_surface_gust(position_m),
-    );
-}
-
 fn upper_wind_m_s_from_atmosphere(
     position_m: vec2<f32>,
     atmosphere: SurfaceAtmosphereSample,
@@ -545,10 +519,6 @@ fn surface_latitude_degrees_at(position_m: vec2<f32>) -> f32 {
         return -180.0 - latitude_degrees;
     }
     return latitude_degrees;
-}
-
-fn surface_latitude_degrees() -> f32 {
-    return surface_latitude_degrees_at(surface_position_m);
 }
 
 fn surface_latitude_gradient_rad_per_m_at(position_m: vec2<f32>) -> f32 {
@@ -915,11 +885,6 @@ fn atmosphere_noise_sample_at(position_m: vec2<f32>) -> AtmosphereNoiseSample {
             vec2<f32>(0.0),
             vec3<f32>(0.0),
             vec2<f32>(0.0),
-            vec2<f32>(0.0),
-            0.0,
-            0.0,
-            0.0,
-            0.0,
             0.0,
             0.0,
             vec2<f32>(0.0),
@@ -960,11 +925,6 @@ fn surface_atmosphere_sample_from_noise(
         vec2<f32>(0.0),
         vec3<f32>(0.0),
         vec2<f32>(0.0),
-        vec2<f32>(0.0),
-        0.0,
-        0.0,
-        0.0,
-        0.0,
         0.0,
         0.0,
         vec2<f32>(0.0),
@@ -1600,15 +1560,6 @@ fn autumn_vegetation_amount_from_anomaly(
     let mild = smoothstep(-2.0, 8.0, temperature)
         * (1.0 - smoothstep(14.0, 20.0, temperature));
     return temperate * cooling * mild;
-}
-
-fn autumn_vegetation_amount(elevation_m: f32) -> f32 {
-    let climate = surface_climate_sample_at(surface_position_m);
-    return autumn_vegetation_amount_from_anomaly(
-        elevation_m,
-        surface_air_temperature_anomaly_c_from_climate(surface_position_m, climate),
-        climate,
-    );
 }
 
 fn vegetation_dormancy_from_anomaly(

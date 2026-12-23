@@ -7,7 +7,6 @@ class SeaProcessor extends AudioWorkletProcessor {
       if (data.thunder) for (const event of data.thunder) this.dsp.queueThunder(event);
       if (data.impacts) for (const event of data.impacts) this.dsp.queueImpact(event);
       if (data.state) this.dsp.setState(data.state, data.elapsedSeconds);
-      if (data.layers) this.dsp.layers = data.layers;
     };
   }
   process(_inputs, outputs) {

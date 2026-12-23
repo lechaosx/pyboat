@@ -2000,45 +2000,10 @@ fn parse_diagnostic(value: &str) -> Result<ShaderSelection, String> {
         }
         "temperature_gradient" => diagnostic(value, "temperature_gradient", &[]),
         "surface_air_temperature" => diagnostic(value, "surface_air_temperature", &[]),
-        "pressure_gradient" => diagnostic(value, "pressure_gradient", &[]),
-        "pressure_broad_anomaly" => diagnostic(
-            value,
-            "pressure_anomaly",
-            &[("PRESSURE_ANOMALY_OUTPUT", 0.0)],
-        ),
-        "pressure_full_anomaly" => diagnostic(
-            value,
-            "pressure_anomaly",
-            &[("PRESSURE_ANOMALY_OUTPUT", 1.0)],
-        ),
-        "pressure_synoptic_anomaly" => diagnostic(
-            value,
-            "pressure_anomaly",
-            &[("PRESSURE_ANOMALY_OUTPUT", 2.0)],
-        ),
-        "pressure_local_anomaly" => diagnostic(
-            value,
-            "pressure_anomaly",
-            &[("PRESSURE_ANOMALY_OUTPUT", 3.0)],
-        ),
-        "wind_surface" => diagnostic(
-            value,
-            "wind_surface_motion",
-            &[("WIND_SURFACE_OUTPUT", 0.0)],
-        ),
-        "wind_shear" => diagnostic(
-            value,
-            "wind_surface_motion",
-            &[("WIND_SURFACE_OUTPUT", 1.0)],
-        ),
-        "wind_surface_gust" => diagnostic(
-            value,
-            "wind_surface_motion",
-            &[("WIND_SURFACE_OUTPUT", 2.0)],
-        ),
+        "pressure_full_anomaly" => diagnostic(value, "pressure_anomaly", &[]),
+        "wind_surface" => diagnostic(value, "wind_surface_motion", &[]),
         "wind_upper" => diagnostic(value, "wind_flow", &[("WIND_FLOW_OUTPUT", 0.0)]),
         "wind_resolved_surface" => diagnostic(value, "wind_flow", &[("WIND_FLOW_OUTPUT", 1.0)]),
-        "wind_broad_synoptic" => diagnostic(value, "wind_flow", &[("WIND_FLOW_OUTPUT", 2.0)]),
         "wind_terrain_shelter" => diagnostic(value, "wind_terrain_shelter", &[]),
         "terrain_elevation" => diagnostic(
             value,
@@ -2050,35 +2015,18 @@ fn parse_diagnostic(value: &str) -> Result<ShaderSelection, String> {
             "terrain_geometry",
             &[("TERRAIN_GEOMETRY_OUTPUT", 1.0)],
         ),
-        "terrain_normals" => diagnostic(
+        "terrain_broad_landform" => diagnostic(
             value,
             "terrain_geometry",
             &[("TERRAIN_GEOMETRY_OUTPUT", 2.0)],
         ),
-        "terrain_broad_landform" => diagnostic(
-            value,
-            "terrain_geometry",
-            &[("TERRAIN_GEOMETRY_OUTPUT", 3.0)],
-        ),
-        "terrain_island_clusters" => diagnostic(value, "terrain_island_clusters", &[]),
-        "terrain_island_detail" => diagnostic(value, "terrain_island_detail", &[]),
-        "terrain_coastal_reef" => diagnostic(value, "terrain_coastal_reef", &[]),
         "material_vegetation" => diagnostic(value, "material_vegetation", &[]),
-        "material_coastal_character" => diagnostic(value, "material_coastal_character", &[]),
-        "climate_solid_ice" => {
+        "climate_spatial_snow" => {
             diagnostic(value, "climate_surface", &[("CLIMATE_SURFACE_OUTPUT", 0.0)])
         }
-        "climate_autumn_vegetation" => {
+        "climate_composition" => {
             diagnostic(value, "climate_surface", &[("CLIMATE_SURFACE_OUTPUT", 1.0)])
         }
-        "climate_spatial_snow" => {
-            diagnostic(value, "climate_surface", &[("CLIMATE_SURFACE_OUTPUT", 2.0)])
-        }
-        "climate_composition" => {
-            diagnostic(value, "climate_surface", &[("CLIMATE_SURFACE_OUTPUT", 3.0)])
-        }
-        "climate_annual_temperature" => diagnostic(value, "climate_annual_temperature", &[]),
-        "climate_spatial_ice" => diagnostic(value, "climate_spatial_ice", &[]),
         "water_tide_height" => diagnostic(value, "water_tide_height", &[]),
         "water_ocean_current" => diagnostic(
             value,
@@ -2090,15 +2038,10 @@ fn parse_diagnostic(value: &str) -> Result<ShaderSelection, String> {
             "water_ocean_forcing",
             &[("OCEAN_FORCING_OUTPUT", 1.0)],
         ),
-        "water_wave_peak_period" => diagnostic(
-            value,
-            "water_ocean_forcing",
-            &[("OCEAN_FORCING_OUTPUT", 2.0)],
-        ),
         "water_wave_direction" => diagnostic(
             value,
             "water_ocean_forcing",
-            &[("OCEAN_FORCING_OUTPUT", 3.0)],
+            &[("OCEAN_FORCING_OUTPUT", 2.0)],
         ),
         "water_visual_normals" => diagnostic(value, "water_visual_normals", &[]),
         "water_physical_wave_normals" => diagnostic(value, "water_physical_wave_normals", &[]),
@@ -2311,23 +2254,15 @@ mod tests {
 
     #[test]
     fn diagnostics_select_semantic_shader_modules_and_overrides() {
-        let pressure = parse_diagnostic("pressure_full_anomaly").unwrap();
-        assert_eq!(pressure.module, Some("pressure_anomaly"));
-        assert_eq!(pressure.constants, &[("PRESSURE_ANOMALY_OUTPUT", 1.0)]);
+        let current = parse_diagnostic("water_ocean_current").unwrap();
+        assert_eq!(current.module, Some("water_ocean_forcing"));
+        assert_eq!(current.constants, &[("OCEAN_FORCING_OUTPUT", 0.0)]);
         for diagnostic in [
             "lighting_cloud_transmittance",
             "cloud_deck_shadow",
-            "pressure_gradient",
             "wind_terrain_shelter",
             "terrain_slope",
-            "terrain_normals",
-            "terrain_island_clusters",
-            "terrain_island_detail",
-            "terrain_coastal_reef",
             "material_vegetation",
-            "material_coastal_character",
-            "climate_annual_temperature",
-            "climate_spatial_ice",
             "water_ocean_current",
             "water_visual_normals",
             "water_significant_wave_height",

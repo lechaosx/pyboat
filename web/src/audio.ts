@@ -3,7 +3,6 @@ import type { SoundState } from './audio-dsp.js';
 
 const storageKey = 'sound-settings';
 const soundAvailable = false;
-export const soundLayers = ['Wind', 'Sea and shore', 'Hull water', 'Wooden creaks', 'Sail flutter', 'Rain', 'Thunder', 'Hull impacts'] as const;
 
 export function decodeSoundScene(data: Float32Array): SoundState {
   const state: SoundState = { wind: data[0] ?? 0, waves: data[1] ?? 0, rain: data[2] ?? 0, water: data[3] ?? 0, boats: [], shores: [] };
@@ -31,11 +30,10 @@ export class SailingAudio {
   private muted = false;
   private enabled = false;
   private pauseTimer: number | undefined;
-  private readonly layers = soundLayers.map(() => 1);
   private readonly status = document.createElement('p');
   private readonly enable = document.createElement('button');
   readonly element = document.createElement('section');
-  constructor(audition = false) {
+  constructor() {
     this.element.className = 'panel-section sound-controls';
     this.element.innerHTML = '<h3>Sound</h3>';
     this.status.setAttribute('role', 'status');
@@ -62,14 +60,6 @@ export class SailingAudio {
     muteLabel.append(mute, ' Mute');
     this.status.textContent = 'Sound is on. Interact with the menu to begin.';
     this.element.append(this.enable, volumeLabel, muteLabel, this.status);
-    if (audition) {
-      for (let i = 0; i < soundLayers.length; i++) {
-        const label = document.createElement('label'); const input = document.createElement('input'); input.type = 'checkbox'; input.checked = true;
-        input.addEventListener('change', () => { this.layers[i] = Number(input.checked); this.processor?.port.postMessage({ layers: this.layers }); });
-        label.append(input, ` ${soundLayers[i]}`); this.element.append(label);
-      }
-      const note = document.createElement('p'); note.textContent = 'Audition the current world. Spawn and drive a boat for hull, sail and creaks; pan near a coast for surf. Thunder plays at real-time playback only.'; this.element.append(note);
-    }
     window.addEventListener('blur', () => this.syncPlayback());
     window.addEventListener('focus', () => this.syncPlayback());
     document.addEventListener('visibilitychange', () => this.syncPlayback());
@@ -101,7 +91,7 @@ export class SailingAudio {
       this.processor = new AudioWorkletNode(context, 'sailing-sea', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
       this.master = context.createGain(); this.master.gain.value = 0;
       this.processor.connect(this.master); this.master.connect(context.destination);
-      this.processor.port.postMessage({ layers: this.layers }); this.enabled = true;
+      this.enabled = true;
       this.applyGain(); this.syncPlayback(); this.enable.hidden = true;
       this.status.textContent = 'Sound enabled. Pauses when this window is inactive.';
     } catch (error) {
