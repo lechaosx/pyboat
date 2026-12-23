@@ -5,6 +5,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+use browser::{PlaceView, find_place};
 use game::{
     OceanWaveForcing, Swell, Waterplane, background_swell, broad_landform_elevation_m,
     celestial_disc_visibility_at_height, celestial_lighting, celestial_lighting_at_height,
@@ -3269,7 +3270,7 @@ fn grid_scene_matches_direct_scene_across_longitude_seam() {
 
 #[test]
 fn incrementally_filled_caches_render_like_fresh_ones() {
-    let coast_m = rugged_coast_m(WorldGeometry::default());
+    let coast_m = rugged_coast_m();
     let (camera_x, camera_y) = (coast_m.x.to_string(), coast_m.y.to_string());
     let end = [
         "--camera-x",
@@ -3356,7 +3357,7 @@ fn incrementally_filled_caches_render_like_fresh_ones() {
 #[test]
 fn baked_scene_matches_direct_scene_at_boat_zoom_shorelines_across_the_seam() {
     let world = WorldGeometry::default();
-    let coast_m = rugged_coast_m(world);
+    let coast_m = rugged_coast_m();
     let reef_y_m = coast_m.y;
     let reef_shore_x_m = (0..4_000)
         .map(|step| coast_m.x - 1_000.0 + 0.5 * step as f32)
@@ -3380,7 +3381,7 @@ fn baked_scene_matches_direct_scene_at_boat_zoom_shorelines_across_the_seam() {
 #[test]
 fn baked_scene_flips_no_more_pixels_than_a_quarter_pixel_pan_at_overview_zooms() {
     let world = WorldGeometry::default();
-    let coast_m = rugged_coast_m(world);
+    let coast_m = rugged_coast_m();
     // Pixels of 8 km and 16 km views 1080 pixels high, over the coast and the
     // seam.
     for view_height_m in [8_000.0, 16_000.0] {
@@ -3466,7 +3467,7 @@ fn seam_shore_m(world: WorldGeometry) -> (f32, f32) {
 
 #[test]
 fn baked_scene_matches_direct_scene_at_shorelines_within_the_touch_budget() {
-    let coast_m = rugged_coast_m(WorldGeometry::default());
+    let coast_m = rugged_coast_m();
     // A 2048x2732 tablet's scene at the touch render scale of 0.75, whose
     // bake coarsens to fit the budget.
     assert_baked_shorelines_match_direct(
@@ -3835,7 +3836,7 @@ fn the_lab_default_scene_renders_like_the_game() {
 #[test]
 fn the_game_tints_shallow_water_with_its_bottom() {
     let world = WorldGeometry::default();
-    let coast_m = rugged_coast_m(world);
+    let coast_m = rugged_coast_m();
     let (width, height, view_height_m) = (256, 144, 240.0);
     let image = render_capture(
         "production-shallows",
@@ -4048,39 +4049,23 @@ fn assert_baked_shorelines_match_direct(
     );
 }
 
-/// The first view centre, scanning 500 m apart outward from the origin, that is
-/// daylit at 37 s and whose 240 m-high view has a shoreline that reefs and rocks
-/// break up: its middle row crosses the shoreline at least twelve times at 2 m
-/// spacing.
-fn rugged_coast_m(world: WorldGeometry) -> Vector {
-    let half_width_m = 0.5 * 240.0 * 16.0 / 9.0;
-    let crossings = |center_m: Vector, step_m: f32| {
-        let count = (2.0 * half_width_m / step_m) as usize;
-        (0..=count)
-            .map(|index| {
-                let x_m = center_m.x - half_width_m + step_m * index as f32;
-                procedural_terrain_elevation_m(world, SEED, Vector::new(x_m, center_m.y)) >= 0.0
-            })
-            .collect::<Vec<_>>()
-            .windows(2)
-            .filter(|pair| pair[0] != pair[1])
-            .count()
+/// A coast in daylight at 37 s that reefs and rocks break up.
+fn rugged_coast_m() -> Vector {
+    let start = PlaceView {
+        center_m: Vector::new(-11_500.0, -8_000.0),
+        height_m: 240.0,
+        world_time_seconds: 37.0,
     };
-    (0..32_i32)
-        .flat_map(|ring| {
-            (-ring..=ring).flat_map(move |y_index| {
-                (-ring..=ring)
-                    .filter(move |x_index| x_index.abs() == ring || y_index.abs() == ring)
-                    .map(move |x_index| Vector::new(500.0 * x_index as f32, 500.0 * y_index as f32))
-            })
-        })
-        .find(|&center_m| {
-            celestial_lighting(world_celestial_conditions(world, 37.0, center_m)).sun_direction[2]
-                > 0.5
-                && crossings(center_m, 36.0) > 0
-                && crossings(center_m, 2.0) >= 12
-        })
+    let coast_m = find_place(SEED, start, &"shores=12..".parse().unwrap())
         .expect("the world should have a rugged coast")
+        .center_m;
+    let sky = celestial_lighting(world_celestial_conditions(
+        WorldGeometry::default(),
+        37.0,
+        coast_m,
+    ));
+    assert!(sky.sun_direction[2] > 0.5, "{coast_m} is not in daylight");
+    coast_m
 }
 
 /// Renders a 256x144 capture of the default world at a daytime clock.

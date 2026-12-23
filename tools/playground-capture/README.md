@@ -58,6 +58,14 @@ It then follows the camera paths in
 slow frames that filling caches causes during motion, and the report keeps every
 frame's pass times.
 
+A scenario's `conditions` say what its place has to show, in the words of
+`--find`. When a change to the world breaks them, `cargo test -p
+playground-capture --bin playground-capture builtin_scenarios` fails and names
+the nearest place that meets them. Move every scenario it lists there, then look
+at their pictures: conditions can't ask for everything a view is for, such as
+kelp. The scenarios keep their names, and camera paths follow them. The bench
+doesn't compare a view with a baseline from before it moved.
+
 A scenario can set `quality` to use a graphics preset, `renderScale` to draw the
 scene below the output size (its cost is still per output pixel), and `boats` to
 add boats with their shadows, which lie still unless `boatSpeedMS` sails them.

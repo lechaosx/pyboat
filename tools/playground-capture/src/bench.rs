@@ -66,6 +66,10 @@ pub struct BenchOptions {
 struct Scenario {
     id: String,
     exercises: String,
+    /// What the place has to show for `exercises` to hold, as
+    /// `PlaceConditions` reads it. Scenarios of one place state it once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    conditions: Option<String>,
     seed: String,
     camera_m: [f32; 2],
     view_height_m: f32,
@@ -74,7 +78,8 @@ struct Scenario {
     render_scale: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     quality: Option<String>,
-    /// Boats, each at x and y metres, heading in degrees from world x.
+    /// Boats, each at x and y metres from the camera, heading in degrees from
+    /// world x.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     boats: Vec<[f32; 3]>,
     /// The boats' speed along their heading, with the wake of a straight
@@ -84,6 +89,15 @@ struct Scenario {
 }
 
 impl Scenario {
+    fn same_place(&self, other: &Self) -> bool {
+        (&self.seed, self.camera_m, self.world_time_seconds)
+            == (&other.seed, other.camera_m, other.world_time_seconds)
+    }
+
+    fn same_view(&self, other: &Self) -> bool {
+        self.same_place(other) && self.view_height_m == other.view_height_m
+    }
+
     fn graphics_quality(&self) -> Result<GraphicsQuality, String> {
         self.quality
             .as_deref()
@@ -94,7 +108,7 @@ impl Scenario {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Keyframe {
     frame: u32,
@@ -119,7 +133,71 @@ struct Sequence {
     quality: Option<String>,
 }
 
+/// A sequence as its file writes it, at the places of scenarios so that it
+/// moves with them.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SequenceSource {
+    id: String,
+    exercises: String,
+    /// The scenario that gives the seed, the time and, where a keyframe names
+    /// no other, the place.
+    scenario: String,
+    keyframes: Vec<KeyframeSource>,
+    render_scale: Option<f32>,
+    quality: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KeyframeSource {
+    frame: u32,
+    scenario: Option<String>,
+    /// From the scenario's camera.
+    #[serde(default)]
+    offset_m: [f32; 2],
+    view_height_m: f32,
+}
+
+impl SequenceSource {
+    fn at_places_of(self, scenarios: &[Scenario]) -> Result<Sequence, String> {
+        let named = |id: &str| {
+            scenarios
+                .iter()
+                .find(|scenario| scenario.id == id)
+                .ok_or_else(|| format!("{}: no scenario {id}", self.id))
+        };
+        let scenario = named(&self.scenario)?;
+        let keyframes = self
+            .keyframes
+            .iter()
+            .map(|keyframe| {
+                let place = keyframe.scenario.as_deref().map_or(Ok(scenario), named)?;
+                Ok(Keyframe {
+                    frame: keyframe.frame,
+                    camera_m: [0, 1].map(|axis| place.camera_m[axis] + keyframe.offset_m[axis]),
+                    view_height_m: keyframe.view_height_m,
+                })
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Sequence {
+            keyframes,
+            seed: scenario.seed.clone(),
+            world_time_seconds: scenario.world_time_seconds,
+            id: self.id,
+            exercises: self.exercises,
+            render_scale: self.render_scale,
+            quality: self.quality,
+        })
+    }
+}
+
 impl Sequence {
+    fn same_views(&self, other: &Self) -> bool {
+        (&self.seed, self.world_time_seconds, &self.keyframes)
+            == (&other.seed, other.world_time_seconds, &other.keyframes)
+    }
+
     /// Timed frames, which follow frame 0, the settled first view.
     fn frames(&self) -> u32 {
         self.keyframes.last().map_or(0, |keyframe| keyframe.frame)
@@ -147,6 +225,7 @@ impl Sequence {
         Scenario {
             id: self.id.clone(),
             exercises: self.exercises.clone(),
+            conditions: None,
             seed: self.seed.clone(),
             camera_m,
             view_height_m,
@@ -293,6 +372,22 @@ struct BenchReport {
     sequences: Vec<SequenceReport>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     baseline_notes: Vec<String>,
+}
+
+impl BenchReport {
+    /// What `scenario` can be compared with: the same view under its name.
+    fn baseline_of_scenario(&self, scenario: &Scenario) -> Option<&ScenarioReport> {
+        self.scenarios.iter().find(|previous| {
+            previous.scenario.id == scenario.id && previous.scenario.same_view(scenario)
+        })
+    }
+
+    /// What `sequence` can be compared with: the same views under its name.
+    fn baseline_of_sequence(&self, sequence: &Sequence) -> Option<&SequenceReport> {
+        self.sequences.iter().find(|previous| {
+            previous.sequence.id == sequence.id && previous.sequence.same_views(sequence)
+        })
+    }
 }
 
 struct ModeRenderer {
@@ -1049,7 +1144,13 @@ pub async fn run(options: &BenchOptions) -> Result<(), String> {
                         &queue,
                         &renderers[0].fields(baked_surface_sizes).scene_layout,
                         &scenario_options,
-                        &scenario.boats,
+                        &scenario
+                            .boats
+                            .iter()
+                            .map(|&[x, y, heading]| {
+                                [scenario.camera_m[0] + x, scenario.camera_m[1] + y, heading]
+                            })
+                            .collect::<Vec<_>>(),
                         output_size,
                         pixel_footprint_m,
                     )
@@ -1166,9 +1267,7 @@ pub async fn run(options: &BenchOptions) -> Result<(), String> {
         thumbnails.push(thumbnail(&shipped_rgba, options.width, options.height));
         let baseline = match &baseline {
             Some((directory, report)) => report
-                .scenarios
-                .iter()
-                .find(|previous| previous.scenario.id == scenario.id)
+                .baseline_of_scenario(&scenario)
                 .map(|previous| {
                     compare_with_baseline(
                         directory,
@@ -1211,12 +1310,9 @@ pub async fn run(options: &BenchOptions) -> Result<(), String> {
             timestamps.as_ref(),
             options,
         )?;
-        let previous = baseline.as_ref().and_then(|(_, report)| {
-            report
-                .sequences
-                .iter()
-                .find(|previous| previous.sequence.id == sequence.id)
-        });
+        let previous = baseline
+            .as_ref()
+            .and_then(|(_, report)| report.baseline_of_sequence(&sequence));
         sequence_reports.push(sequence_report(
             sequence,
             timed,
@@ -1292,12 +1388,12 @@ fn baseline_notes(
         }
     }
     for scenario in scenarios {
-        if !report
-            .scenarios
-            .iter()
-            .any(|previous| previous.scenario.id == scenario.id)
-        {
-            notes.push(format!("scenario {} has no baseline", scenario.id));
+        if report.baseline_of_scenario(scenario).is_none() {
+            let moved = report
+                .scenarios
+                .iter()
+                .any(|previous| previous.scenario.id == scenario.id);
+            notes.push(missing_baseline_note("scenario", &scenario.id, moved));
         }
     }
     for previous in &report.sequences {
@@ -1312,15 +1408,23 @@ fn baseline_notes(
         }
     }
     for sequence in sequences {
-        if !report
-            .sequences
-            .iter()
-            .any(|previous| previous.sequence.id == sequence.id)
-        {
-            notes.push(format!("sequence {} has no baseline", sequence.id));
+        if report.baseline_of_sequence(sequence).is_none() {
+            let moved = report
+                .sequences
+                .iter()
+                .any(|previous| previous.sequence.id == sequence.id);
+            notes.push(missing_baseline_note("sequence", &sequence.id, moved));
         }
     }
     notes
+}
+
+fn missing_baseline_note(kind: &str, id: &str, moved: bool) -> String {
+    if moved {
+        format!("{kind} {id} shows another view than the baseline, so they are not compared")
+    } else {
+        format!("{kind} {id} has no baseline")
+    }
 }
 
 fn builtin_scenarios() -> Result<Vec<Scenario>, String> {
@@ -1328,12 +1432,15 @@ fn builtin_scenarios() -> Result<Vec<Scenario>, String> {
 }
 
 fn builtin_sequences() -> Result<Vec<Sequence>, String> {
-    parse_sequences(SEQUENCES)
+    parse_sequences(SEQUENCES, &builtin_scenarios()?)
 }
 
-fn parse_sequences(json: &str) -> Result<Vec<Sequence>, String> {
-    let sequences: Vec<Sequence> =
-        serde_json::from_str(json).map_err(|error| format!("invalid bench sequences: {error}"))?;
+fn parse_sequences(json: &str, scenarios: &[Scenario]) -> Result<Vec<Sequence>, String> {
+    let sequences = serde_json::from_str::<Vec<SequenceSource>>(json)
+        .map_err(|error| format!("invalid bench sequences: {error}"))?
+        .into_iter()
+        .map(|sequence| sequence.at_places_of(scenarios))
+        .collect::<Result<Vec<_>, _>>()?;
     for sequence in &sequences {
         let keyframes = &sequence.keyframes;
         if keyframes.len() < 2
@@ -2191,10 +2298,11 @@ fn print_summary(report: &BenchReport) {
 #[cfg(test)]
 mod tests {
     use super::{
-        BenchReport, ImageDifference, Sequence, TimedFrames, baseline_notes, builtin_scenarios,
-        builtin_sequences, image_difference, median, parse_sequences, pixel_differences,
-        scenario_options, sequence_report,
+        BenchReport, ImageDifference, Scenario, Sequence, TimedFrames, baseline_notes,
+        builtin_scenarios, builtin_sequences, image_difference, median, parse_seed,
+        parse_sequences, pixel_differences, scenario_options, sequence_report,
     };
+    use browser::{PlaceView, describe_place, find_place};
 
     #[test]
     fn median_uses_the_middle_sample_or_the_mean_of_the_middle_pair() {
@@ -2210,6 +2318,18 @@ mod tests {
             "seed": "0x5eed",
             "worldTimeSeconds": 37,
             "keyframes": keyframes,
+        }))
+        .unwrap()
+    }
+
+    fn scenario(id: &str, camera_m: [f32; 2], world_time_seconds: f64) -> Scenario {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "exercises": "test",
+            "seed": "0x5eed",
+            "cameraM": camera_m,
+            "viewHeightM": 40,
+            "worldTimeSeconds": world_time_seconds,
         }))
         .unwrap()
     }
@@ -2239,16 +2359,44 @@ mod tests {
     #[test]
     fn sequences_need_increasing_keyframes_from_frame_zero() {
         let parse = |keyframes: serde_json::Value| {
-            parse_sequences(&serde_json::json!([sequence(keyframes)]).to_string())
+            let sequence = serde_json::json!({
+                "id": "test", "exercises": "test", "scenario": "coast", "keyframes": keyframes,
+            });
+            parse_sequences(
+                &serde_json::json!([sequence]).to_string(),
+                &[scenario("coast", [0.0, 0.0], 37.0)],
+            )
         };
-        let keyframe =
-            |frame| serde_json::json!({ "frame": frame, "cameraM": [0, 0], "viewHeightM": 240 });
+        let keyframe = |frame| serde_json::json!({ "frame": frame, "viewHeightM": 240 });
 
         assert!(parse(serde_json::json!([keyframe(0), keyframe(1)])).is_ok());
         assert!(parse(serde_json::json!([keyframe(0)])).is_err());
         assert!(parse(serde_json::json!([keyframe(1), keyframe(2)])).is_err());
         assert!(parse(serde_json::json!([keyframe(0), keyframe(2), keyframe(2)])).is_err());
         assert!(parse(serde_json::json!([keyframe(0), keyframe(3), keyframe(2)])).is_err());
+    }
+
+    #[test]
+    fn sequences_visit_the_places_of_scenarios() {
+        let scenarios = [
+            scenario("coast", [100.0, 200.0], 37.0),
+            scenario("ice", [500.0, 9000.0], 86400.0),
+        ];
+        let parse = |second_place: &str| {
+            let sequence = serde_json::json!({
+                "id": "test", "exercises": "test", "scenario": "ice", "keyframes": [
+                    { "frame": 0, "offsetM": [-30, 5], "viewHeightM": 240 },
+                    { "frame": 1, "scenario": second_place, "viewHeightM": 300 },
+                ],
+            });
+            parse_sequences(&serde_json::json!([sequence]).to_string(), &scenarios)
+        };
+
+        let sequence = &parse("coast").unwrap()[0];
+        assert_eq!(sequence.world_time_seconds, 86400.0);
+        assert_eq!(sequence.view(0).camera_m, [470.0, 9005.0]);
+        assert_eq!(sequence.view(1).camera_m, [100.0, 200.0]);
+        assert!(parse("reef").is_err());
     }
 
     #[test]
@@ -2409,6 +2557,64 @@ mod tests {
     }
 
     #[test]
+    fn only_the_same_views_are_compared_with_the_baseline() {
+        let mode = serde_json::json!({
+            "total": { "medianMs": 1, "minMs": 1 }, "totalNsPerPixel": 1,
+        });
+        let mut previous = serde_json::to_value(scenario("storm", [0.0, 0.0], 37.0)).unwrap();
+        previous.as_object_mut().unwrap().extend(
+            serde_json::json!({
+                "image": "storm.png",
+                "shipped": mode,
+                "allBranches": mode,
+                "allBranchesImageDifference": {
+                    "meanAbsolute": 0, "p99": 0, "max": 0, "visibleFraction": 0,
+                },
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        let mut report: BenchReport = serde_json::from_value(serde_json::json!({
+            "adapter": "gpu",
+            "timing": "timestamp-query",
+            "width": 1920,
+            "height": 1080,
+            "warmupIterations": 5,
+            "timedIterations": 20,
+            "minimumWarmupMs": 500,
+            "contactSheet": "contact-sheet.png",
+            "scenarios": [previous],
+        }))
+        .unwrap();
+        let path = |camera_m: [f32; 2]| {
+            sequence(serde_json::json!([
+                { "frame": 0, "cameraM": camera_m, "viewHeightM": 240 },
+            ]))
+        };
+        report
+            .sequences
+            .push(sequence_report(path([0.0, 0.0]), frames(&[5.0]), &[1.0], 16.7, None).unwrap());
+        let compared = |scenario: &Scenario, sequence: Sequence| {
+            (
+                report.baseline_of_scenario(scenario).is_some(),
+                report.baseline_of_sequence(&sequence).is_some(),
+                baseline_notes(&report, "gpu", std::slice::from_ref(scenario), &[sequence]).len(),
+            )
+        };
+
+        let mut storm = scenario("storm", [0.0, 0.0], 37.0);
+        assert_eq!(compared(&storm, path([0.0, 0.0])), (true, true, 0));
+        assert_eq!(compared(&storm, path([500.0, 0.0])), (true, false, 1));
+        storm.view_height_m = 60.0;
+        assert_eq!(compared(&storm, path([0.0, 0.0])), (false, true, 1));
+        assert_eq!(
+            compared(&scenario("storm", [500.0, 0.0], 37.0), path([0.0, 0.0])),
+            (false, true, 1)
+        );
+    }
+
+    #[test]
     fn reports_without_sequences_stay_readable_as_baselines() {
         let json = serde_json::json!({
             "adapter": "gpu",
@@ -2459,6 +2665,53 @@ mod tests {
                 visible_fraction: 0.0,
             }
         );
+    }
+
+    #[test]
+    fn builtin_scenarios_show_what_they_are_for() {
+        let scenarios = builtin_scenarios().unwrap();
+        let mut stale = Vec::new();
+        for scenario in &scenarios {
+            let Some(conditions) = &scenario.conditions else {
+                assert!(
+                    scenarios
+                        .iter()
+                        .any(|other| other.conditions.is_some() && other.same_place(scenario)),
+                    "no scenario states conditions for the place of {}",
+                    scenario.id,
+                );
+                continue;
+            };
+            let seed = parse_seed(&scenario.seed).unwrap();
+            let view = PlaceView {
+                center_m: scenario.camera_m.into(),
+                height_m: scenario.view_height_m,
+                world_time_seconds: scenario.world_time_seconds,
+            };
+            let found = find_place(seed, view, &conditions.parse().unwrap());
+            if found != Some(view) {
+                let ids: Vec<_> = scenarios
+                    .iter()
+                    .filter(|other| other.same_place(scenario))
+                    .map(|other| other.id.as_str())
+                    .collect();
+                stale.push(format!(
+                    "{} should show {conditions}\n  but there is {}\n  {}",
+                    ids.join(", "),
+                    describe_place(seed, view),
+                    found.map_or(
+                        "and the search found no place that does; change the conditions or the time"
+                            .to_owned(),
+                        |found| format!(
+                            "move to \"cameraM\": {:?}, \"worldTimeSeconds\": {}",
+                            found.center_m.to_array(),
+                            found.world_time_seconds,
+                        ),
+                    ),
+                ));
+            }
+        }
+        assert!(stale.is_empty(), "{}", stale.join("\n"));
     }
 
     #[test]

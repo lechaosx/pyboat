@@ -90,7 +90,8 @@ jobs:
         env:
           CARGO_PROFILE_DEV_DEBUG: 0
 
-  # Publishing doesn't wait for this: players don't notice a lint.
+  # Publishing doesn't wait for this: players don't notice a lint, and a harmless
+  # change to the weather can fail the bench views' check.
   lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -106,6 +107,10 @@ jobs:
           key: lint-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.github/workflows/frontend.yml') }}
       - run: cargo clippy --locked --workspace --all-targets --all-features
       - run: cargo clippy --locked -p browser --target wasm32-unknown-unknown --all-features
+      - name: Check that the bench views still show what they are for
+        run: cargo test --locked -p playground-capture --bin playground-capture builtin_scenarios
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 0
 
   deploy:
     needs: [build, test]

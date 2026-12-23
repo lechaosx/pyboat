@@ -3,7 +3,9 @@
 
 use std::{fs, io::BufReader, process::Command};
 
+use browser::{PlaceView, find_place};
 use game::REFERENCE_AEROSOL_OPTICAL_DEPTH;
+use rapier2d_f64::glamx::Vec2 as Vector;
 use serde_json::Value;
 
 /// The tone curve's shoulder in linear light, as display.wgsl's.
@@ -281,11 +283,26 @@ fn displayed_luminance_rises_from_black_under_a_flash() {
 /// view with them remains darker than the view without them.
 #[test]
 fn a_view_under_a_deck_adapts_to_its_light_and_stays_darker() {
+    let start = PlaceView {
+        center_m: Vector::new(16_250.0, -1_700.0),
+        height_m: 480.0,
+        world_time_seconds: 63_037.0,
+    };
+    let deck = find_place(
+        0x5eed,
+        start,
+        &"sun=20.. upper-cloud=0.9.. upper-cloud-area=1"
+            .parse()
+            .unwrap(),
+    )
+    .expect("the world should have a deck by day");
+    let camera = deck.center_m.to_array().map(|metres| metres.to_string());
+    let world_time = deck.world_time_seconds.to_string();
     let arguments = view(
         "scene_neutral",
         ["160", "100"],
-        ["16250", "-1700", "480"],
-        "63037",
+        [&camera[0], &camera[1], "480"],
+        &world_time,
     );
     let shaded = capture("deck-shaded", &arguments);
     let unshaded = capture(
