@@ -164,19 +164,13 @@ fn shared_dinghy_preserves_the_calibrated_tuning() {
 }
 
 #[test]
-fn procedural_wind_is_seeded_and_continuous_across_space_and_time() {
+fn procedural_wind_is_seeded_and_varies_across_space_and_time() {
     let seed = 0x5eed_u64;
     let position_m = Vector::new(12.0, -7.0);
     let wind = procedural_match_environment(seed, 600, position_m);
 
     assert_eq!(wind, procedural_match_environment(seed, 600, position_m));
-    assert!(wind.true_wind_velocity_m_s.length().is_finite());
-    assert!(wind.true_water_velocity_m_s.is_finite());
     assert!(wind.true_water_velocity_m_s.length() > 0.01);
-
-    let nearby = procedural_match_environment(seed, 601, position_m + Vector::new(0.1, 0.1));
-    assert!((nearby.true_wind_velocity_m_s - wind.true_wind_velocity_m_s).length() < 1.0);
-    assert!((nearby.true_water_velocity_m_s - wind.true_water_velocity_m_s).length() < 1.0);
 
     let distant = procedural_match_environment(seed, 600, position_m + Vector::new(64.0, 0.0));
     let later = procedural_match_environment(seed, 4200, position_m);
@@ -187,22 +181,38 @@ fn procedural_wind_is_seeded_and_continuous_across_space_and_time() {
 }
 
 #[test]
-fn procedural_wind_is_spatially_and_temporally_coherent() {
+fn procedural_wind_and_currents_are_spatially_and_temporally_coherent() {
     let position_m = Vector::new(12.0, -7.0);
     let mut spatial_change_sum = 0.0;
-    let mut one_second_change_sum = 0.0;
+    // Changes over one tick and over one second.
+    let mut wind_change_sums = [0.0; 2];
+    let mut current_change_sums = [0.0; 2];
     for seed in 0..512 {
-        let wind = procedural_match_environment(seed, 12_345, position_m).true_wind_velocity_m_s;
+        let now = procedural_match_environment(seed, 12_345, position_m);
         let adjacent =
-            procedural_match_environment(seed, 12_345, position_m + Vector::new(3.0, 0.0))
-                .true_wind_velocity_m_s;
-        let one_second_later =
-            procedural_match_environment(seed, 12_405, position_m).true_wind_velocity_m_s;
-        spatial_change_sum += (adjacent - wind).length();
-        one_second_change_sum += (one_second_later - wind).length();
+            procedural_match_environment(seed, 12_345, position_m + Vector::new(3.0, 0.0));
+        spatial_change_sum +=
+            (adjacent.true_wind_velocity_m_s - now.true_wind_velocity_m_s).length();
+        for (index, tick) in [12_346, 12_405].into_iter().enumerate() {
+            let later = procedural_match_environment(seed, tick, position_m);
+            wind_change_sums[index] +=
+                (later.true_wind_velocity_m_s - now.true_wind_velocity_m_s).length();
+            current_change_sums[index] +=
+                (later.true_water_velocity_m_s - now.true_water_velocity_m_s).length();
+        }
     }
     assert!(spatial_change_sum / 512.0 < 0.75);
-    assert!(one_second_change_sum / 512.0 < 1.25);
+    assert!(wind_change_sums[1] / 512.0 < 1.25);
+    // A smooth field changes over a tick by about a sixtieth of what it changes
+    // over a second; the rest is room for variation within the second.
+    for (field, [tick, second]) in [("wind", wind_change_sums), ("current", current_change_sums)] {
+        assert!(
+            tick < second / 20.0,
+            "the {field} changes by {} m/s over a tick and {} m/s over a second",
+            tick / 512.0,
+            second / 512.0,
+        );
+    }
 
     let seed = 0x5eed_u64;
     let mut minimum_speed = f64::MAX;

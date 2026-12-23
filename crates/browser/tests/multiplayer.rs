@@ -569,33 +569,41 @@ fn multiplayer_prediction_does_not_control_wrecks() {
 
 #[test]
 fn multiplayer_client_predicts_local_input_before_server_acknowledgement() {
-    let mut client = MultiplayerClient::new();
-    client.accept(ServerMessage::Welcome {
-        player_id: "player-1".to_owned(),
-        match_seed: 42,
-        world_geometry: WorldGeometry::default(),
-    });
-    let mut local = boat("player-1", 0.0);
-    local.y = 0.0;
-    local.vx = 4.0;
-    local.vy = 0.0;
-    local.angle = 0.0;
-    local.angular_velocity = 0.0;
-    local.acknowledged_input = Some(0);
-    client.accept(ServerMessage::Snapshot {
-        tick: 1,
-        controlled_boat_id: Some("player-1".into()),
-        focus_m: [0.0, 0.0],
-        players: None,
-        boats: vec![local],
-        removed_player_ids: Vec::new(),
-        impacts: Vec::new(),
-    });
+    let steered_to = |turn| {
+        let mut client = MultiplayerClient::new();
+        client.accept(ServerMessage::Welcome {
+            player_id: "player-1".to_owned(),
+            match_seed: 42,
+            world_geometry: WorldGeometry::default(),
+        });
+        let mut local = boat("player-1", 0.0);
+        local.y = 0.0;
+        local.vx = 4.0;
+        local.vy = 0.0;
+        local.angle = 0.0;
+        local.angular_velocity = 0.0;
+        local.acknowledged_input = Some(0);
+        client.accept(ServerMessage::Snapshot {
+            tick: 1,
+            controlled_boat_id: Some("player-1".into()),
+            focus_m: [0.0, 0.0],
+            players: None,
+            boats: vec![local],
+            removed_player_ids: Vec::new(),
+            impacts: Vec::new(),
+        });
+        client.set_motion_intent(1.0, turn);
+        for _ in 0..TICKS_PER_SECOND {
+            client.take_inputs(TICK_SECONDS);
+        }
+        client.camera_m().unwrap()
+    };
 
-    client.set_motion_intent(1.0, 1.0);
-    client.take_inputs(TICK_SECONDS);
-
-    assert!(client.camera_m().unwrap().x > 0.05);
+    let (left, right) = (steered_to(1.0), steered_to(-1.0));
+    assert!(
+        left.y > right.y + 0.1,
+        "steering left leads to {left:?}, right to {right:?}"
+    );
 }
 
 #[test]

@@ -4603,46 +4603,63 @@ fn deck_coverage_tracks_ambient_sky_fraction() {
     }
 }
 
+/// Under an overcast, the cloud's shadow fades with the direct sunlight it takes
+/// from the ground, down to nothing at the edge of night, without a step. The
+/// view spans the Sun's last 0.2 radians.
 #[test]
 fn cloud_shadows_fade_continuously_at_solar_horizon() {
     let world = WorldGeometry::default();
-    let position_m = Vector::new(0.0, 6_000.0);
-    let sunset_seconds = 16_216.388_892_196_119;
-    let before_sunset = render_diagnostic_image_with_view_at(
-        world,
-        position_m,
-        sunset_seconds - 3.0,
-        1_000.0,
-        "lighting_cloud_transmittance",
-        64,
-        64,
-    );
-    let after_sunset = render_diagnostic_image_with_view_at(
-        world,
-        position_m,
-        sunset_seconds + 3.0,
-        1_000.0,
-        "lighting_cloud_transmittance",
-        64,
-        64,
-    );
-
-    let mean_difference = before_sunset
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(after_sunset.as_chunks::<4>().0.iter())
-        .map(|(before, after)| {
-            (0..3)
-                .map(|channel| before[channel].abs_diff(after[channel]) as f32 / 255.0)
-                .sum::<f32>()
-                / 3.0
+    let position_m = Vector::ZERO;
+    let sunsets = (0..80)
+        .map(|day| evening_time_at_sun_z(world, position_m, day, 0.0))
+        .filter(|&world_time_seconds| {
+            // The Moon's own cloud shadows would remain after sunset.
+            celestial_lighting(world_celestial_conditions(
+                world,
+                world_time_seconds,
+                position_m,
+            ))
+            .moon_direction[2]
+                < -0.1
         })
-        .sum::<f32>()
-        / (64.0 * 64.0);
+        .collect::<Vec<_>>();
+    let largest = |shadow: &[f32]| shadow.iter().copied().fold(0.0, f32::max);
+    // The darkest shadow belongs to a sunset that is overcast all along the row.
+    let shadow = render_images_at_times(
+        world,
+        position_m,
+        &sunsets,
+        16.0,
+        "lighting_cloud_transmittance",
+        256,
+        1,
+        &[],
+    )
+    .iter()
+    .map(|image| {
+        image
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|pixel| 1.0 - scalar_debug_amount(pixel))
+            .collect::<Vec<_>>()
+    })
+    .max_by(|left, right| largest(left).total_cmp(&largest(right)))
+    .unwrap();
+    let day = largest(&shadow);
+    let night = *shadow.last().unwrap();
+    let steps = shadow
+        .windows(2)
+        .map(|pair| (pair[0] - pair[1]).abs())
+        .collect::<Vec<_>>();
     assert!(
-        mean_difference < 0.005,
-        "{mean_difference} at {position_m:?}, sunset {sunset_seconds}",
+        day > 0.3 && night < 0.02,
+        "the row must cross the edge of night: {shadow:?}"
+    );
+    assert!(
+        largest(&steps) < 0.04 * day,
+        "a step of {} in {shadow:?}",
+        largest(&steps)
     );
 }
 

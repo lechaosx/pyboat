@@ -1346,7 +1346,9 @@ dependencies = [
 name = "protocol"
 version = "0.1.0"
 dependencies = [
+ "game",
  "postcard",
+ "rapier2d-f64",
  "serde",
  "simulation",
 ]
