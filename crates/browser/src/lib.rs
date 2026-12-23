@@ -127,6 +127,11 @@ mod web;
 pub const DEFAULT_VIEW_HEIGHT_M: f32 = 15.0;
 /// How long a foundering wreck takes to go under, mast and all.
 pub const FOUNDERING_SECONDS: f64 = 6.0;
+/// The time in which a foundering wreck loses all but 1/e of its way.
+/// Compromise: an estimate that stands in for the water it takes on and drags
+/// along. Below a wave's period, it keeps the wreck from gliding on with the
+/// velocity the last wave happened to give it.
+const FOUNDERING_STOP_SECONDS: f64 = 1.0;
 
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) const MAX_SERVER_MESSAGE_BYTES: usize = 32 * 1024;
@@ -961,7 +966,9 @@ impl MultiplayerClient {
         let foundering = self.foundering_wrecks.iter().map(|wreck| {
             let seconds = self.time_seconds - wreck.since_seconds;
             let mut motion = wreck.motion;
-            motion.position_m += motion.velocity_m_s * seconds;
+            let way_left = (-seconds / FOUNDERING_STOP_SECONDS).exp();
+            motion.position_m += motion.velocity_m_s * (FOUNDERING_STOP_SECONDS * (1.0 - way_left));
+            motion.velocity_m_s *= way_left;
             let mut scene = self.scene_at(camera_m, &wreck.id, motion);
             scene.wreck = true;
             scene.foundering_seconds = seconds as f32;
