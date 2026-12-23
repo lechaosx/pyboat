@@ -582,6 +582,10 @@ small, .hint {
   #captain {
     justify-content: center;
   }
+  /* Enlarged text would otherwise cut most names off. */
+  #captain input {
+    font-size: min(1.35rem, 7vw);
+  }
   .watch {
     justify-content: space-between;
     margin-top: 0;
