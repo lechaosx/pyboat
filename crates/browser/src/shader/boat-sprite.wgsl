@@ -211,6 +211,7 @@ fn shade_boat_sprite(
         opacity = through_water.b * input.remaining;
         stimulus *= through_water / through_water.b;
     }
+    stimulus = seen_through_air(stimulus, input.css_position_px);
     if VISION_INTERMEDIATE {
         boat_vision_auxiliary = opacity * vision_auxiliary(stimulus, 1.0);
     }

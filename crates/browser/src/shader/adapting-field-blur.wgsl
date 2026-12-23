@@ -9,6 +9,9 @@ var previous_field: texture_2d<f32>;
 // lowers the cones' background by night, when they add little to the picture.
 @group(1) @binding(2)
 var view_luminance: texture_2d<f32>;
+// IlluminationFragment's `air`.
+@group(1) @binding(3)
+var illumination_air: texture_2d<f32>;
 
 // Time constant of chromatic adaptation, with which the adapting white eases
 // toward the field's colour: 26 s completes 90% of it in about 60 s, as
@@ -34,6 +37,47 @@ fn fullscreen_vertex(@builtin(vertex_index) index: u32) -> @builtin(position) ve
     return vec4<f32>(uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0);
 }
 
+// `air_depths` around a texel, blended so that each of a 2×2 block's texels
+// counts equally.
+fn blended_air_depths(cell: vec2<u32>) -> vec2<f32> {
+    let center = clamp(cell, vec2<u32>(1u), vec2<u32>(ILLUMINATION_TEXELS - 2u));
+    var depths = vec2<f32>(0.0);
+    for (var row = 0u; row < 3u; row++) {
+        for (var column = 0u; column < 3u; column++) {
+            let weight = f32((1u + column % 2u) * (1u + row % 2u)) / 16.0;
+            depths += weight * textureLoad(illumination_air, center + vec2<u32>(column, row) - 1u, 0).xy;
+        }
+    }
+    return depths;
+}
+
+fn scene_luminance(texel: vec2<u32>) -> f32 {
+    return dot(textureLoad(view_luminance, texel, 0).rg, vec2<f32>(1.0, 32768.0)) / SCENE_LUMINANCE_CD_M2;
+}
+
+// The veil of the air over a texel, from the light and the scene pooled as
+// `blur_adapting_field` pools light. The Gaussian spans several texels, so
+// every other one gives the same veil.
+fn pooled_air_veil(cell: vec2<u32>, uv: vec2<f32>, aspect: f32, exponent_scale: f32) -> vec4<f32> {
+    var light = vec3<f32>(0.0);
+    // The luminances of the lanterns' light and of the scene.
+    var shares = vec2<f32>(0.0);
+    var total_weight = 0.0;
+    for (var row = 0u; row < ILLUMINATION_TEXELS / 2u; row++) {
+        for (var column = 0u; column < ILLUMINATION_TEXELS / 2u; column++) {
+            let texel = 2u * vec2<u32>(column, row);
+            let offset = vec2<f32>(aspect, 1.0)
+                * (uv - (vec2<f32>(texel) + 0.5) / f32(ILLUMINATION_TEXELS));
+            let weight = exp(exponent_scale * dot(offset, offset));
+            light += weight * textureLoad(illumination, texel, 0).rgb;
+            shares += weight
+                * vec2<f32>(textureLoad(illumination_air, texel, 0).z, scene_luminance(texel));
+            total_weight += weight;
+        }
+    }
+    return air_veil(light / total_weight, shares / total_weight, blended_air_depths(cell));
+}
+
 // Stops of the view's mean illumination over the adapting field around each
 // texel, and that mean's colour, the adapting white: an arithmetic mean of
 // light, as CIE 159:2004 defines the adapting luminance as the field's mean
@@ -42,6 +86,8 @@ fn fullscreen_vertex(@builtin(vertex_index) index: u32) -> @builtin(position) ve
 // disc pools the light, renormalized over the part of the field the view
 // covers. Adaptation is retinal, so each texel eases toward that target where
 // it lies on the screen, wherever the view has moved.
+//
+// The field's three parts lie side by side, as `sampled_field` reads them.
 @fragment
 fn blur_adapting_field(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let aspect = scene.camera_and_view_m.z / scene.camera_and_view_m.w;
@@ -50,12 +96,16 @@ fn blur_adapting_field(@builtin(position) position: vec4<f32>) -> @location(0) v
     // A uniform disc of radius R has variance R²/4 along each axis.
     let sigma_view_heights = 0.5 * ADAPTING_FIELD_RADIUS_DEGREES / VIEW_HEIGHT_DEGREES;
     let exponent_scale = -0.5 / (sigma_view_heights * sigma_view_heights);
+    if u32(position.x) >= 2u * ADAPTING_FIELD_TEXELS {
+        return pooled_air_veil(cell, uv, aspect, exponent_scale);
+    }
     var column_weights: array<f32, ILLUMINATION_TEXELS>;
     for (var column = 0u; column < ILLUMINATION_TEXELS; column++) {
         let offset = aspect * (uv.x - (f32(column) + 0.5) / f32(ILLUMINATION_TEXELS));
         column_weights[column] = exp(exponent_scale * offset * offset);
     }
-    // The luminance the view returns, and that of its illumination.
+    // The luminance the view returns through the air, and that of its
+    // illumination.
     var view_light = vec2<f32>(0.0);
     var weighted_light = vec3<f32>(0.0);
     var total_weight = 0.0;
@@ -67,10 +117,9 @@ fn blur_adapting_field(@builtin(position) position: vec4<f32>) -> @location(0) v
         for (var column = 0u; column < ILLUMINATION_TEXELS; column++) {
             let texel = vec2<u32>(column, row);
             let light = textureLoad(illumination, texel, 0);
-            view_light += vec2<f32>(
-                dot(textureLoad(view_luminance, texel, 0).rg, vec2<f32>(1.0, 32768.0)) / SCENE_LUMINANCE_CD_M2,
-                dot(light.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)),
-            );
+            let luminance = dot(light.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+            // The air passes or scatters onward the rest of the scene's light.
+            view_light += vec2<f32>(mix(scene_luminance(texel), luminance, light.a), luminance);
             row_light += column_weights[column] * light.rgb;
             row_total += column_weights[column];
         }

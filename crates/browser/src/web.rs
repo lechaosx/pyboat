@@ -1905,7 +1905,7 @@ fn scene_pipelines(
     );
     let illumination_pipeline = scene_pipeline(
         "fragment_illumination",
-        &[Some(AdaptingField::illumination_target())],
+        &AdaptingField::illumination_targets(),
     );
     (pipeline, illumination_pipeline)
 }

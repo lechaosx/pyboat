@@ -808,6 +808,8 @@ struct DerivedOutput {
     adapting_field_stops: Option<Vec<f32>>,
     /// The adapting field's white, as `adapting_white`, row by row from the top.
     adapting_field_white: Option<Vec<[f32; 3]>>,
+    /// The share of light that the air passes over each texel of the field.
+    air_transmittance: Option<Vec<f32>>,
     /// Center rod/cone neural backgrounds in photopic-equivalent cd/m²,
     /// followed by available rod/cone pigment. Interpolated as the shader does.
     eye_adaptation_state: Option<[f32; 4]>,
@@ -2606,7 +2608,7 @@ async fn render(options: &Options) -> Result<(), String> {
             } else {
                 "fragment_playground_illumination"
             },
-            &[Some(AdaptingField::illumination_target())],
+            &AdaptingField::illumination_targets(),
         ),
         field: AdaptingField::new(&device, &scene_layout, scene_color),
     });
@@ -3130,7 +3132,7 @@ fn render_world(
                 },
             },
             wgpu::Extent3d {
-                width: 2 * ADAPTING_FIELD_TEXELS,
+                width: 3 * ADAPTING_FIELD_TEXELS,
                 height: ADAPTING_FIELD_TEXELS,
                 depth_or_array_layers: 1,
             },
@@ -3297,11 +3299,11 @@ struct CaptureAdaptation {
     field: AdaptingField,
 }
 
-const ADAPTING_FIELD_ROW_BYTES: u32 = 1024;
+const ADAPTING_FIELD_ROW_BYTES: u32 = 1536;
 
-/// The adapting field's texels, row by row from the top: in each row's
-/// left half the view's reflectance, then the light's colour at unit luminance;
-/// in its right half the eye's state.
+/// The adapting field's texels, row by row from the top: in each row's first
+/// third the view's reflectance, then the light's colour at unit luminance; in
+/// its second the eye's state, and in its last the veil of the air.
 type AdaptingFieldTexels = Vec<[f32; 4]>;
 
 /// Low-wind then upper-wind cloud offsets that a view held at the camera since
@@ -3748,7 +3750,7 @@ fn capture_report(
             ]
             .into_iter()
             .map(|(column, row)| {
-                field[row * 2 * texels + column + usize::from(state) * texels][channel]
+                field[row * 3 * texels + column + usize::from(state) * texels][channel]
             })
             .sum::<f32>()
                 / 4.0
@@ -3767,20 +3769,31 @@ fn capture_report(
         .then(|| [1, 2, 3].map(|channel| central_mean(channel, false).unwrap()));
     let adapting_field_stops = adapting_field.as_ref().map(|field| {
         field
-            .as_chunks::<{ 2 * ADAPTING_FIELD_TEXELS as usize }>()
+            .as_chunks::<{ 3 * ADAPTING_FIELD_TEXELS as usize }>()
             .0
             .iter()
-            .flat_map(|row| &row[ADAPTING_FIELD_TEXELS as usize..])
+            .flat_map(|row| {
+                &row[ADAPTING_FIELD_TEXELS as usize..2 * ADAPTING_FIELD_TEXELS as usize]
+            })
             .map(|state| light(state[1]).log2())
             .collect()
     });
     let adapting_field_white = adapting_field.as_ref().map(|field| {
         field
-            .as_chunks::<{ 2 * ADAPTING_FIELD_TEXELS as usize }>()
+            .as_chunks::<{ 3 * ADAPTING_FIELD_TEXELS as usize }>()
             .0
             .iter()
             .flat_map(|row| &row[..ADAPTING_FIELD_TEXELS as usize])
             .map(|texel| [texel[1], texel[2], texel[3]])
+            .collect()
+    });
+    let air_transmittance = adapting_field.as_ref().map(|field| {
+        field
+            .as_chunks::<{ 3 * ADAPTING_FIELD_TEXELS as usize }>()
+            .0
+            .iter()
+            .flat_map(|row| &row[2 * ADAPTING_FIELD_TEXELS as usize..])
+            .map(|veil| veil[3])
             .collect()
     });
     let world = WorldGeometry::new(
@@ -3841,6 +3854,7 @@ fn capture_report(
             view_reflectance,
             adapting_field_stops,
             adapting_field_white,
+            air_transmittance,
             eye_adaptation_state,
             settled_exposure_multiplier: exposure_target(
                 adapting_light.unwrap_or(celestial.ambient_intensity),

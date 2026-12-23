@@ -71,8 +71,8 @@ Gameplay starts when the owner is happy with graphics and physics.
 ### Life, air and sky
 
 - **Birds and fish**, gulls first. Only visual, near the view, moving in swarms.
-- **Haze, rain veil and sea fog.** Weather may hide boats, but mostly as a
-  symbol: the veil covers boats like everything else and isn't tuned for hiding.
+- **Sea fog.** Weather may hide boats, but mostly as a symbol: fog covers boats
+  like everything else and isn't tuned for hiding.
 - **Scud**, ragged low cloud below the camera, as beautiful as possible. It adds
   depth and shows the wind. Low clouds give no ambient light yet.
 - **Aurora.** From above only its faint light shows.
@@ -156,7 +156,6 @@ Each step starts only when the one before proved to be fun.
 - **Sound:** whether and when it returns. It would carry sea, sailing, wind,
   surf, storms, rain and creaking hulls, change with distance, and let thunder
   arrive late. The code is in `crates/browser/src/sound.rs`.
-- **Rain veil:** how strong it is, since real heavy rain hides a lot.
 
 ### Foam and wakes
 

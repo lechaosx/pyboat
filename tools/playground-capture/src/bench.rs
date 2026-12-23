@@ -517,7 +517,7 @@ impl ModeRenderer {
             ),
             illumination_pipeline: pipeline(
                 "fragment_illumination",
-                &[Some(AdaptingField::illumination_target())],
+                &AdaptingField::illumination_targets(),
             ),
             adapting_field: AdaptingField::new(device, scene_layout, VISION_COLOR_FORMAT),
             wave_tiles: WaveTiles::new(device, scene_layout),

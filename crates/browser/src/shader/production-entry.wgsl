@@ -8,7 +8,8 @@ struct SceneFragment {
 @fragment
 fn fragment_vision(input: VertexOutput) -> SceneFragment {
     let surface = initialize_production_surface(input);
-    let color = final_scene_color(surface.input, surface.atmosphere, surface.circle_position);
+    var color = final_scene_color(surface.input, surface.atmosphere, surface.circle_position);
+    color = vec4<f32>(mix(color.rgb, seen_through_air(color.rgb, input.css_position_px), input.veiled), color.a);
     // Read after the scene, so the adapting field's taps are not held in
     // registers through it.
     let adaptation = field_adaptation(input.css_position_px);
@@ -22,7 +23,8 @@ fn fragment_vision(input: VertexOutput) -> SceneFragment {
 @fragment
 fn fragment(input: VertexOutput) -> SceneFragment {
     let surface = initialize_production_surface(input);
-    let color = final_scene_color(surface.input, surface.atmosphere, surface.circle_position);
+    var color = final_scene_color(surface.input, surface.atmosphere, surface.circle_position);
+    color = vec4<f32>(mix(color.rgb, seen_through_air(color.rgb, input.css_position_px), input.veiled), color.a);
     let adaptation = field_adaptation(input.css_position_px);
     return SceneFragment(
         vec4<f32>(encode_display_color(tone_map_scene_color(color.rgb, adaptation, input.css_position_px)), color.a),
@@ -31,16 +33,10 @@ fn fragment(input: VertexOutput) -> SceneFragment {
     );
 }
 
-// Scene light reaching the terrain, which the adapting field pools.
 @fragment
-fn fragment_illumination(input: VertexOutput) -> @location(0) vec4<f32> {
+fn fragment_illumination(input: VertexOutput) -> IlluminationFragment {
     let surface = initialize_production_surface(input);
-    let illumination = scene_illumination(
-        surface.input.world_position_m,
-        surface.atmosphere,
-        surface.circle_position,
-    );
-    return vec4<f32>(illumination + lantern_deck_irradiance(input.position.xy), 1.0);
+    return illumination_fragment(surface.input, surface.atmosphere, surface.circle_position);
 }
 
 struct ProductionSurfaceInput {
@@ -108,6 +104,10 @@ fn direct_light_visibility() -> vec2<f32> {
 
 fn fragment_layer_visibility() -> vec4<f32> {
     return vec4<f32>(1.0);
+}
+
+fn air_visibility() -> f32 {
+    return 1.0;
 }
 
 fn fragment_light_visibility() -> vec4<f32> {

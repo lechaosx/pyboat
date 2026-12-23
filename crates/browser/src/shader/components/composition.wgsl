@@ -1081,6 +1081,12 @@ fn lit_scene_surface(
         boat_shadow.x = 1.0;
     }
     let terrain_shadow_transmittance = landform_shadow_transmittance(surface_direct_light);
+    if illumination {
+        lantern_illumination = dot(
+            lantern_scene_light(surface_direct_light, scene_surface, albedo, view, illumination),
+            LUMINANCE_WEIGHTS,
+        );
+    }
     return fragment_surface_light(
         surface_direct_light,
         terrain_shadow_transmittance,
@@ -1184,6 +1190,107 @@ fn scene_illumination(
 // Geophys. Res. Lett. 31), vegetated and bare land 0.17, snow 0.8, and
 // snow-covered sea ice 0.75.
 const REGIONAL_ALBEDOS: vec4<f32> = vec4<f32>(0.07, 0.17, 0.80, 0.75);
+
+// Depth of the air whose rain and haze veil the sea. Compromise: rain falls
+// from clouds a kilometre or more up, and that much would hide a boat outright
+// in a squall; this much leaves it findable.
+const AIR_DEPTH_M: f32 = 250.0;
+// Scale height of maritime aerosol, whose optical depth over it is the
+// extinction at sea level (Hess et al. 1998, Bull. Amer. Meteor. Soc. 79). At
+// 80% humidity it gives 0.10 per km here, and they give 0.09.
+const MARITIME_AEROSOL_SCALE_HEIGHT_M: f32 = 1000.0;
+// Drops drift apart as they fall: the wind's shear of about an eighth of its
+// speed over the minute they take spreads the rain over a point along the
+// wind's run of this long.
+const RAIN_DRIFT_SECONDS: f32 = 7.0;
+
+// Sines of the Sun's height below which haze is left out and above which it
+// counts whole.
+const HAZE_SUN_HEIGHTS: vec2<f32> = vec2<f32>(0.12, 0.35);
+
+// Optical depths of the rain and of the haze between the camera and the sea.
+// Rain counts at eight points of its drift. Each block of 2×2 illumination
+// texels shares them out, every `texel` taking two at equal distances to either
+// side of it, for `blended_air_depths` to blend.
+// Rain's is Marshall and Palmer's (1948) for its rate, halved: the half that
+// large drops diffract stays within a few centimetres of its course here.
+// Compromises: high ground lies under as much air as the sea, snow counts as
+// the rain it would melt to, and haze fades out under a low Sun, whose light on
+// it would turn the dark blue sea slate grey.
+fn air_depths(
+    texel: vec2<u32>,
+    position_m: vec2<f32>,
+    weather: CloudWeatherSample,
+    pressure: PressureFieldSample,
+) -> vec2<f32> {
+    let pair = f32(texel.x % 2u + 2u * (texel.y % 2u));
+    let drift_m = (pair + 0.5) / 8.0 * RAIN_DRIFT_SECONDS
+        * resolved_surface_wind_m_s_from_pressure(position_m, pressure);
+    let rain_mm_h = vec2<f32>(
+        rain_rate_mm_h(cloud_weather_at(canonical_world_position(position_m + drift_m)).rain),
+        rain_rate_mm_h(cloud_weather_at(canonical_world_position(position_m - drift_m)).rain),
+    );
+    return air_visibility() * vec2<f32>(
+        0.5 * 0.365e-3 * AIR_DEPTH_M * dot(pow(rain_mm_h, vec2<f32>(0.63)), vec2<f32>(0.5)),
+        local_aerosol_optical_depth_at(weather) * AIR_DEPTH_M / MARITIME_AEROSOL_SCALE_HEIGHT_M
+            * smoothstep(HAZE_SUN_HEIGHTS.x, HAZE_SUN_HEIGHTS.y, sun_direction().z),
+    );
+}
+
+// The share of light that air of these depths sends back. Two-stream, with 1
+// less the asymmetry of each kind's scattering: 0.74 for the light that drops
+// refract and reflect, 0.772 for maritime aerosol (Hess et al. 1998).
+fn air_reflectance(depths: vec2<f32>) -> vec3<f32> {
+    let backward = 0.26 * depths.x + 0.228 * depths.y * AEROSOL_SPECTRAL_SCALES;
+    return backward / (2.0 + backward);
+}
+
+// The air between the camera and a scene in `light`: the light it sends to the
+// camera, then the share of the scene's own that it passes. `shares` holds the
+// luminances of the lanterns' part of the light, which reaches only the air
+// around the boat and stays out, and of the scene. Compromises: one share
+// passed stands for all colours, the clear air itself, which would send back
+// 0.2% of the light, is left out, and what the air scatters onward from the
+// scene arrives as the light's colour at the scene's mean reflectance, which
+// turns deep water beside a bright beach slightly mauve in heavy rain. What the
+// air sends back is not taken from the light on the scene.
+fn air_veil(light: vec3<f32>, shares: vec2<f32>, depths: vec2<f32>) -> vec4<f32> {
+    let transmittance = exp(-(depths.x + depths.y));
+    let reflectance = air_reflectance(depths);
+    let onward = max(1.0 - transmittance - reflectance, vec3<f32>(0.0));
+    let scene_reflectance = shares.y / max(dot(light, LUMINANCE_WEIGHTS), 1e-30);
+    let far_light = max(light - shares.x * LANTERN_COLOR, vec3<f32>(0.0));
+    return vec4<f32>(far_light * (reflectance + scene_reflectance * onward), transmittance);
+}
+
+// What the adapting field pools.
+struct IlluminationFragment {
+    // The light falling on the terrain, lantern-lit decks included, then the
+    // share of its luminance that the air sends back.
+    @location(0) light: vec4<f32>,
+    // `air_depths`, then the luminance of the lanterns' part of the light.
+    @location(1) air: vec4<f32>,
+};
+
+fn illumination_fragment(
+    input: VertexOutput,
+    atmosphere: SurfaceAtmosphereSample,
+    surface_circle_position: vec4<f32>,
+) -> IlluminationFragment {
+    let deck = lantern_deck_irradiance(input.position.xy);
+    let light = scene_illumination(input.world_position_m, atmosphere, surface_circle_position) + deck;
+    let luminance = dot(light, LUMINANCE_WEIGHTS);
+    let lanterns = lantern_illumination + dot(deck, LUMINANCE_WEIGHTS);
+    let depths = air_depths(
+        vec2<u32>(input.position.xy),
+        input.world_position_m,
+        surface_cloud_weather,
+        atmosphere.pressure,
+    );
+    let returned = dot(air_reflectance(depths), LUMINANCE_WEIGHTS)
+        * max(1.0 - lanterns / max(luminance, 1e-30), 0.0);
+    return IlluminationFragment(vec4<f32>(light, returned), vec4<f32>(depths, lanterns, 0.0));
+}
 
 // What ground-sky exchange of light needs from a region: the ground's albedo,
 // the share of each beam the cumulus field passes, and the sky's reflectance

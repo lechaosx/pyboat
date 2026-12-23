@@ -172,6 +172,8 @@ var<private> surface_cloud_weather: CloudWeatherSample;
 // height, which hides nothing.
 // Keep synchronized with `SURFACE_HEIGHT_CLEAR` in boat_sprites.rs.
 var<private> drawn_surface_height_m: f32 = -65504.0;
+// Luminance of the lanterns' part of `scene_illumination`.
+var<private> lantern_illumination: f32;
 
 const PI: f32 = 3.141592653589793;
 const TAU: f32 = 6.283185307179586;
