@@ -261,7 +261,9 @@ try {
     leaveButton.hidden = !playing || !game.supports_leaving_boat();
     updatePlayers();
     // A server that stopped for an update needs the page published with it.
-    if (disconnected) updatePage();
+    // After leaving the boat a reload interrupts nothing; after sinking it
+    // would hide why the player is no longer sailing.
+    if (disconnected || (ready && wasLeaving)) updatePage();
     if (playing) setMenu(false);
     else if (currentState === "dead" || (disconnected && !typing)) setMenu(true);
     else {
