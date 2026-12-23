@@ -17,19 +17,28 @@ before(async () => {
   await site.listen();
   const executablePath = process.env["CHROMIUM"];
   browser = await chromium.launch(executablePath ? { executablePath } : { channel: "chromium" });
+  // The first load also compiles the page, which takes long on a busy machine.
+  const timeout = 10 * 60_000;
+  const page = await browser.newPage();
+  await loadPage(page, timeout);
+  await page.waitForFunction(() => window.startEngine, undefined, { timeout });
+  await page.close();
 });
 after(async () => {
   await browser?.close();
   await site?.close();
 });
 
+async function loadPage(page: Page, timeout = 30_000): Promise<void> {
+  // Not every machine has the WebGPU that the page asks for first.
+  await page.addInitScript(() => { Object.defineProperty(navigator, "gpu", { value: {} }); });
+  await page.goto(site.resolvedUrls!.local[0]!, { timeout });
+}
 async function openPage(t: TestContext): Promise<Page> {
   const context = await browser.newContext();
   t.after(() => context.close());
   const page = await context.newPage();
-  // Not every machine has the WebGPU that the page asks for first.
-  await page.addInitScript(() => { Object.defineProperty(navigator, "gpu", { value: {} }); });
-  await page.goto(site.resolvedUrls!.local[0]!);
+  await loadPage(page);
   return page;
 }
 async function startEngine(page: Page): Promise<void> {
@@ -97,4 +106,71 @@ test("a captain keeps their name on the next visit and never sails without one",
   assert.match(joined!, /^join \w/);
   await reload();
   assert.equal(`join ${await name.inputValue()}`, joined);
+});
+
+test("Set sail pressed while the game loads waits for the game and for the name", async (t) => {
+  const page = await openPage(t);
+  const button = page.locator("#join");
+  await button.click();
+  assert.equal(await button.textContent(), "Sailing when it’s ready");
+  await startEngine(page);
+  const name = page.locator("#nickname");
+  await name.fill("Old");
+  await name.press("Enter");
+  await name.fill("Old Mar");
+  await answer(page, "ready");
+  assert.deepEqual(await calls(page), []);
+  await name.fill("Old Marten");
+  await name.blur();
+  await page.waitForFunction(() => window.engine.state === "joining");
+  assert.deepEqual(await calls(page), ["join Old Marten"]);
+  // The press is used up.
+  await answer(page, "playing");
+  await answer(page, "dead");
+  assert.deepEqual(await calls(page), []);
+});
+
+for (const [reason, giveUp] of Object.entries<(page: Page) => Promise<unknown>>({
+  "a second press": async page => {
+    // Sooner it would be a double-click.
+    await page.waitForTimeout(600);
+    await page.locator("#join").click();
+  },
+  "Escape": page => page.keyboard.press("Escape"),
+  "going to another window": page => page.evaluate(() => { window.dispatchEvent(new Event("blur")); }),
+  "loading the page again": page => page.reload(),
+})) test(`${reason} takes back a Set sail pressed too early`, async (t) => {
+  const page = await openPage(t);
+  const button = page.locator("#join");
+  await button.click();
+  await giveUp(page);
+  assert.equal(await button.textContent(), "Set sail");
+  await startEngine(page);
+  await answer(page, "ready");
+  assert.deepEqual(await calls(page), []);
+});
+
+test("a double-click presses Set sail once", async (t) => {
+  const button = (await openPage(t)).locator("#join");
+  await button.evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
+  assert.equal(await button.textContent(), "Sailing when it’s ready");
+});
+
+test("a held Enter presses Set sail once", async (t) => {
+  const page = await openPage(t);
+  await page.locator("#join").focus();
+  await page.keyboard.down("Enter");
+  await page.waitForTimeout(600);
+  // Without a release in between, this is the key's repeat.
+  await page.keyboard.down("Enter");
+  assert.equal(await page.locator("#join").textContent(), "Sailing when it’s ready");
+});
+
+test("nobody is put to sea while they are in another window", async (t) => {
+  const page = await openPage(t);
+  await page.locator("#join").click();
+  await startEngine(page);
+  await page.evaluate(() => { document.hasFocus = () => false; });
+  await answer(page, "ready");
+  assert.deepEqual(await calls(page), []);
 });

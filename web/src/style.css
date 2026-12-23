@@ -80,6 +80,43 @@ input[type="checkbox"], input[type="range"] {
 input:disabled {
   color: var(--muted);
 }
+/* The boat sails to where the first real boat appears. */
+.course {
+  position: fixed;
+  top: 50%;
+  left: 0;
+  width: 50%;
+  border-top: 2px dashed #d5b47b59;
+  transition: opacity .5s ease-out;
+}
+.course::before {
+  content: "";
+  position: absolute;
+  inset: -2px 0 auto;
+  border-top: 2px solid var(--brass);
+  transform: scaleX(var(--progress, 0));
+  transform-origin: left;
+}
+.course svg {
+  display: block;
+  width: 5.6rem;
+  transform: translate(calc(var(--progress, 0) * 50vw - 50%), calc(-50% - 1px));
+}
+.course::before, .course svg {
+  transition: transform .25s linear;
+}
+/* Nobody can tell how long the browser builds the shaders: from a few seconds to
+   most of a minute, nearly all of it for two of them. The boat only slows down,
+   and as the browser moves it by itself, it doesn't stop while the page is busy. */
+.course.drawing {
+  --progress: .97 !important;
+}
+.course.drawing::before, .course.drawing svg {
+  transition: transform 40s cubic-bezier(0, .6, .3, 1);
+}
+canvas.shown ~ .course {
+  opacity: 0;
+}
 .welcome {
   position: fixed;
   z-index: 1;
@@ -171,6 +208,10 @@ button.primary {
 }
 button.primary:hover:not(:disabled) {
   background: #e6c898;
+}
+button.primary.waiting, button.primary.waiting:hover {
+  background: #2f3134;
+  color: var(--brass);
 }
 .quiet {
   background: #08141eb3;
@@ -510,7 +551,7 @@ small, .hint {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  button, canvas.shown {
+  button, canvas.shown, .course, .course::before, .course svg {
     transition: none;
   }
 }

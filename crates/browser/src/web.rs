@@ -84,11 +84,16 @@ export function buildPipelinesAsynchronously(oneAtATime) {
         encoder.setPipeline = function (pipeline) { setPipeline.call(this, built.get(pipeline) ?? pipeline); };
     }
 }
+export const pipelinesHandedOver = () => new Promise(done => setTimeout(done));
 export async function pipelinesBuilt() { await Promise.all(building.splice(0)); }
 ")]
 extern "C" {
     #[wasm_bindgen(js_name = buildPipelinesAsynchronously)]
     fn build_pipelines_asynchronously(one_at_a_time: bool);
+    /// Browsers may keep commands for the graphics process until the page's
+    /// thread is idle.
+    #[wasm_bindgen(js_name = pipelinesHandedOver)]
+    async fn pipelines_handed_over();
     #[wasm_bindgen(js_name = pipelinesBuilt, catch)]
     async fn pipelines_built() -> Result<JsValue, JsValue>;
 }
@@ -1904,20 +1909,11 @@ fn scene_pipelines(
     (pipeline, illumination_pipeline)
 }
 
-async fn report_loading(progress: Option<&js_sys::Function>, stage: &str) -> Result<(), JsValue> {
-    if let Some(progress) = progress {
-        let result = progress.call1(&JsValue::NULL, &JsValue::from_str(stage))?;
-        wasm_bindgen_futures::JsFuture::from(js_sys::Promise::resolve(&result)).await?;
-    }
-    Ok(())
-}
-
 impl Renderer {
     async fn new(
         canvas: HtmlCanvasElement,
         graphics: GraphicsSettings,
         bake_memory_bytes: u64,
-        progress: Option<&js_sys::Function>,
     ) -> Result<Self, JsValue> {
         let terminal_error = Arc::new(AtomicBool::new(false));
         let page_gpu_session = PageGpuSession::new(&terminal_error)?;
@@ -1927,7 +1923,6 @@ impl Renderer {
         let surface = instance
             .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
             .map_err(js_error)?;
-        report_loading(progress, "Finding a graphics adapter").await?;
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 compatible_surface: Some(&surface),
@@ -1936,7 +1931,6 @@ impl Renderer {
             .await
             // The page looks for "no graphics adapter" to explain the failure.
             .map_err(|error| js_error(format!("no graphics adapter: {error}")))?;
-        report_loading(progress, "Opening the graphics device").await?;
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("WebGPU device"),
@@ -2156,7 +2150,6 @@ impl Renderer {
                 resource: uniform_buffer.as_entire_binding(),
             }],
         });
-        report_loading(progress, "Preparing weather and world surfaces").await?;
         let environment_fields = EnvironmentFields::new(&device, &bind_group_layout);
         let occluder_fields = OccluderFields::new(
             &device,
@@ -2197,7 +2190,7 @@ impl Renderer {
         let vision = crate::VisionPass::new(&device, config.format);
         // Pictures decode on this thread, so they come after what the browser can
         // build meanwhile.
-        report_loading(progress, "Loading painted boat artwork").await?;
+        pipelines_handed_over().await;
         let boat_sprites =
             BoatSprites::new(&device, &queue, &scene_layout, crate::VISION_COLOR_FORMAT)
                 .map_err(js_error)?;
@@ -2232,7 +2225,6 @@ impl Renderer {
             entries: &[],
         });
         let vision_state = vision.state_bind_group(&device, &uniform_buffer, &adapting_field.view);
-        report_loading(progress, "Building ocean and lighting shaders").await?;
         pipelines_built().await?;
 
         Ok(Self {
@@ -3034,7 +3026,6 @@ impl BrowserGame {
     pub async fn create(
         canvas: HtmlCanvasElement,
         saved_graphics: Option<String>,
-        progress: Option<js_sys::Function>,
     ) -> Result<BrowserGame, JsValue> {
         console_error_panic_hook::set_once();
         let window =
@@ -3079,7 +3070,6 @@ impl BrowserGame {
                 canvas,
                 graphics,
                 crate::baked_surface_memory_bytes(touch_screen, device_memory_gb),
-                progress.as_ref(),
             )
             .await?;
             if !renderer.is_available() {

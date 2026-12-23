@@ -7,8 +7,7 @@ export class BrowserGame {
   /** Called when the page asks who is at sea, which it does with every new state. */
   seen = (): void => {};
 
-  static async create(_canvas: unknown, _saved: unknown, progress: () => Promise<void>): Promise<BrowserGame> {
-    await progress();
+  static async create(): Promise<BrowserGame> {
     await new Promise<void>((started) => { window.startEngine = started; });
     return window.engine = new BrowserGame();
   }

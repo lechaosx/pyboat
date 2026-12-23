@@ -2,6 +2,9 @@ import { pointerVector, SteeringKeys, withDeadZone, worldSteering } from "./stee
 import "./style.css";
 import { SailingAudio } from "./audio";
 import { reloadIfOutdated } from "./freshness";
+import engineUrl from "../../crates/browser/pkg-production/browser_bg.wasm?url";
+
+declare const ENGINE_BYTES: number;
 
 const canvas = document.querySelector<HTMLCanvasElement>("#game")!;
 const status = document.querySelector<HTMLElement>("#status")!;
@@ -24,6 +27,7 @@ const graphicsResolution = document.querySelector<HTMLElement>("#graphics-resolu
 const graphicsCustom = document.querySelector<HTMLOptionElement>("#graphics-quality option[value=custom]")!;
 // The fine settings that the Visual detail preset sets.
 const graphicsDetail = ["waves", "material", "caustics"];
+const course = document.querySelector<HTMLElement>("#course")!;
 const watch = document.querySelector<HTMLElement>("#watch")!;
 const watched = document.querySelector<HTMLButtonElement>("#watched")!;
 const watchPrevious = document.querySelector<HTMLButtonElement>("#watch-previous")!;
@@ -71,7 +75,7 @@ nickname.addEventListener("input", rememberName);
 
 let atSea = (): boolean => false;
 function updatePage(): void {
-  if (import.meta.env.PROD) void reloadIfOutdated(import.meta.url, () => !atSea());
+  if (import.meta.env.PROD) void reloadIfOutdated(import.meta.url, () => !atSea() && !sailWhenReady);
 }
 updatePage();
 
@@ -91,11 +95,43 @@ function showPanel(panel: "home" | "settings" | "play"): void {
   settings.hidden = panel !== "settings";
   menuButton.hidden = panel !== "play";
 }
+// Set sail works from the first moment. Pressed while the game loads, it stays
+// pressed as long as the player stays with the page: nobody is put to sea who
+// may be away.
+let sailWhenReady = false;
+function setSailWhenReady(wanted: boolean): void {
+  sailWhenReady = wanted;
+  joinButton.classList.toggle("waiting", wanted);
+  joinButton.textContent = wanted ? "Sailing when it’s ready" : "Set sail";
+  // Sailing waits while the name is being edited.
+  if (wanted) joinButton.focus();
+}
+let pressedAtMs = -Infinity;
+/** A second press takes the first back; Enter in the name only finishes the name. */
+function pressEarly(): void {
+  const nowMs = performance.now();
+  // The second half of a double-click.
+  if (nowMs - pressedAtMs < 500) return;
+  pressedAtMs = nowMs;
+  setSailWhenReady(!sailWhenReady || document.activeElement === nickname);
+}
+function takeBackPress(): void {
+  if (sailWhenReady) setSailWhenReady(false);
+}
+window.addEventListener("blur", takeBackPress);
+document.addEventListener("visibilitychange", takeBackPress);
+// A held Enter presses again with every repeat of the key.
+joinForm.addEventListener("keydown", event => { if (event.repeat && event.key === "Enter") event.preventDefault(); });
+let submit = pressEarly;
+joinForm.addEventListener("submit", event => { event.preventDefault(); submit(); });
+if ("pressed" in joinForm.dataset && document.hasFocus()) pressEarly();
+else if (matchMedia("(pointer: fine)").matches) joinButton.focus();
 function showFailure(title: string, message: string, detail: unknown): void {
   showPanel("home");
-  captain.hidden = true; leaveButton.hidden = true; copyLinkButton.hidden = true; watch.hidden = true;
+  course.hidden = true; captain.hidden = true; leaveButton.hidden = true; copyLinkButton.hidden = true; watch.hidden = true;
   welcomeTitle.textContent = title; status.textContent = message;
   errorMessage.textContent = String(detail); errorDetails.hidden = false;
+  setSailWhenReady(false);
   joinButton.disabled = false; joinButton.textContent = "Reload";
   audio.setActive(false);
   document.querySelector<HTMLFieldSetElement>("#graphics-controls")!.disabled = true;
@@ -114,7 +150,8 @@ graphicsOpen.addEventListener("click", () => {
 });
 graphicsClose.addEventListener("click", closeSettings);
 window.addEventListener("keydown", event => {
-  if (event.code !== "Escape" || settings.hidden) return;
+  if (event.code !== "Escape") return;
+  if (settings.hidden) { takeBackPress(); return; }
   event.preventDefault();
   if (!event.repeat) closeSettings();
 });
@@ -133,7 +170,7 @@ let stopGame = (error: unknown): void => {
   const memoryLimited = /not enough memory|out of memory/i.test(String(error));
   const adapterMissing = /no graphics adapter/.test(String(error));
   showFailure("Could not set sail", missing ? !isSecureContext ? "The game needs a secure connection. Open this page with https." : `This browser lacks ${missing}, which the game needs. Update it or try another browser.` : adapterMissing ? "The browser found no graphics hardware it can use. Turn on graphics acceleration in its settings, or try another browser or device." : memoryLimited ? "The browser could not allocate graphics memory. Close this tab and open the game again." : "The game could not start. Reload to try again.", error);
-  joinForm.addEventListener("submit", event => { event.preventDefault(); location.reload(); });
+  submit = () => location.reload();
   console.error(error);
 };
 // The engine also runs between frames, where only the window sees it crash.
@@ -142,13 +179,32 @@ function stopIfCrashed(error: unknown): void {
 }
 window.addEventListener("error", event => stopIfCrashed(event.error));
 window.addEventListener("unhandledrejection", event => stopIfCrashed(event.reason));
+/**
+ * Downloads the engine only to see how far it is. The import after it finds the
+ * file in the browser's cache, under an address that lets the browser keep the
+ * compiled code too.
+ */
+async function downloadEngine(): Promise<void> {
+  const slow = setTimeout(() => { status.textContent = "Downloading the game…"; }, 500);
+  try {
+    const reader = (await fetch(engineUrl)).body!.getReader();
+    for (let bytes = 0, chunk; !(chunk = await reader.read()).done;) {
+      bytes += chunk.value.length;
+      const share = Math.min(1, bytes / ENGINE_BYTES);
+      course.style.setProperty("--progress", String(share * .3));
+      course.ariaValueNow = String(Math.round(share * 100));
+    }
+  } catch { /* The import tries again and reports what is wrong. */ }
+  clearTimeout(slow);
+  status.textContent = "Drawing the sea…";
+  course.classList.add("drawing");
+  course.ariaValueNow = null;
+}
 try {
   if (missing) throw new Error(`${missing} unavailable`);
+  await downloadEngine();
   const { BrowserGame } = await import("browser");
-  const game = await BrowserGame.create(canvas, savedGraphics.toString(), async () => {
-    status.textContent = "Drawing the sea…";
-    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-  });
+  const game = await BrowserGame.create(canvas, savedGraphics.toString());
   document.querySelector<HTMLFieldSetElement>("#graphics-controls")!.disabled = false;
   let previousTimeMs = performance.now();
   let lastPresentedFrames = game.presented_frames();
@@ -246,17 +302,19 @@ try {
     currentState = next;
     lastRoster = "";
     const disconnected = currentState === "disconnected";
+    const loading = currentState === "connecting" || currentState === "loading";
     const ready = currentState === "ready" || currentState === "dead";
     const playing = currentState === "playing";
     const leaving = currentState === "leaving";
-    const busy = !ready && !playing && !disconnected;
-    canvas.classList.toggle("shown", !["connecting", "loading"].includes(currentState));
+    const busy = leaving || currentState === "joining";
+    canvas.classList.toggle("shown", !loading);
     welcomeTitle.textContent = playing ? "At the helm" : currentState === "dead" ? "Your boat sank" : disconnected ? game.needs_reload() ? "Different versions" : "Connection lost" : "Under sail";
-    status.textContent = playing ? "The sea doesn’t pause. Your boat drifts until you’re back." : disconnected ? game.status() : busy && !leaving && currentState !== "joining" ? "Drawing the sea…" : "";
+    status.textContent = playing ? "The sea doesn’t pause. Your boat drifts until you’re back." : disconnected ? game.status() : currentState === "connecting" ? "Connecting…" : loading ? "Drawing the sea…" : "";
     errorDetails.hidden = true;
     captain.hidden = playing || disconnected;
     nickname.disabled = leaving || currentState === "joining";
-    joinButton.textContent = playing ? "Keep sailing" : leaving ? "Leaving…" : disconnected ? game.needs_reload() ? "Reload" : "Reconnect" : currentState === "dead" ? "Set sail again" : currentState === "joining" ? "Setting sail…" : "Set sail";
+    if (disconnected) setSailWhenReady(false);
+    if (!sailWhenReady) joinButton.textContent = playing ? "Keep sailing" : leaving ? "Leaving…" : disconnected ? game.needs_reload() ? "Reload" : "Reconnect" : currentState === "dead" ? "Set sail again" : currentState === "joining" ? "Setting sail…" : "Set sail";
     joinButton.disabled = busy;
     leaveButton.hidden = !playing || !game.supports_leaving_boat();
     updatePlayers();
@@ -268,7 +326,7 @@ try {
     else if (currentState === "dead" || (disconnected && !typing)) setMenu(true);
     else {
       clearInput();
-      if (ready && !welcome.hidden && (wasLeaving || (document.activeElement === document.body && matchMedia("(pointer: fine)").matches))) joinButton.focus();
+      if (ready && !welcome.hidden && wasLeaving) joinButton.focus();
     }
   }
   function watchPlayer(id: string): void {
@@ -313,23 +371,23 @@ try {
   }
   watchPrevious.addEventListener("click", () => watchNeighbor(-1));
   watchNext.addEventListener("click", () => watchNeighbor(1));
-  joinForm.addEventListener("submit", event => {
-    event.preventDefault();
+  submit = () => {
     try {
       clearInput();
       if (renderingStopped || game.needs_reload()) { location.reload(); return; }
       if (currentState === "playing") { setMenu(false); return; }
       if (currentState === "disconnected") game.reconnect();
-      else {
+      else if (currentState === "ready" || currentState === "dead") {
+        setSailWhenReady(false);
         settleName();
         game.join(nickname.value);
-      }
+      } else { pressEarly(); return; }
       updateSession();
     } catch (error) {
       if (error instanceof WebAssembly.RuntimeError) { stopGame(error); return; }
       status.textContent = "That did not work. Please try again."; errorDetails.hidden = false; errorMessage.textContent = String(error);
     }
-  });
+  };
   leaveButton.addEventListener("click", () => {
     try {
       clearInput();
@@ -454,6 +512,7 @@ try {
       game.set_player_input(keys.axis("KeyW", "KeyS"), keys.axis("KeyA", "KeyD"), worldX, worldY);
       game.frame(elapsedSeconds);
       updateSession();
+      if (sailWhenReady && document.hasFocus() && (currentState === "ready" || currentState === "dead") && !welcome.hidden && document.activeElement !== nickname) submit();
       audio.setActive(!["connecting", "loading", "disconnected"].includes(currentState));
       if (audio.due(timeMs)) audio.update(game.sound_scene(timeMs / 1000, audio.playbackEpoch));
       if (timeMs >= nextRosterMs) { updatePlayers(); nextRosterMs = timeMs + 250; }
