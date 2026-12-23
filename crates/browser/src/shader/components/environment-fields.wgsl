@@ -93,22 +93,17 @@ fn environment_field_sample_from_layers(
 ) -> EnvironmentFieldSample {
     return EnvironmentFieldSample(
         AtmosphereNoiseSample(
-            // The stored pressure omits the surface-gust band, the Hessian,
-            // the broad-synoptic gradient, the potentials, and the climate
-            // band's departure and share, which only the stored wind gradient
-            // and deck and diagnostics read, through direct evaluation.
+            // The stored pressure omits the potential, the Hessian, the
+            // surface-gust band and the climate band's share, which only the
+            // stored wind gradient and deck and diagnostics read, through
+            // direct evaluation.
             PressureFieldSample(
                 0.0,
                 layers[0].yz,
                 vec3<f32>(0.0),
                 layers[1].xy,
-                vec2<f32>(0.0),
-                0.0,
-                0.0,
-                0.0,
                 0.0,
                 layers[0].x,
-                0.0,
                 vec2<f32>(0.0),
                 vec3<f32>(0.0),
             ),

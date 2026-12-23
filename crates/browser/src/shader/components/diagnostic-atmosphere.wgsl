@@ -100,42 +100,11 @@ fn diagnostic_atmosphere_condition(input: VertexOutput, output: u32) -> vec4<f32
     return vec4<f32>(scalar_debug_color(canopy.sky_fraction), 1.0);
 }
 
-fn diagnostic_pressure_gradient(input: VertexOutput) -> vec4<f32> {
-    let pressure = diagnostic_filtered_pressure(input.world_position_m);
-    return vec4<f32>(wind_debug_color(pressure.gradient_m_s), 1.0);
-}
-
-fn diagnostic_pressure_broad_anomaly(input: VertexOutput) -> vec4<f32> {
-    let pressure = procedural_pressure_sample_without_surface_gust(input.world_position_m);
-    return vec4<f32>(pressure_anomaly_debug_color(
-        pressure.climate_departure_hpa,
-        30.0,
-    ), 1.0);
-}
-
 fn diagnostic_pressure_full_anomaly(input: VertexOutput) -> vec4<f32> {
     let pressure = diagnostic_filtered_pressure(input.world_position_m);
     return vec4<f32>(pressure_anomaly_debug_color(
         pressure.departure_hpa,
         30.0,
-    ), 1.0);
-}
-
-fn diagnostic_pressure_synoptic_anomaly(input: VertexOutput) -> vec4<f32> {
-    let pressure = procedural_pressure_sample_without_surface_gust(input.world_position_m);
-    return vec4<f32>(pressure_anomaly_debug_color(
-        pressure.synoptic_potential_m2_s
-            * pressure_hpa_per_potential_m2_s(surface_latitude_degrees_at(input.world_position_m)),
-        12.0,
-    ), 1.0);
-}
-
-fn diagnostic_pressure_local_anomaly(input: VertexOutput) -> vec4<f32> {
-    let pressure = procedural_pressure_sample_without_surface_gust(input.world_position_m);
-    return vec4<f32>(pressure_anomaly_debug_color(
-        pressure.local_potential_m2_s
-            * pressure_hpa_per_potential_m2_s(surface_latitude_degrees_at(input.world_position_m)),
-        2.0,
     ), 1.0);
 }
 
@@ -158,15 +127,6 @@ fn diagnostic_wind_upper(input: VertexOutput) -> vec4<f32> {
     return vec4<f32>(wind_debug_color(diagnostic_upper_wind(position_m, pressure)), 1.0);
 }
 
-fn diagnostic_wind_shear(input: VertexOutput) -> vec4<f32> {
-    let position_m = input.world_position_m;
-    let pressure = diagnostic_filtered_pressure(position_m);
-    let resolved_surface = diagnostic_resolved_surface_wind(position_m, pressure);
-    let upper = diagnostic_upper_wind(position_m, pressure);
-    let surface = diagnostic_surface_wind(position_m, pressure, resolved_surface, upper);
-    return vec4<f32>(wind_debug_color(upper - surface), 1.0);
-}
-
 fn diagnostic_wind_terrain_shelter(input: VertexOutput) -> vec4<f32> {
     let position_m = input.world_position_m;
     let pressure = diagnostic_filtered_pressure(position_m);
@@ -181,28 +141,9 @@ fn diagnostic_wind_terrain_shelter(input: VertexOutput) -> vec4<f32> {
     ), 1.0);
 }
 
-fn diagnostic_wind_surface_gust(input: VertexOutput) -> vec4<f32> {
-    let position_m = input.world_position_m;
-    let pressure = procedural_pressure_sample_with_surface_gust(position_m);
-    let resolved_surface = resolved_surface_wind_m_s_at(position_m);
-    let upper = upper_wind_m_s_at(position_m);
-    let gust = surface_gust_velocity_m_s_at(position_m, pressure, resolved_surface, upper);
-    return vec4<f32>(wind_debug_color(gust), 1.0);
-}
-
 fn diagnostic_wind_resolved_surface(input: VertexOutput) -> vec4<f32> {
     let position_m = input.world_position_m;
     let pressure = diagnostic_filtered_pressure(position_m);
     let resolved_surface = diagnostic_resolved_surface_wind(position_m, pressure);
     return vec4<f32>(wind_debug_color(resolved_surface), 1.0);
-}
-
-fn diagnostic_wind_broad_synoptic(input: VertexOutput) -> vec4<f32> {
-    let position_m = input.world_position_m;
-    let pressure = diagnostic_filtered_pressure(position_m);
-    let broad_synoptic = wind_from_pressure_gradient(
-        pressure.broad_synoptic_gradient_m_s / 6000.0,
-        surface_latitude_degrees_at(position_m),
-    );
-    return vec4<f32>(wind_debug_color(broad_synoptic), 1.0);
 }

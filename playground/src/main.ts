@@ -1,4 +1,3 @@
-import { SailingAudio } from "../../web/src/audio";
 import { VisionPass } from "./vision";
 import {
   PlaygroundAdaptationClock,
@@ -35,7 +34,6 @@ import {
   production_scene_shader_source,
   sample_playground_environment,
   wave_grid_layer,
-  PlaygroundSoundScene,
   sample_playground_view_cloud_state,
   sample_playground_world_geometry,
   sample_playground_world_phases,
@@ -55,7 +53,6 @@ import {
   fixedTicksPerSecond,
   type FixedClock,
 } from "./fixed-clock";
-import { deriveIntermediateVisibility } from "./feature-visibility";
 import { CloudMotion } from "./cloud-motion";
 import { boundedCanvasDimensions } from "./canvas-dimensions";
 import {
@@ -78,8 +75,8 @@ import {
   worldYearDays,
 } from "./world-date";
 import {
-  diagnosticGroups,
-  diagnosticShaders,
+  mapGroups,
+  mapShaders,
   type DiagnosticSelection,
 } from "./diagnostics";
 import {
@@ -112,36 +109,17 @@ const occluderFieldLayers = [
 const landformHorizonLayer = landform_horizon_layer();
 const waveGridLayer = wave_grid_layer();
 
+// The game's world is this wide, and this high from pole to pole.
+const worldSizeM = 64_000;
+
 type State = {
   seed: string;
   cameraX: number;
   cameraY: number;
-  worldWidthM: number;
-  worldHeightM: number;
   cameraHeightM: number;
   fieldOfViewDegrees: number;
   worldTimeScale: number;
   worldTimeSeconds: number;
-  sunLightVisible: number;
-  moonLightVisible: number;
-  skyLightVisible: number;
-  canopyLightVisible: number;
-  grassColorVisible: number;
-  forestColorVisible: number;
-  intertidalColorVisible: number;
-  beachColorVisible: number;
-  rockColorVisible: number;
-  snowColorVisible: number;
-  landIceColorVisible: number;
-  waterColorVisible: number;
-  bottomColorVisible: number;
-  waterSurfaceVisible: number;
-  seaIceColorVisible: number;
-  cloudShadowsVisible: number;
-  legacyShadowLook: number;
-  landformReliefVisible: number;
-  landformShadowsVisible: number;
-  landformShadowReach: number;
   renderScale: number;
   automaticResolution: number;
   maximumPixelRatio: number;
@@ -175,32 +153,10 @@ const defaults: State = {
   seed: "0x5eed",
   cameraX: 0,
   cameraY: 0,
-  worldWidthM: 64_000,
-  worldHeightM: 64_000,
   cameraHeightM: production_camera_height_m(),
   fieldOfViewDegrees: droneFieldOfViewDegrees(480, production_camera_height_m()),
   worldTimeScale: 1,
   worldTimeSeconds: 37,
-  sunLightVisible: 1,
-  moonLightVisible: 1,
-  skyLightVisible: 1,
-  canopyLightVisible: 1,
-  grassColorVisible: 1,
-  forestColorVisible: 1,
-  intertidalColorVisible: 1,
-  beachColorVisible: 1,
-  rockColorVisible: 1,
-  snowColorVisible: 1,
-  landIceColorVisible: 1,
-  waterColorVisible: 1,
-  bottomColorVisible: 1,
-  waterSurfaceVisible: 1,
-  seaIceColorVisible: 1,
-  cloudShadowsVisible: 1,
-  legacyShadowLook: 0,
-  landformReliefVisible: 1,
-  landformShadowsVisible: 1,
-  landformShadowReach: 320,
   renderScale: 1,
   automaticResolution: 0,
   maximumPixelRatio: 2,
@@ -214,7 +170,6 @@ const lunarMonthDays = 28;
 const firstBloodMoonSeconds = 91 * worldDaySeconds - 4 * 60;
 const celestialEventPresets = {
   "solar-eclipse": 105 * worldDaySeconds,
-  "lunar-eclipse": firstBloodMoonSeconds - 60 * 60,
   "blood-moon": firstBloodMoonSeconds,
 } as const;
 
@@ -314,23 +269,14 @@ function renderControls(): void {
   const diagnosticSelect = document.createElement("select");
   diagnosticSelect.id = "diagnostic-output";
   diagnosticHeading.htmlFor = diagnosticSelect.id;
-  for (const domain of ["weather", "landscape", "water"] as const) {
-    for (const group of diagnosticGroups[domain]) {
-      if (group.label === "Overview" && domain !== "weather") continue;
-      const optionGroup = document.createElement("optgroup");
-      optionGroup.label = group.label === "Overview"
-        ? group.label
-        : `${domain.charAt(0).toUpperCase()}${domain.slice(1)} · ${group.label}`;
-      for (const [value, name] of group.options) {
-        const option = document.createElement("option");
-        option.value = value;
-        option.textContent = name;
-        option.selected = state.diagnostic === value;
-        optionGroup.append(option);
-      }
-      diagnosticSelect.append(optionGroup);
-    }
+  diagnosticSelect.append(new Option("The game’s picture", "scene"));
+  for (const { label, maps } of mapGroups) {
+    const optionGroup = document.createElement("optgroup");
+    optionGroup.label = label;
+    optionGroup.append(...maps.map(([value, name]) => new Option(name, value)));
+    diagnosticSelect.append(optionGroup);
   }
+  diagnosticSelect.value = state.diagnostic;
   const diagnosticReset = document.createElement("button");
   diagnosticReset.type = "button";
   diagnosticReset.className = "reset-value";
@@ -475,52 +421,6 @@ const tuningGroups: readonly TuningGroup[] = [
     ],
   },
   {
-    label: "Lighting",
-    open: true,
-    controls: [
-      { type: "toggle", key: "sunLightVisible", label: "Direct Sun" },
-      { type: "toggle", key: "moonLightVisible", label: "Direct Moon" },
-      { type: "toggle", key: "skyLightVisible", label: "Clear-sky ambient" },
-      { type: "toggle", key: "canopyLightVisible", label: "Canopy ambient" },
-      { type: "toggle", key: "legacyShadowLook", label: "Legacy shadow look" },
-    ],
-  },
-  {
-    label: "Land",
-    controls: [
-      { type: "toggle", key: "landformReliefVisible", label: "Relief shading" },
-      { type: "toggle", key: "landformShadowsVisible", label: "Cast shadows" },
-      { type: "range", key: "landformShadowReach", label: "High-light reach · m", min: 40, max: 1200, step: 10 },
-      { type: "toggle", key: "grassColorVisible", label: "Grass" },
-      { type: "toggle", key: "forestColorVisible", label: "Forest" },
-      { type: "toggle", key: "intertidalColorVisible", label: "Intertidal ground" },
-      { type: "toggle", key: "beachColorVisible", label: "Beach sediment" },
-      { type: "toggle", key: "rockColorVisible", label: "Rock" },
-      { type: "toggle", key: "snowColorVisible", label: "Snow" },
-    ],
-  },
-  {
-    label: "Water",
-    controls: [
-      { type: "toggle", key: "waterColorVisible", label: "Water body" },
-      { type: "toggle", key: "bottomColorVisible", label: "Visible bottom" },
-      { type: "toggle", key: "waterSurfaceVisible", label: "Surface reflection" },
-    ],
-  },
-  {
-    label: "Ice",
-    controls: [
-      { type: "toggle", key: "landIceColorVisible", label: "Land ice" },
-      { type: "toggle", key: "seaIceColorVisible", label: "Sea ice" },
-    ],
-  },
-  {
-    label: "Clouds",
-    controls: [
-      { type: "toggle", key: "cloudShadowsVisible", label: "Cloud shadows" },
-    ],
-  },
-  {
     label: "Rendering",
     controls: [
       { type: "range", key: "renderScale", label: "Scene scale", min: 0.5, max: 1, step: 0.05 },
@@ -556,11 +456,7 @@ function resetTuningControl(control: TuningControl): void {
 }
 
 function renderTuningControls(): void {
-  const note = document.createElement("p");
-  note.className = "composition-note";
-  note.innerHTML = "<strong>Color layers × lighting</strong><span>These switches are orthogonal: enabled rows render through every enabled light.</span>";
   for (const group of tuningGroups) {
-    if (group.label === "Lighting") tuningControlsElement.append(note);
     const details = document.createElement("details");
     details.open = group.open ?? false;
     const summary = document.createElement("summary");
@@ -683,8 +579,6 @@ worldToolbarElement.innerHTML = `
     <summary>World definition</summary>
     <section class="world-toolbar-section"><h3>World definition</h3>
       <div class="text-control no-reset"><label class="control-name" for="seed">Seed</label><input id="seed" type="text" value="${state.seed}"></div>
-      <div class="control range-control no-reset"><label class="control-name" for="world-width">Longitude width</label><input id="world-width" type="range" min="8" max="256" step="1" value="${state.worldWidthM / 1000}"><input id="world-width-value" class="range-value" type="number" min="8" max="256" step="1" value="${state.worldWidthM / 1000}"></div>
-      <div class="control range-control no-reset"><label class="control-name" for="world-height">Pole-to-pole span</label><input id="world-height" type="range" min="8" max="256" step="1" value="${state.worldHeightM / 1000}"><input id="world-height-value" class="range-value" type="number" min="8" max="256" step="1" value="${state.worldHeightM / 1000}"></div>
     </section>
   </details>`;
 timeToolbarElement.innerHTML = `
@@ -700,7 +594,7 @@ timeToolbarElement.innerHTML = `
       </div>
     </section>
     <section class="world-toolbar-section"><h3>Celestial events</h3>
-      <nav class="category-presets celestial-event-presets" aria-label="Celestial event presets"><button id="solar-eclipse-preset" type="button">Solar eclipse</button><button id="lunar-eclipse-preset" type="button">Lunar eclipse</button><button id="blood-moon-preset" type="button">Blood moon</button></nav>
+      <nav class="category-presets celestial-event-presets" aria-label="Celestial event presets"><button id="solar-eclipse-preset" type="button">Solar eclipse</button><button id="blood-moon-preset" type="button">Blood moon</button></nav>
     </section>
   </details>
   <details open>
@@ -718,10 +612,6 @@ diagnosticToolbarElement.innerHTML = `
     </div>
   </details>`;
 const seedInput = worldToolbarElement.querySelector<HTMLInputElement>("#seed")!;
-const worldWidthInput = worldToolbarElement.querySelector<HTMLInputElement>("#world-width")!;
-const worldWidthValueInput = worldToolbarElement.querySelector<HTMLInputElement>("#world-width-value")!;
-const worldHeightInput = worldToolbarElement.querySelector<HTMLInputElement>("#world-height")!;
-const worldHeightValueInput = worldToolbarElement.querySelector<HTMLInputElement>("#world-height-value")!;
 const worldYearInput = timeToolbarElement.querySelector<HTMLInputElement>("#world-year")!;
 const worldYearDayInput = timeToolbarElement.querySelector<HTMLInputElement>("#world-year-day")!;
 const worldLunarMonthInput = timeToolbarElement.querySelector<HTMLInputElement>("#world-lunar-month")!;
@@ -775,45 +665,10 @@ function applyCelestialEventPreset(event: keyof typeof celestialEventPresets): v
 }
 timeToolbarElement.querySelector<HTMLButtonElement>("#solar-eclipse-preset")!
   .addEventListener("click", () => applyCelestialEventPreset("solar-eclipse"));
-timeToolbarElement.querySelector<HTMLButtonElement>("#lunar-eclipse-preset")!
-  .addEventListener("click", () => applyCelestialEventPreset("lunar-eclipse"));
 timeToolbarElement.querySelector<HTMLButtonElement>("#blood-moon-preset")!
   .addEventListener("click", () => applyCelestialEventPreset("blood-moon"));
 seedInput.addEventListener("input", () => {
   state.seed = seedInput.value;
-});
-function setWorldDimension(
-  key: "worldWidthM" | "worldHeightM",
-  valueKm: number,
-  rangeInput: HTMLInputElement,
-  valueInput: HTMLInputElement,
-): void {
-  const clampedKm = Math.min(256, Math.max(8, valueKm));
-  state[key] = clampedKm * 1000;
-  rangeInput.value = String(clampedKm);
-  valueInput.value = String(clampedKm);
-}
-worldWidthInput.addEventListener("input", () => {
-  setWorldDimension("worldWidthM", worldWidthInput.valueAsNumber, worldWidthInput, worldWidthValueInput);
-});
-worldWidthValueInput.addEventListener("input", () => {
-  if (Number.isFinite(worldWidthValueInput.valueAsNumber)) {
-    setWorldDimension("worldWidthM", worldWidthValueInput.valueAsNumber, worldWidthInput, worldWidthValueInput);
-  }
-});
-worldWidthValueInput.addEventListener("change", () => {
-  setWorldDimension("worldWidthM", state.worldWidthM / 1000, worldWidthInput, worldWidthValueInput);
-});
-worldHeightInput.addEventListener("input", () => {
-  setWorldDimension("worldHeightM", worldHeightInput.valueAsNumber, worldHeightInput, worldHeightValueInput);
-});
-worldHeightValueInput.addEventListener("input", () => {
-  if (Number.isFinite(worldHeightValueInput.valueAsNumber)) {
-    setWorldDimension("worldHeightM", worldHeightValueInput.valueAsNumber, worldHeightInput, worldHeightValueInput);
-  }
-});
-worldHeightValueInput.addEventListener("change", () => {
-  setWorldDimension("worldHeightM", state.worldHeightM / 1000, worldHeightInput, worldHeightValueInput);
 });
 function syncTimeScaleInputs(): void {
   worldTimeScaleInput.value = String(timeScaleToSlider(state.worldTimeScale));
@@ -838,7 +693,7 @@ syncWorldDateInputs();
 renderControls();
 
 function boatWorld(): BoatWorld {
-  return { width: state.worldWidthM, height: state.worldHeightM, seed: parsedSeed(), tick: BigInt(Math.round(state.worldTimeSeconds * fixedTicksPerSecond)) };
+  return { width: worldSizeM, height: worldSizeM, seed: parsedSeed(), tick: BigInt(Math.round(state.worldTimeSeconds * fixedTicksPerSecond)) };
 }
 const drivingBoat = new DrivingBoat(previewCanvas, boatWorld, () => [state.cameraX, state.cameraY], ([x, y], tick, lengthM) => {
   state.worldTimeSeconds = Number(tick) / fixedTicksPerSecond;
@@ -853,9 +708,6 @@ const drivingBoat = new DrivingBoat(previewCanvas, boatWorld, () => [state.camer
   worldTimeScaleInput.disabled = active; worldTimeValueInput.disabled = active;
 });
 worldToolbarElement.closest(".panel-section")!.after(drivingBoat.element);
-const audio = new SailingAudio(true);
-const soundScene = new PlaygroundSoundScene();
-drivingBoat.element.after(audio.element);
 let boatPass: BoatPass | undefined;
 let boatSurface: GPUTexture | undefined;
 let boatSurfaceView: GPUTextureView | undefined;
@@ -875,8 +727,8 @@ function canvasViewPoint(clientX: number, clientY: number, rect: DOMRect): [numb
 // Canvas view x arrives in image widths; the pick takes image heights.
 function viewPointElevationM(viewX: number, viewY: number, aspect: number): number {
   return playground_terrain_elevation_m(
-    state.worldWidthM,
-    state.worldHeightM,
+    worldSizeM,
+    worldSizeM,
     parsedSeed(),
     state.cameraX,
     state.cameraY,
@@ -1174,8 +1026,14 @@ function frameRateCap(): number | undefined {
 }
 let sceneUniforms: Uint8Array = new Uint8Array(playground_scene_uniform_bytes());
 const lightningClock = new PlaygroundLightningClock();
+const landformShadowReachM = 320;
 const tuningFloats = new Float32Array(48);
 const tuningUints = new Uint32Array(tuningFloats.buffer);
+// `PlaygroundUniforms` with every layer and light shown. Only the capture tool
+// turns them off.
+tuningFloats.set([1, 1, landformShadowReachM, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1, 1, 1, 1]);
+tuningUints.set([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0], 16);
+tuningFloats.set([1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 0], 32);
 const sceneBuffer = device.createBuffer({ size: sceneUniforms.byteLength, usage: 0x40 | 0x08 });
 const playgroundBuffer = device.createBuffer({ size: tuningFloats.byteLength, usage: 0x40 | 0x08 });
 // The scene's illumination over the view, and the eye's adapting field blurred
@@ -1454,10 +1312,6 @@ type FieldPasses = {
   waveGridInputBindGroup: GPUBindGroup;
   waveGridPlaygroundBindGroup: GPUBindGroup;
   waveGridOutputBindGroup: GPUBindGroup;
-};
-// Lab shadow comparisons change how far horizons march, so this pass belongs to
-// each scene pipeline variant.
-type LandformHorizonPass = {
   landformHorizonPipeline: GPUComputePipeline;
   landformHorizonInputBindGroup: GPUBindGroup;
   landformHorizonPlaygroundBindGroup: GPUBindGroup;
@@ -1492,7 +1346,7 @@ type RenderResources = {
   pipeline: GPURenderPipeline;
   sceneBindGroup: GPUBindGroup;
   playgroundBindGroup?: GPUBindGroup;
-  fields?: FieldPasses & LandformHorizonPass;
+  fields?: FieldPasses;
   // The composition's illumination pass, which feeds its adapting field.
   illumination?: GPURenderPipeline;
   hdr?: boolean;
@@ -1558,7 +1412,7 @@ function renderResourcesForFrame(): RenderResources {
   if (!diagnosticPipelinesRequested.has(selection)) {
     diagnosticPipelinesRequested.add(selection);
     sceneCompilationStatus = `compiling ${selection.replaceAll("_", " ")}`;
-    const configuration = diagnosticShaders[selection];
+    const configuration: { name: string; constants?: Record<string, number> } = mapShaders[selection];
     let diagnosticShader = diagnosticShaderModules.get(configuration.name);
     if (!diagnosticShader) {
       diagnosticShader = device.createShaderModule({
@@ -1632,8 +1486,8 @@ function sampleWorldCenterDiagnostics(
 ): WorldCenterDiagnostics {
   const [worldTick, worldTickFraction] = splitTick(worldTimeSeconds);
   const sample = sample_playground_environment(
-    state.worldWidthM,
-    state.worldHeightM,
+    worldSizeM,
+    worldSizeM,
     parsedSeed(),
     worldTick,
     worldTickFraction,
@@ -1755,8 +1609,8 @@ let positionMeasurements: Array<[string, string]> = [];
 
 function updateRenderedGeometry(): void {
   const inputs: [number, number, number, number] = [
-    state.worldWidthM,
-    state.worldHeightM,
+    worldSizeM,
+    worldSizeM,
     state.cameraX,
     state.cameraY,
   ];
@@ -1803,49 +1657,11 @@ function updateUniforms(
     previewCanvas.height,
     automaticRenderScale ?? state.renderScale,
   );
-  const enabled = (key: NumericStateKey): number => Number(state[key] > 0.5);
-  const light = [
-    enabled("sunLightVisible"),
-    enabled("moonLightVisible"),
-    enabled("skyLightVisible"),
-    enabled("canopyLightVisible"),
-  ] as const;
-  const landMaterial = [
-    enabled("grassColorVisible"),
-    enabled("forestColorVisible"),
-    enabled("intertidalColorVisible"),
-    enabled("beachColorVisible"),
-  ] as const;
-  const solidMaterial = [
-    enabled("rockColorVisible"),
-    enabled("snowColorVisible"),
-    enabled("landIceColorVisible"),
-    enabled("seaIceColorVisible"),
-  ] as const;
-  const waterMaterial = [
-    enabled("waterColorVisible"),
-    enabled("bottomColorVisible"),
-    enabled("waterSurfaceVisible"),
-    0,
-  ] as const;
-  const surfaceColorLayer = landMaterial.some(Boolean)
-    || solidMaterial.some(Boolean)
-    || waterMaterial.some(Boolean);
-  const surfaceDirectContribution = surfaceColorLayer
-    && (light[0] > 0 || light[1] > 0);
-  const intermediate = deriveIntermediateVisibility({
-    colorLayer: surfaceColorLayer,
-    sun: light[0] > 0,
-    moon: light[1] > 0,
-    clearSkyAmbient: light[2] > 0,
-    canopyAmbient: light[3] > 0,
-  }, state.diagnostic !== "scene");
-  const visible = (value: boolean): number => Number(value);
   const [worldTick, worldTickFraction] = splitTick(worldTimeSeconds);
   const seed = parsedSeed();
   const viewCloud = sample_playground_view_cloud_state(
-    state.worldWidthM,
-    state.worldHeightM,
+    worldSizeM,
+    worldSizeM,
     seed,
     worldTick,
     worldTickFraction,
@@ -1857,8 +1673,8 @@ function updateUniforms(
   adaptationClock.advance(elapsedSeconds);
   const [lightningFrom, lightningTo] = lightningClock.advance(worldTimeSeconds);
   const frame = playground_scene_uniforms(
-    state.worldWidthM,
-    state.worldHeightM,
+    worldSizeM,
+    worldSizeM,
     seed,
     worldTick,
     worldTickFraction,
@@ -1880,7 +1696,7 @@ function updateUniforms(
     ]),
     lightningFrom!,
     lightningTo!,
-    state.landformShadowReach,
+    landformShadowReachM,
     terrainCache,
     bakedSurface,
     fieldGridHistory,
@@ -1899,47 +1715,6 @@ function updateUniforms(
   waveTileWorkgroups = frame.wave_tile_workgroups;
   frame.free();
 
-  tuningFloats.set([
-    state.landformReliefVisible,
-    state.landformShadowsVisible,
-    state.landformShadowReach,
-    0,
-  ], 0);
-  tuningFloats.set([state.cloudShadowsVisible, 0, 0, 0], 4);
-  tuningFloats.set([
-    0,
-    Number(surfaceDirectContribution),
-    0,
-    0,
-  ], 8);
-  tuningFloats.set([
-    1,
-    1,
-    1,
-    1,
-  ], 12);
-  tuningUints.set(light, 16);
-  tuningUints.set(landMaterial, 20);
-  tuningUints.set(solidMaterial, 24);
-  tuningUints.set(waterMaterial, 28);
-  tuningFloats.set([
-    visible(intermediate.pressure),
-    visible(intermediate.temperature),
-    visible(intermediate.moisture),
-    visible(intermediate.weather),
-  ], 32);
-  tuningFloats.set([
-    visible(intermediate.materials),
-    visible(intermediate.oceanForcing),
-    visible(intermediate.waveSpectrum),
-    visible(intermediate.materials),
-  ], 36);
-  tuningFloats.set([
-    0,
-    visible(intermediate.materials),
-    0,
-    0,
-  ], 40);
   tuningUints.set([occluderFieldInspection, sceneSize[0]!, sceneSize[1]!, 0], 44);
   const tuning = new Uint8Array(tuningFloats.buffer);
   if (!productionShaders && tuning.some((byte, index) => byte !== bakedTuning[index])) {
@@ -2085,11 +1860,6 @@ function advanceFrame(now: number): void {
     state.worldTimeSeconds,
     renderFractionSeconds * state.worldTimeScale,
   );
-  if (audio.due(now)) {
-    const [tick, fraction] = splitTick(worldTimeSeconds);
-    const listenerX = boatState?.[0] ?? state.cameraX, listenerY = boatState?.[1] ?? state.cameraY;
-    audio.update(soundScene.sample(state.worldWidthM, state.worldHeightM, parsedSeed(), tick, fraction, now / 1000, audio.playbackEpoch, state.worldTimeScale === 1, listenerX, listenerY, drivingBoat.driver?.sound_motion() ?? new Float64Array()));
-  }
   updateRenderedGeometry();
   if (diagnosticsDetailsElement.open && now >= nextDiagnosticsAt) {
     updateViewCenterDiagnostics(worldTimeSeconds);
@@ -2444,51 +2214,32 @@ if (!bench) {
 type SceneShaders = {
   scene: GPUShaderModule;
   direct?: GPUShaderModule;
-  landformHorizon: GPUShaderModule;
 };
 type ScenePipelines = {
   scene: GPURenderPipeline;
   sceneIllumination: GPURenderPipeline;
   direct?: GPURenderPipeline;
   directIllumination?: GPURenderPipeline;
-  landformHorizon: GPUComputePipeline;
 };
 let sceneShaders: SceneShaders | undefined;
 let sceneFields: FieldPasses | undefined;
-const scenePipelinesByVariant = new Map<string, Promise<ScenePipelines>>();
-let scenePipelinesVariant: string | undefined;
+// The coarse grids are shown in false colours, which the eye model would alter.
+type ScenePipelineVariant = "eye" | "grids";
+const scenePipelinesByVariant = new Map<ScenePipelineVariant, Promise<ScenePipelines>>();
+let scenePipelinesVariant: ScenePipelineVariant | undefined;
 let scenePipelinesMatch: Promise<void> | undefined;
-let failedScenePipelineVariant: string | undefined;
+let failedScenePipelineVariant: ScenePipelineVariant | undefined;
 let variantCompilationStatus = "";
 
-function scenePipelineVariant(): string {
-  return [
-    state.legacyShadowLook > 0.5 ? 1 : 0,
-    Number(visibilityInspection()),
-  ].join(":");
+function scenePipelineVariant(): ScenePipelineVariant {
+  return occluderFieldInspection === 0 ? "eye" : "grids";
 }
 
-function visibilityInspection(): boolean {
-  if (occluderFieldInspection !== 0) return true;
-  return ([
-    "sunLightVisible", "moonLightVisible", "skyLightVisible", "canopyLightVisible",
-    "grassColorVisible", "forestColorVisible", "intertidalColorVisible", "beachColorVisible",
-    "rockColorVisible", "snowColorVisible", "landIceColorVisible", "seaIceColorVisible",
-    "waterColorVisible", "bottomColorVisible", "waterSurfaceVisible", "cloudShadowsVisible",
-    "landformReliefVisible", "landformShadowsVisible",
-  ] as const).some((key) => state[key] < 0.5)
-    || state.landformShadowReach !== defaults.landformShadowReach;
-}
-
-function scenePipelines(shaders: SceneShaders, variant: string): Promise<ScenePipelines> {
+function scenePipelines(shaders: SceneShaders, variant: ScenePipelineVariant): Promise<ScenePipelines> {
   let pipelines = scenePipelinesByVariant.get(variant);
   if (!pipelines) {
-    const [legacyShadowLook, inspection] = variant.split(":").map(Number);
-    const vision = !inspection;
-    const constants = {
-      LEGACY_SHADOW_LOOK: legacyShadowLook!,
-      VISION_INTERMEDIATE: Number(vision),
-    };
+    const vision = variant === "eye";
+    const constants = { VISION_INTERMEDIATE: Number(vision) };
     pipelines = Promise.all([
       createPlaygroundPipeline(
         shaders.scene,
@@ -2509,18 +2260,9 @@ function scenePipelines(shaders: SceneShaders, variant: string): Promise<ScenePi
         constants,
         "rgba32float",
       ),
-      device.createComputePipelineAsync({
-        layout: "auto",
-        compute: {
-          module: shaders.landformHorizon,
-          entryPoint: "generate_landform_horizons",
-          constants: { LEGACY_SHADOW_LOOK: legacyShadowLook! },
-        },
-      }),
-    ]).then(([scene, sceneIllumination, direct, directIllumination, landformHorizon]) => ({
+    ]).then(([scene, sceneIllumination, direct, directIllumination]) => ({
       scene,
       sceneIllumination,
-      landformHorizon,
       ...(direct ? { direct } : {}),
       ...(directIllumination ? { directIllumination } : {}),
     }));
@@ -2534,41 +2276,12 @@ function installScenePipelines(pipelines: ScenePipelines, fields: FieldPasses): 
   boatPass ??= new BoatPass(device, sceneBuffer, adaptingFieldView, environmentFieldView, occluderFieldView, occluderFieldSampler);
   installedScenePipelines = pipelines;
   sizeTerrainDepth();
-  const playgroundEntries = productionShaders
-    ? []
-    : [{ binding: 0, resource: { buffer: playgroundBuffer } }];
   bedLight.bind(sceneEntries());
   const sceneBindGroup = createSceneBindGroup();
-  const landformHorizonPipeline = pipelines.landformHorizon;
   sceneRenderResources = {
     pipeline: pipelines.scene,
     hdr: hdrSupported,
-    fields: {
-      ...fields,
-      landformHorizonPipeline,
-      landformHorizonInputBindGroup: device.createBindGroup({
-        layout: landformHorizonPipeline.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: { buffer: sceneBuffer } },
-          { binding: 2, resource: occluderFieldLayersView(0, landformHorizonLayer) },
-          { binding: 3, resource: occluderFieldSampler },
-        ],
-      }),
-      landformHorizonPlaygroundBindGroup: device.createBindGroup({
-        layout: landformHorizonPipeline.getBindGroupLayout(1),
-        entries: playgroundEntries,
-      }),
-      landformHorizonOutputBindGroup: device.createBindGroup({
-        layout: landformHorizonPipeline.getBindGroupLayout(2),
-        entries: [{
-          binding: 0,
-          resource: occluderFieldLayersView(
-            landformHorizonLayer,
-            occluderFieldLayers.length - landformHorizonLayer,
-          ),
-        }],
-      }),
-    },
+    fields,
     sceneBindGroup,
     playgroundBindGroup,
     illumination: pipelines.sceneIllumination,
@@ -2584,9 +2297,8 @@ function installScenePipelines(pipelines: ScenePipelines, fields: FieldPasses): 
   }
 }
 
-// Lab shadow comparisons and visibility inspection are pipeline override
-// constants, so each variant has its own scene pipelines; the previous variant
-// keeps rendering until they are ready. A variant that failed to compile is not
+// Each variant has its own scene pipelines; the previous variant keeps rendering
+// until they are ready. A variant that failed to compile is not
 // retried until another one is selected.
 function matchScenePipelinesToState(): Promise<void> {
   scenePipelinesMatch ??= (async () => {
@@ -2624,17 +2336,16 @@ const fullSceneReady = new Promise<void>((resolve) => requestAnimationFrame(() =
         ? baked_surface_shader_source()
         : playground_baked_surface_shader_source(),
     });
-    const landformHorizon = device.createShaderModule({
+    const landformHorizonShader = device.createShaderModule({
       code: productionShaders
         ? landform_horizon_shader_source()
         : playground_landform_horizon_shader_source(),
     });
     const shaders: SceneShaders = productionShaders
-      ? { scene: sceneShader, landformHorizon }
+      ? { scene: sceneShader }
       : {
           scene: sceneShader,
           direct: device.createShaderModule({ code: playground_direct_scene_shader_source() }),
-          landformHorizon,
         };
     const variant = scenePipelineVariant();
     const occluderShader = device.createShaderModule({
@@ -2649,6 +2360,7 @@ const fullSceneReady = new Promise<void>((resolve) => requestAnimationFrame(() =
       environmentPipeline,
       occluderPipeline,
       waveGridPipeline,
+      landformHorizonPipeline,
       terrainCachePipeline,
       bakedSurfacePipeline,
     ] = await Promise.all([
@@ -2664,6 +2376,10 @@ const fullSceneReady = new Promise<void>((resolve) => requestAnimationFrame(() =
       device.createComputePipelineAsync({
         layout: "auto",
         compute: { module: occluderShader, entryPoint: "generate_wave_grid" },
+      }),
+      device.createComputePipelineAsync({
+        layout: "auto",
+        compute: { module: landformHorizonShader, entryPoint: "generate_landform_horizons" },
       }),
       device.createComputePipelineAsync({
         layout: "auto",
@@ -2718,6 +2434,29 @@ const fullSceneReady = new Promise<void>((resolve) => requestAnimationFrame(() =
       waveGridOutputBindGroup: device.createBindGroup({
         layout: waveGridPipeline.getBindGroupLayout(2),
         entries: [{ binding: 0, resource: occluderFieldLayersView(waveGridLayer, 3) }],
+      }),
+      landformHorizonPipeline,
+      landformHorizonInputBindGroup: device.createBindGroup({
+        layout: landformHorizonPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: sceneBuffer } },
+          { binding: 2, resource: occluderFieldLayersView(0, landformHorizonLayer) },
+          { binding: 3, resource: occluderFieldSampler },
+        ],
+      }),
+      landformHorizonPlaygroundBindGroup: device.createBindGroup({
+        layout: landformHorizonPipeline.getBindGroupLayout(1),
+        entries: playgroundEntries,
+      }),
+      landformHorizonOutputBindGroup: device.createBindGroup({
+        layout: landformHorizonPipeline.getBindGroupLayout(2),
+        entries: [{
+          binding: 0,
+          resource: occluderFieldLayersView(
+            landformHorizonLayer,
+            occluderFieldLayers.length - landformHorizonLayer,
+          ),
+        }],
       }),
     };
     installScenePipelines(pipelines, fields);

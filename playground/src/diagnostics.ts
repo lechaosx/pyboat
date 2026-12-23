@@ -1,287 +1,72 @@
-export type DiagnosticId =
-  | "atmosphere_water_vapor"
-  | "weather_relative_humidity"
-  | "weather_instability"
-  | "weather_lift"
-  | "weather_low_coverage"
-  | "weather_regional_condensation"
-  | "weather_deck_cover"
-  | "weather_storm_potential"
-  | "weather_sky_fraction"
-  | "weather_canopy_optical_thickness"
-  | "weather_rain"
-  | "cloud_cumulus_shadow"
-  | "cloud_deck_shadow"
-  | "lighting_cloud_transmittance"
-  | "lighting_ambient_sky_occlusion"
-  | "lighting_solar_elevation"
-  | "lighting_low_cloud_sun_visibility"
-  | "lighting_canopy_sun_visibility"
-  | "lighting_aerosol_optical_depth"
-  | "lighting_canopy_moon_scattering"
-  | "lighting_solar_eclipse_coverage"
-  | "temperature_gradient"
-  | "surface_air_temperature"
-  | "pressure_gradient"
-  | "pressure_broad_anomaly"
-  | "pressure_full_anomaly"
-  | "pressure_synoptic_anomaly"
-  | "pressure_local_anomaly"
-  | "wind_surface"
-  | "wind_upper"
-  | "wind_shear"
-  | "wind_terrain_shelter"
-  | "wind_surface_gust"
-  | "wind_resolved_surface"
-  | "wind_broad_synoptic"
-  | "terrain_elevation"
-  | "terrain_slope"
-  | "terrain_normals"
-  | "terrain_broad_landform"
-  | "terrain_island_clusters"
-  | "terrain_island_detail"
-  | "terrain_coastal_reef"
-  | "material_vegetation"
-  | "material_coastal_character"
-  | "climate_solid_ice"
-  | "climate_autumn_vegetation"
-  | "climate_annual_temperature"
-  | "climate_spatial_snow"
-  | "climate_spatial_ice"
-  | "climate_composition"
-  | "water_tide_height"
-  | "water_ocean_current"
-  | "water_visual_normals"
-  | "water_physical_wave_normals"
-  | "water_significant_wave_height"
-  | "water_wave_peak_period"
-  | "water_wave_direction";
+type MapShader = { name: string; constants?: Record<string, number> };
 
-export type DiagnosticSelection = "scene" | DiagnosticId;
+const atmosphere = (output: number): MapShader =>
+  ({ name: "atmosphere_conditions", constants: { ATMOSPHERE_CONDITION_OUTPUT: output } });
+const windFlow = (output: number): MapShader =>
+  ({ name: "wind_flow", constants: { WIND_FLOW_OUTPUT: output } });
+const terrain = (output: number): MapShader =>
+  ({ name: "terrain_geometry", constants: { TERRAIN_GEOMETRY_OUTPUT: output } });
+const ocean = (output: number): MapShader =>
+  ({ name: "water_ocean_forcing", constants: { OCEAN_FORCING_OUTPUT: output } });
 
-export type DiagnosticDomain = "weather" | "landscape" | "water";
-
-export type DiagnosticGroup = {
-  label: string;
-  options: Array<[DiagnosticSelection, string]>;
-};
-
-export type DiagnosticShader = {
-  name: string;
-  constants?: Record<string, number>;
-};
-
-export const diagnosticShaders: Record<DiagnosticId, DiagnosticShader> = {
-  atmosphere_water_vapor: {
-    name: "atmosphere_conditions",
-    constants: { ATMOSPHERE_CONDITION_OUTPUT: 0 },
-  },
-  weather_relative_humidity: {
-    name: "atmosphere_conditions",
-    constants: { ATMOSPHERE_CONDITION_OUTPUT: 1 },
-  },
-  weather_instability: {
-    name: "atmosphere_conditions",
-    constants: { ATMOSPHERE_CONDITION_OUTPUT: 2 },
-  },
-  weather_lift: {
-    name: "atmosphere_conditions",
-    constants: { ATMOSPHERE_CONDITION_OUTPUT: 3 },
-  },
-  weather_low_coverage: {
-    name: "atmosphere_conditions",
-    constants: { ATMOSPHERE_CONDITION_OUTPUT: 4 },
-  },
-  weather_regional_condensation: {
-    name: "atmosphere_conditions",
-    constants: { ATMOSPHERE_CONDITION_OUTPUT: 7 },
-  },
-  weather_deck_cover: {
-    name: "atmosphere_conditions",
-    constants: { ATMOSPHERE_CONDITION_OUTPUT: 8 },
-  },
-  weather_storm_potential: {
-    name: "atmosphere_conditions",
-    constants: { ATMOSPHERE_CONDITION_OUTPUT: 9 },
-  },
-  weather_sky_fraction: {
-    name: "atmosphere_conditions",
-    constants: { ATMOSPHERE_CONDITION_OUTPUT: 10 },
-  },
-  weather_canopy_optical_thickness: {
-    name: "atmosphere_conditions",
-    constants: { ATMOSPHERE_CONDITION_OUTPUT: 5 },
-  },
-  weather_rain: {
-    name: "atmosphere_conditions",
-    constants: { ATMOSPHERE_CONDITION_OUTPUT: 6 },
-  },
-  cloud_cumulus_shadow: { name: "cloud_field", constants: { CLOUD_FIELD_OUTPUT: 0 } },
-  cloud_deck_shadow: { name: "cloud_field", constants: { CLOUD_FIELD_OUTPUT: 1 } },
+// The maps of the world's causes, by the names of the capture tool's
+// `--diagnostic`, which also draws the ones only its tests read.
+export const mapShaders = {
+  surface_air_temperature: { name: "surface_air_temperature" },
+  atmosphere_water_vapor: atmosphere(0),
+  pressure_full_anomaly: { name: "pressure_anomaly" },
+  weather_lift: atmosphere(3),
+  weather_low_coverage: atmosphere(4),
+  weather_deck_cover: atmosphere(8),
+  weather_rain: atmosphere(6),
+  wind_surface: { name: "wind_surface_motion" },
+  wind_upper: windFlow(0),
+  wind_terrain_shelter: { name: "wind_terrain_shelter" },
+  terrain_elevation: terrain(0),
+  terrain_slope: terrain(1),
+  climate_composition: { name: "climate_surface", constants: { CLIMATE_SURFACE_OUTPUT: 1 } },
+  material_vegetation: { name: "material_vegetation" },
+  water_tide_height: { name: "water_tide_height" },
+  water_ocean_current: ocean(0),
+  water_significant_wave_height: ocean(1),
+  water_wave_direction: ocean(2),
   lighting_cloud_transmittance: {
     name: "lighting_cloud_shadow",
     constants: { CLOUD_SHADOW_OUTPUT: 0 },
   },
-  lighting_ambient_sky_occlusion: {
-    name: "lighting_cloud_shadow",
-    constants: { CLOUD_SHADOW_OUTPUT: 1 },
-  },
-  lighting_solar_elevation: {
-    name: "lighting_solar",
-    constants: { LIGHTING_SOLAR_OUTPUT: 0 },
-  },
-  lighting_solar_eclipse_coverage: {
-    name: "lighting_solar",
-    constants: { LIGHTING_SOLAR_OUTPUT: 1 },
-  },
-  lighting_low_cloud_sun_visibility: {
-    name: "lighting_solar",
-    constants: { LIGHTING_SOLAR_OUTPUT: 2 },
-  },
-  lighting_canopy_sun_visibility: {
-    name: "lighting_solar",
-    constants: { LIGHTING_SOLAR_OUTPUT: 3 },
-  },
-  lighting_aerosol_optical_depth: { name: "lighting_aerosol_optical_depth" },
-  lighting_canopy_moon_scattering: { name: "lighting_canopy_moon_scattering" },
-  temperature_gradient: { name: "temperature_gradient" },
-  surface_air_temperature: { name: "surface_air_temperature" },
-  pressure_gradient: { name: "pressure_gradient" },
-  pressure_broad_anomaly: {
-    name: "pressure_anomaly",
-    constants: { PRESSURE_ANOMALY_OUTPUT: 0 },
-  },
-  pressure_full_anomaly: {
-    name: "pressure_anomaly",
-    constants: { PRESSURE_ANOMALY_OUTPUT: 1 },
-  },
-  pressure_synoptic_anomaly: {
-    name: "pressure_anomaly",
-    constants: { PRESSURE_ANOMALY_OUTPUT: 2 },
-  },
-  pressure_local_anomaly: {
-    name: "pressure_anomaly",
-    constants: { PRESSURE_ANOMALY_OUTPUT: 3 },
-  },
-  wind_surface: { name: "wind_surface_motion", constants: { WIND_SURFACE_OUTPUT: 0 } },
-  wind_shear: { name: "wind_surface_motion", constants: { WIND_SURFACE_OUTPUT: 1 } },
-  wind_surface_gust: { name: "wind_surface_motion", constants: { WIND_SURFACE_OUTPUT: 2 } },
-  wind_upper: { name: "wind_flow", constants: { WIND_FLOW_OUTPUT: 0 } },
-  wind_resolved_surface: { name: "wind_flow", constants: { WIND_FLOW_OUTPUT: 1 } },
-  wind_broad_synoptic: { name: "wind_flow", constants: { WIND_FLOW_OUTPUT: 2 } },
-  wind_terrain_shelter: { name: "wind_terrain_shelter" },
-  terrain_elevation: { name: "terrain_geometry", constants: { TERRAIN_GEOMETRY_OUTPUT: 0 } },
-  terrain_slope: { name: "terrain_geometry", constants: { TERRAIN_GEOMETRY_OUTPUT: 1 } },
-  terrain_normals: { name: "terrain_geometry", constants: { TERRAIN_GEOMETRY_OUTPUT: 2 } },
-  terrain_broad_landform: { name: "terrain_geometry", constants: { TERRAIN_GEOMETRY_OUTPUT: 3 } },
-  terrain_island_clusters: { name: "terrain_island_clusters" },
-  terrain_island_detail: { name: "terrain_island_detail" },
-  terrain_coastal_reef: { name: "terrain_coastal_reef" },
-  material_vegetation: { name: "material_vegetation" },
-  material_coastal_character: { name: "material_coastal_character" },
-  climate_solid_ice: { name: "climate_surface", constants: { CLIMATE_SURFACE_OUTPUT: 0 } },
-  climate_autumn_vegetation: {
-    name: "climate_surface",
-    constants: { CLIMATE_SURFACE_OUTPUT: 1 },
-  },
-  climate_spatial_snow: { name: "climate_surface", constants: { CLIMATE_SURFACE_OUTPUT: 2 } },
-  climate_composition: { name: "climate_surface", constants: { CLIMATE_SURFACE_OUTPUT: 3 } },
-  climate_annual_temperature: { name: "climate_annual_temperature" },
-  climate_spatial_ice: { name: "climate_spatial_ice" },
-  water_tide_height: { name: "water_tide_height" },
-  water_ocean_current: { name: "water_ocean_forcing", constants: { OCEAN_FORCING_OUTPUT: 0 } },
-  water_significant_wave_height: {
-    name: "water_ocean_forcing",
-    constants: { OCEAN_FORCING_OUTPUT: 1 },
-  },
-  water_wave_peak_period: { name: "water_ocean_forcing", constants: { OCEAN_FORCING_OUTPUT: 2 } },
-  water_wave_direction: { name: "water_ocean_forcing", constants: { OCEAN_FORCING_OUTPUT: 3 } },
-  water_visual_normals: { name: "water_visual_normals" },
-  water_physical_wave_normals: { name: "water_physical_wave_normals" },
-};
+  weather_sky_fraction: atmosphere(10),
+} satisfies Record<string, MapShader>;
 
-export const diagnosticGroups: Record<DiagnosticDomain, DiagnosticGroup[]> = {
-  weather: [
-    { label: "Primary world fields", options: [
-      ["surface_air_temperature", "Surface air temperature"],
-      ["atmosphere_water_vapor", "Total water · 0–80 g/kg"],
-      ["temperature_gradient", "Temperature-gradient vector · RGB"],
-      ["pressure_broad_anomaly", "Broad pressure anomaly · ±30 hPa"],
-      ["pressure_synoptic_anomaly", "Synoptic pressure anomaly · ±12 hPa"],
-      ["pressure_local_anomaly", "Local pressure anomaly · ±2 hPa"],
-      ["pressure_full_anomaly", "Combined pressure anomaly · ±30 hPa"],
-      ["pressure_gradient", "Pressure-gradient vector · RGB"],
-    ] },
-    { label: "Derived conditions", options: [
-      ["weather_relative_humidity", "Relative humidity · 0–150%"],
-      ["weather_instability", "Atmospheric instability"],
-      ["weather_lift", "Combined lift"],
-      ["weather_low_coverage", "Low-cloud coverage"],
-      ["weather_regional_condensation", "Regional condensation"],
-      ["weather_deck_cover", "Deck cover"],
-      ["weather_storm_potential", "Storm potential"],
-      ["weather_sky_fraction", "Sky fraction"],
-      ["weather_canopy_optical_thickness", "Regional canopy optical thickness"],
-      ["weather_rain", "Rain intensity"],
-    ] },
-    { label: "Transport", options: [
-      ["wind_surface", "Surface wind vector · RGB"],
-      ["wind_upper", "Upper wind vector · RGB"],
-      ["wind_shear", "Vertical wind shear · RGB"],
-      ["wind_terrain_shelter", "Terrain shelter"],
-      ["wind_surface_gust", "Surface gust vector · RGB"],
-      ["wind_resolved_surface", "Resolved surface wind vector · RGB"],
-      ["wind_broad_synoptic", "Broad / synoptic circulation · RGB"],
-    ] },
-    { label: "Rendered consequences", options: [
-      ["cloud_cumulus_shadow", "Overhead cumulus shadow"],
-      ["cloud_deck_shadow", "Overhead deck shadow"],
-      ["lighting_cloud_transmittance", "Cloud transmittance"],
-      ["lighting_solar_elevation", "Solar elevation"],
-      ["lighting_low_cloud_sun_visibility", "Sun visible at low clouds"],
-      ["lighting_canopy_sun_visibility", "Sun visible at canopy"],
-      ["lighting_aerosol_optical_depth", "Regional diffuse aerosol"],
-      ["lighting_canopy_moon_scattering", "Moon → canopy scattering"],
-      ["lighting_solar_eclipse_coverage", "Solar eclipse coverage"],
-    ] },
-    { label: "Overview", options: [["scene", "Final composition"]] },
-  ],
-  landscape: [
-    { label: "Overview", options: [["scene", "Final composition"]] },
-    { label: "Landform geometry", options: [
-      ["terrain_elevation", "Elevation"],
-      ["terrain_slope", "Slope"],
-      ["terrain_normals", "Normals"],
-      ["terrain_broad_landform", "Shadow landform"],
-      ["terrain_island_clusters", "Island clusters"],
-      ["terrain_island_detail", "Island detail"],
-      ["terrain_coastal_reef", "Coastal reef field"],
-    ] },
-    { label: "Surface materials", options: [
-      ["material_vegetation", "Vegetation field"],
-      ["material_coastal_character", "Coastal character · RGB"],
-    ] },
-    { label: "Climate", options: [
-      ["climate_solid_ice", "Solid ice"],
-      ["climate_autumn_vegetation", "Autumn vegetation"],
-      ["climate_annual_temperature", "Annual climate"],
-      ["climate_spatial_snow", "Spatial snow"],
-      ["climate_spatial_ice", "Spatial ice climate"],
-      ["climate_composition", "Climate / snow / ice · RGB"],
-    ] },
-  ],
-  water: [
-    { label: "Overview", options: [["scene", "Final composition"]] },
-    { label: "Water level and flow", options: [
-      ["water_tide_height", "Tide height"],
-      ["water_ocean_current", "Ocean current vector · RGB"],
-    ] },
-    { label: "Wave surface", options: [
-      ["water_visual_normals", "Visual water normals"],
-      ["water_physical_wave_normals", "Gameplay-driven wave normals"],
-      ["water_significant_wave_height", "Authoritative significant wave height"],
-      ["water_wave_peak_period", "Wind sea peak period · 0-20 s"],
-      ["water_wave_direction", "Wind sea direction, brighter with height · RGB"],
-    ] },
-  ],
-};
+export type MapId = keyof typeof mapShaders;
+export type DiagnosticSelection = "scene" | MapId;
+
+export const mapGroups: ReadonlyArray<{ label: string; maps: ReadonlyArray<[MapId, string]> }> = [
+  { label: "Weather", maps: [
+    ["surface_air_temperature", "Air temperature, ±40 °C"],
+    ["atmosphere_water_vapor", "Water in the air, 0–80 g/kg"],
+    ["pressure_full_anomaly", "Pressure, ±30 hPa"],
+    ["weather_lift", "Rising air"],
+    ["weather_low_coverage", "Low cloud"],
+    ["weather_deck_cover", "Cloud deck"],
+    ["weather_rain", "Rain"],
+    ["wind_surface", "Wind at the sea"],
+    ["wind_upper", "Wind aloft"],
+    ["wind_terrain_shelter", "Shelter from land"],
+  ] },
+  { label: "Land and climate", maps: [
+    ["terrain_elevation", "Height, ±12 m"],
+    ["terrain_slope", "Slope"],
+    ["climate_composition", "Warmth, snow and ice as red, green and blue"],
+    ["material_vegetation", "Plants"],
+  ] },
+  { label: "Sea", maps: [
+    ["water_tide_height", "Tide, ±2 m"],
+    ["water_ocean_current", "Current"],
+    ["water_significant_wave_height", "Wave height, 0–6 m"],
+    ["water_wave_direction", "Wave direction, brighter with height"],
+  ] },
+  { label: "Light", maps: [
+    ["lighting_cloud_transmittance", "Sun through cloud"],
+    ["weather_sky_fraction", "Sky seen from the ground"],
+  ] },
+];

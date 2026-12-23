@@ -6,7 +6,7 @@ import {
 } from "browser/playground";
 
 import {
-  axes, fields, changeAxis, describe, fillAxis, fillPreset, presets, serialize, type Shape, type Settings,
+  axes, defaultPreset, fields, changeAxis, describe, fillAxis, fillPreset, presets, serialize, type Shape, type Settings,
 } from "./controller-settings.ts";
 
 export const lanternLayoutEntries: GPUBindGroupLayoutEntry[] = [
@@ -28,7 +28,7 @@ export class DrivingBoat {
   private readonly sailor: HTMLSelectElement;
   private readonly shape: HTMLSelectElement;
   private readonly axes = new Map(fields.map(field => [field, document.createElement("select")]));
-  private settings: Settings = presets.Dinghy["angle-canvas"]!.settings;
+  private settings: Settings = presets.Dinghy[defaultPreset.Dinghy]!.settings;
   private readonly heading: HTMLSelectElement;
   private readonly policyHelp: HTMLElement;
   private readonly restart: HTMLButtonElement;
@@ -82,7 +82,7 @@ export class DrivingBoat {
     this.pause = this.element.querySelector<HTMLButtonElement>("#boat-pause")!;
     this.sailor.addEventListener("change", () => this.applySettings(presets[this.hull][this.sailor.value]!.settings));
     this.shape.addEventListener("change", () => {
-      this.applySettings(presets[this.hull]["angle-canvas"]!.settings);
+      this.applySettings(presets[this.hull][defaultPreset[this.hull]]!.settings);
     });
     const controls = this.element.querySelector("#boat-controls")!;
     for (const [field, select] of this.axes) {

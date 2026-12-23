@@ -26,6 +26,8 @@ export const axes = {
     Bounded: "Bounded drive change", TurnTrim: "Turn trim at zero drive",
   }],
 } as const;
+// The steering a boat starts with. The game has no brig.
+export const defaultPreset: Record<Shape, string> = { Dinghy: "simple", Brig: "angle-canvas" };
 export type Axis = keyof typeof axes;
 export const fields = Object.keys(axes) as Axis[];
 export type Settings = Record<Axis, string>;
@@ -43,12 +45,12 @@ const priority = preset("Turn-priority", "Use the sails to help turn when turn i
 
 export const presets: Record<Shape, Record<string, ReturnType<typeof preset>>> = {
   Dinghy: {
+    simple: preset("In the game today", "Hold the boom on the centerline at neutral. Turn intent directly sets rudder angle.", { drive: "Simple" }),
     "angle-canvas": preset("Angle then canvas", "Change sail angle first and gather cloth when angle alone cannot give the requested drive."),
     strict: preset("Strict canvas cap", "Gather enough cloth to move or hold the loaded boom.", { cap: "Strict" }),
     tapered: preset("Tapered canvas cap", "Gather progressively as the sailor pushes harder against the loaded boom.", { cap: "Tapered" }),
     "strict-hold-side": preset("Strict cap + hold side", "Prefer the current boom side when backing close to headwind.", { cap: "Strict", side: "HoldBacking" }),
     "strict-retained-side": preset("Strict cap + retained side", "Keep the chosen side while backing until only the other side can drive astern.", { cap: "Strict", side: "RetainBacking" }),
-    simple: preset("Simple · live game", "Hold the boom on the centerline at neutral. Turn intent directly sets rudder angle.", { drive: "Simple" }),
     force: preset("Force trim", "Choose a reachable trim for the requested forward or reverse force.", { drive: "ForceTrim" }),
     feather: preset("Feather at neutral", "Actively hold the closest wind-aligned trim at neutral.", { drive: "Feather" }),
     release: preset("Release at neutral", "Interpolate from the free boom angle within the rig limits.", { drive: "Release" }),
