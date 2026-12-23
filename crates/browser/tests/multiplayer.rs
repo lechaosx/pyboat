@@ -318,6 +318,29 @@ fn wrecks_that_founder_in_view_sink_for_the_players_who_saw_them_afloat() {
     client.take_inputs(10.0);
     assert!(foundering(&client).is_empty());
 
+    let mut client = joined();
+    client.accept(snapshot(
+        1,
+        vec![boat("player-1", 0.0), wreck("foundering", 10.0)],
+    ));
+    client.accept(snapshot(2, vec![boat("player-1", 0.0)]));
+    let mut moved_m = || {
+        let bow_m = |client: &MultiplayerClient| {
+            let scenes = client.scenes();
+            let sinking = scenes.iter().find(|scene| !scene.is_local);
+            sinking.unwrap().hull_m[0]
+        };
+        let before = bow_m(&client);
+        client.take_inputs(1.0);
+        bow_m(&client).distance(before)
+    };
+    let first_m = moved_m();
+    let later_m = (0..4).map(|_| moved_m()).last().unwrap();
+    assert!(
+        first_m > 0.0 && later_m < 0.1 * first_m,
+        "a sinking wreck stops: {first_m} m in its first second, {later_m} m in its fifth"
+    );
+
     let mut late = joined();
     late.accept(snapshot(3, vec![boat("player-1", 0.0)]));
     assert!(foundering(&late).is_empty());
