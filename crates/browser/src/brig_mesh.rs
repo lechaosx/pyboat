@@ -4,7 +4,7 @@ use game::{Waterplane, brig};
 use rapier2d_f64::glamx::{Rot2 as Rotation, Vec2 as Vector, Vec3};
 use rapier2d_f64::prelude::Vector as PhysicsVector;
 
-use super::{SpriteBatch, Vertex};
+use super::{AFLOAT, SpriteBatch, Vertex};
 use crate::{
     BOAT_IMAGES, ClothPose, DrawnBoatPose, PlaygroundBoat, Windsock,
     boat_asset::{drawn_hull_pose, rope},
@@ -88,6 +88,7 @@ impl Mesh {
             position: [point.x, point.y, self.pose.sheer_m + height_m],
             color: [uv.x, uv.y, -shade],
             coverage_or_projected_sheer_m: coverage,
+            foundering: AFLOAT,
         });
     }
 

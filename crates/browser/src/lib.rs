@@ -119,6 +119,8 @@ pub const VISION_SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/vision.w
 mod web;
 
 pub const DEFAULT_VIEW_HEIGHT_M: f32 = 15.0;
+/// How long a foundering wreck takes to go under, mast and all.
+pub const FOUNDERING_SECONDS: f64 = 6.0;
 
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) const MAX_SERVER_MESSAGE_BYTES: usize = 32 * 1024;
@@ -540,6 +542,8 @@ pub struct BoatScene {
     pub is_local: bool,
     pub recently_damaged: bool,
     pub wreck: bool,
+    /// How long the wreck has been going under; zero afloat.
+    pub foundering_seconds: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -564,6 +568,13 @@ struct PredictedBoat {
     index: usize,
     intent: MotionIntent,
     wreck: bool,
+}
+
+/// A wreck that has left the match, whose sinking only this client draws.
+struct FounderingWreck {
+    id: String,
+    motion: BoatMotion,
+    since_seconds: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -602,6 +613,7 @@ pub struct MultiplayerClient {
     time_seconds: f64,
     prediction: SharedSimulation,
     predicted_boats: HashMap<String, PredictedBoat>,
+    foundering_wrecks: Vec<FounderingWreck>,
     corrections: HashMap<String, MotionCorrection>,
     correction_started_at_seconds: f64,
 }
@@ -645,6 +657,7 @@ impl MultiplayerClient {
             time_seconds: 0.0,
             prediction: SharedSimulation::new(),
             predicted_boats: HashMap::new(),
+            foundering_wrecks: Vec::new(),
             corrections: HashMap::new(),
             correction_started_at_seconds: 0.0,
         }
@@ -704,6 +717,7 @@ impl MultiplayerClient {
                     .iter()
                     .map(|snapshot| snapshot.id.clone())
                     .collect::<Vec<_>>();
+                self.start_foundering(&previous_motion, &visible_player_ids);
                 self.boats.clear();
                 for snapshot in boats {
                     self.boats
@@ -831,6 +845,8 @@ impl MultiplayerClient {
     pub fn take_inputs(&mut self, elapsed_seconds: f64) -> Vec<ClientMessage> {
         let elapsed_seconds = elapsed_seconds.max(0.0);
         self.time_seconds += elapsed_seconds;
+        self.foundering_wrecks
+            .retain(|wreck| self.time_seconds - wreck.since_seconds < FOUNDERING_SECONDS);
         self.input_accumulator_seconds += elapsed_seconds.min(MAXIMUM_PREDICTION_SECONDS);
         let local_wreck = self
             .player_id
@@ -915,49 +931,94 @@ impl MultiplayerClient {
                 .cmp(&first_is_local)
                 .then_with(|| first.snapshot.id.cmp(&second.snapshot.id))
         });
-        boats
-            .into_iter()
-            .filter_map(|boat| {
-                self.render_motion(&boat.snapshot.id).map(|mut motion| {
-                    if let Some(world_geometry) = self.world_geometry {
-                        motion.position_m = camera_m
-                            + PhysicsVector::from(world_geometry.minimum_image_displacement_m(
-                                (motion.position_m - camera_m).into(),
-                            ));
-                    }
-                    let mut scene = boat_scene(dinghy_parameters(), motion);
-                    scene.id = Some(boat.snapshot.id.clone());
-                    scene.is_local = self.player_id() == Some(boat.snapshot.id.as_str());
-                    if let Some(match_seed) = self.match_seed {
-                        let sample = procedural_world_environment(
-                            self.world_geometry.unwrap_or_default(),
-                            match_seed,
-                            self.prediction_tick,
-                            motion.position_m.as_vec2(),
-                        );
-                        scene.apparent_wind_velocity_m_s = apparent_flow(
-                            sample.environment.true_wind_velocity_m_s,
-                            motion.velocity_m_s,
-                        )
-                        .as_vec2();
-                        scene.sea = Some(sample.sea);
-                    }
-                    if scene.is_local {
-                        scene.windsock = self.match_seed.map(|_| Windsock {
-                            anchor_m: scene.hull_m[0],
-                            apparent_wind_velocity_m_s: scene.apparent_wind_velocity_m_s,
-                        });
-                    }
-                    scene.recently_damaged = !boat.snapshot.wreck
-                        && boat.snapshot.last_hit_tick.is_some_and(|last_hit_tick| {
-                            self.tick
-                                .is_some_and(|tick| tick.saturating_sub(last_hit_tick) <= 6)
-                        });
-                    scene.wreck = boat.snapshot.wreck;
-                    scene
-                })
+        let floating = boats.into_iter().filter_map(|boat| {
+            self.render_motion(&boat.snapshot.id).map(|motion| {
+                let mut scene = self.scene_at(camera_m, &boat.snapshot.id, motion);
+                scene.is_local = self.player_id() == Some(boat.snapshot.id.as_str());
+                if scene.is_local {
+                    scene.windsock = self.match_seed.map(|_| Windsock {
+                        anchor_m: scene.hull_m[0],
+                        apparent_wind_velocity_m_s: scene.apparent_wind_velocity_m_s,
+                    });
+                }
+                scene.recently_damaged = !boat.snapshot.wreck
+                    && boat.snapshot.last_hit_tick.is_some_and(|last_hit_tick| {
+                        self.tick
+                            .is_some_and(|tick| tick.saturating_sub(last_hit_tick) <= 6)
+                    });
+                scene.wreck = boat.snapshot.wreck;
+                scene
             })
-            .collect()
+        });
+        let foundering = self.foundering_wrecks.iter().map(|wreck| {
+            let seconds = self.time_seconds - wreck.since_seconds;
+            let mut motion = wreck.motion;
+            motion.position_m += motion.velocity_m_s * seconds;
+            let mut scene = self.scene_at(camera_m, &wreck.id, motion);
+            scene.wreck = true;
+            scene.foundering_seconds = seconds as f32;
+            scene
+        });
+        floating.chain(foundering).collect()
+    }
+
+    fn scene_at(&self, camera_m: PhysicsVector, id: &str, mut motion: BoatMotion) -> BoatScene {
+        if let Some(world_geometry) = self.world_geometry {
+            motion.position_m = camera_m
+                + PhysicsVector::from(
+                    world_geometry
+                        .minimum_image_displacement_m((motion.position_m - camera_m).into()),
+                );
+        }
+        let mut scene = boat_scene(dinghy_parameters(), motion);
+        scene.id = Some(id.to_owned());
+        if let Some(match_seed) = self.match_seed {
+            let sample = procedural_world_environment(
+                self.world_geometry.unwrap_or_default(),
+                match_seed,
+                self.prediction_tick,
+                motion.position_m.as_vec2(),
+            );
+            scene.apparent_wind_velocity_m_s = apparent_flow(
+                sample.environment.true_wind_velocity_m_s,
+                motion.velocity_m_s,
+            )
+            .as_vec2();
+            scene.sea = Some(sample.sea);
+        }
+        scene
+    }
+
+    /// Starts sinking each wreck that `visible_player_ids` no longer holds
+    /// though it lay within the view radius the server was told, where only
+    /// foundering takes a wreck out of the match.
+    fn start_foundering(
+        &mut self,
+        previous_motion: &HashMap<String, BoatMotion>,
+        visible_player_ids: &[String],
+    ) {
+        self.foundering_wrecks
+            .retain(|wreck| !visible_player_ids.contains(&wreck.id));
+        let Some(radius_m) = self.sent_viewport_radius_m else {
+            return;
+        };
+        let world_geometry = self.world_geometry.unwrap_or_default();
+        for (id, &motion) in previous_motion {
+            let offset_m =
+                PhysicsVector::from(world_geometry.minimum_image_displacement_m(
+                    (motion.position_m - self.spectator_focus_m).into(),
+                ));
+            if self.boats[id].snapshot.wreck
+                && !visible_player_ids.contains(id)
+                && offset_m.length() < f64::from(radius_m)
+            {
+                self.foundering_wrecks.push(FounderingWreck {
+                    id: id.clone(),
+                    motion,
+                    since_seconds: self.time_seconds,
+                });
+            }
+        }
     }
 
     fn local_motion(&self) -> Option<BoatMotion> {
@@ -1332,6 +1393,7 @@ pub fn boat_scene(parameters: BoatParameters, motion: BoatMotion) -> BoatScene {
         is_local: false,
         recently_damaged: false,
         wreck: false,
+        foundering_seconds: 0.0,
     }
 }
 

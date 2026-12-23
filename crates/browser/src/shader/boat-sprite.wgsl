@@ -16,6 +16,7 @@ struct BoatVertexInput {
     @location(0) position_m: vec3<f32>,
     @location(1) color: vec3<f32>,
     @location(2) coverage_or_projected_sheer_m: f32,
+    @location(3) foundering: vec2<f32>,
 };
 
 struct BoatSpriteOutput {
@@ -29,6 +30,8 @@ struct BoatSpriteOutput {
     @location(3) @interpolate(linear) view_offset_m: vec2<f32>,
     @location(4) @interpolate(linear) projected_sheer_m: f32,
     @location(5) world_position_m: vec3<f32>,
+    // The share of a foundering wreck still drawn; above one afloat.
+    @location(6) @interpolate(flat) remaining: f32,
 };
 
 // Projection and lighting retain the full view's coordinates when the boat
@@ -60,14 +63,15 @@ fn vertex_boat_sprite(input: BoatVertexInput) -> BoatSpriteOutput {
         css_view_height_px,
     );
     output.world_position_m = point;
+    output.remaining = input.foundering.y;
     return output;
 }
 
 // Looking straight down, the camera sees a higher point on any eye ray
-// before a lower one, so a fragment is hidden where the surface the scene
-// shows through it stands higher. The occlusion edge has the scene's
-// resolution.
-fn hidden_by_surface(input: BoatSpriteOutput) -> bool {
+// before a lower one, so a fragment lies behind the surface the scene shows
+// through it by the depth this returns, where positive. The occlusion edge
+// has the scene's resolution.
+fn depth_below_surface_m(input: BoatSpriteOutput) -> f32 {
     let view = vec2<f32>(0.5) + vec2<f32>(1.0, -1.0) * input.view_offset_m / scene.camera_and_view_m.zw;
     let size = vec2<i32>(textureDimensions(surface_height));
     let texel = clamp(vec2<i32>(floor(view * vec2<f32>(size))), vec2<i32>(0), size - 1);
@@ -75,7 +79,18 @@ fn hidden_by_surface(input: BoatSpriteOutput) -> bool {
     if input.color.z >= 0.0 {
         height_m = input.projected_sheer_m / (1.0 + input.projected_sheer_m / scene.drone_camera.x);
     }
-    return textureLoad(surface_height, texel, 0).r > height_m;
+    return textureLoad(surface_height, texel, 0).r - height_m;
+}
+
+// The share of a wreck's light that `depth_m` of water leaves on the way down
+// to it and back up, for white in each channel.
+// Compromises: laid over the finished water, the wreck also dims the sky's
+// reflection above it; and the water holds none of the sediment that waves
+// stir near a coast.
+fn wreck_light_through_water(depth_m: f32) -> vec3<f32> {
+    let attenuation = water_optics(SEAWATER_OPTICS).attenuation;
+    let per_m = WATER_BANDS_TO_RGB_LOW * attenuation.low + WATER_BANDS_TO_RGB_HIGH * attenuation.high;
+    return exp(-per_m * depth_m * (1.0 / WATER_DIFFUSE_COSINE + 1.0));
 }
 
 fn boat_illumination(input: BoatSpriteOutput, normal: vec3<f32>) -> vec3<f32> {
@@ -157,7 +172,9 @@ fn shade_boat_sprite(
     let flame = input.color.z < -2.5;
     let texel = select(paint, vec4<f32>(0.12, 0.10, 0.08, 1.0), fixture);
     if flame && dot(input.color.xy, input.color.xy) > 1.0 { discard; }
-    if hidden_by_surface(input) {
+    let depth_m = depth_below_surface_m(input);
+    let foundering = input.remaining <= 1.0;
+    if depth_m > 0.0 && !foundering {
         discard;
     }
     if IS_SAIL && input.position.z != textureLoad(sail_depth, vec2<i32>(input.position.xy), i32(sample_index)) {
@@ -187,11 +204,18 @@ fn shade_boat_sprite(
     } else {
         stimulus = color * boat_illumination(input, normal);
     }
+    var opacity = 1.0;
+    if foundering {
+        let through_water = wreck_light_through_water(max(depth_m, 0.0));
+        // Blue carries farthest, so the others' further loss tints the wreck.
+        opacity = through_water.b * input.remaining;
+        stimulus *= through_water / through_water.b;
+    }
     if VISION_INTERMEDIATE {
-        boat_vision_auxiliary = vision_auxiliary(stimulus, 1.0);
+        boat_vision_auxiliary = opacity * vision_auxiliary(stimulus, 1.0);
     }
     var output: BoatFragment;
-    output.color = vec4<f32>(encode_display_color(tone_map_scene_color(
+    output.color = opacity * vec4<f32>(encode_display_color(tone_map_scene_color(
         stimulus, adaptation, input.css_position_px,
     )), 1.0);
     // Alpha describes filtered silhouette coverage. Retained samples are opaque;

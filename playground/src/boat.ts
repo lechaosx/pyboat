@@ -297,8 +297,9 @@ export class BoatPass {
     this.shadowInput = device.createBindGroup({ layout: shadowLayout, entries: [{ binding: 0, resource: { buffer: this.shadowProjections, size: 64 } }] });
     this.shadowPipeline = device.createRenderPipeline({
       layout: device.createPipelineLayout({ bindGroupLayouts: [shadowLayout, this.imageLayout] }),
-      vertex: { module: shadowShader, entryPoint: "vertex", buffers: [{ arrayStride: 28, attributes: [
+      vertex: { module: shadowShader, entryPoint: "vertex", buffers: [{ arrayStride: 36, attributes: [
         { shaderLocation: 0, offset: 0, format: "float32x3" }, { shaderLocation: 1, offset: 12, format: "float32x3" }, { shaderLocation: 2, offset: 24, format: "float32" },
+        { shaderLocation: 3, offset: 28, format: "float32x2" },
       ] }] }, fragment: { module: shadowShader, entryPoint: "fragment", targets: [] },
       depthStencil: { format: "depth32float", depthWriteEnabled: true, depthCompare: "less-equal", depthBias: 2, depthBiasSlopeScale: 1 },
     });
@@ -352,8 +353,9 @@ export class BoatPass {
     const layout = this.device.createPipelineLayout({ bindGroupLayouts: [this.sceneLayout, this.imageLayout, this.heightLayout] });
     const pipeline = (sail: boolean, depth: boolean): GPURenderPipeline => this.device.createRenderPipeline({
       layout,
-      vertex: { module: this.shader, entryPoint: "vertex_boat_sprite", buffers: [{ arrayStride: 28, attributes: [
+      vertex: { module: this.shader, entryPoint: "vertex_boat_sprite", buffers: [{ arrayStride: 36, attributes: [
         { shaderLocation: 0, offset: 0, format: "float32x3" }, { shaderLocation: 1, offset: 12, format: "float32x3" }, { shaderLocation: 2, offset: 24, format: "float32" },
+        { shaderLocation: 3, offset: 28, format: "float32x2" },
       ] }] },
       fragment: { module: this.shader, entryPoint: depth ? "fragment_sail_depth" : sail ? (vision ? "fragment_sail_vision" : "fragment_sail") : (vision ? "fragment_boat_vision" : "fragment_boat_sprite"), constants: { IS_SAIL: Number(sail), VISION_INTERMEDIATE: Number(vision) }, targets: depth ? [] : [{ format }, ...(vision ? [{ format: "rg16float" as GPUTextureFormat }] : [])] },
       primitive: { topology: "triangle-list" },
@@ -509,7 +511,7 @@ export class BoatPass {
     let left = size[0]; let top = size[1]; let right = 0; let bottom = 0;
     const mesh = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength);
     const viewWidth = view.height * size[0] / size[1];
-    for (let i = 0; i < vertices.byteLength; i += 28) {
+    for (let i = 0; i < vertices.byteLength; i += 36) {
       const scale = 1 - mesh.getFloat32(i + 8, true) / view.cameraHeight;
       if (scale <= 0) { left = top = 0; [right, bottom] = size; break; }
       const x = (mesh.getFloat32(i, true) / (viewWidth * scale) + 0.5) * size[0];
