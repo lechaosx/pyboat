@@ -31,6 +31,8 @@ export type PanelHost = {
   worldSizeM: number;
   boat: DrivingBoat;
   open(scene: KnownScene): void;
+  /** Goes to the nearest place that meets `condition`, unless a month holds none. */
+  find(condition: string): "found" | "here" | "none";
   link(): string;
   readings(worldTimeSeconds: number, x: number, y: number): Readings;
   /** Day at the prime meridian and the Moon's age, both from 0 to 1. */
@@ -264,6 +266,21 @@ export class Panel {
       });
       return button;
     }));
+    for (const button of element("#find").querySelectorAll("button")) {
+      button.addEventListener("click", () => {
+        this.toast("Searching…");
+        // The search holds up the page, so the message has to be drawn first.
+        requestAnimationFrame(() => setTimeout(() => {
+          const name = button.textContent!.toLowerCase();
+          this.toast({
+            found: `The nearest ${name}`,
+            here: `This is the nearest ${name}`,
+            none: `No ${name} within a month from here`,
+          }[this.host.find(button.value)]);
+          this.sync();
+        }));
+      });
+    }
   }
 
   private offsetDays(): number {

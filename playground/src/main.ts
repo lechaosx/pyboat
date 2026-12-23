@@ -21,6 +21,7 @@ import {
   playground_diagnostic_shader_source,
   playground_direct_scene_shader_source,
   playground_direct_terrain_depth_shader_source,
+  playground_find_place,
   playground_landform_horizon_shader_source,
   playground_occluder_field_shader_source,
   playground_scene_render_size,
@@ -214,6 +215,22 @@ const panel = new Panel({
   worldSizeM,
   boat: drivingBoat,
   open: ({ course, ...place }) => goTo(place, course === undefined ? undefined : { shape: "Dinghy", course }),
+  find: (condition) => {
+    const { seed, cameraX, cameraY, worldTimeSeconds, cameraHeightM } = state;
+    // The finder judges what the view shows. A closer view would pass by a beach
+    // nearby for one far away that fills it; one of kilometres finds nothing or
+    // holds the page for seconds.
+    const view = 240;
+    const place = playground_find_place(parsedSeed(), cameraX, cameraY, view, worldTimeSeconds, condition);
+    if (!place) return "none";
+    const [x, y, time] = [place[0]!, place[1]!, place[2]!];
+    if (x === Math.fround(cameraX) && y === Math.fround(cameraY) && time === worldTimeSeconds) {
+      show(droneCameraShowing(droneCamera(), view));
+      return "here";
+    }
+    goTo({ seed, x, y, view, time, height: cameraHeightM });
+    return "found";
+  },
   link: () => sceneQuery(currentScene(), defaultScene, detailPresets),
   readings: (time, x, y) => readingsAt(worldSizeM, parsedSeed(), ...splitTick(time), x, y),
   phases: (time) => {
