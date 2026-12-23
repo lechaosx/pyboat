@@ -433,7 +433,7 @@ fn the_rain_capable_canopy_covers_the_decks_own_rain() {
     let calibration = whole_world("lighting_weather_wetness_calibration", &weather_clocks());
     for (weather, calibration) in weather.iter().zip(&calibration) {
         for (wetness, deck) in weather.iter().zip(calibration) {
-            let capable = srgb_channel_to_linear(wetness[1]);
+            let capable = srgb_channel_to_linear(wetness[2]);
             rain_capable += capable;
             if deck[2] > 127 {
                 over_deck_rain += capable;
@@ -450,6 +450,29 @@ fn the_rain_capable_canopy_covers_the_decks_own_rain() {
         over_deck_rain >= 0.5 * deck_raining,
         "the rain-capable canopy covers {} of the deck's own rain",
         over_deck_rain / deck_raining,
+    );
+}
+
+/// The deck's rain wets ground wherever the deck rains and nowhere else.
+#[test]
+fn ground_is_wet_wherever_the_deck_rains() {
+    let (mut raining, mut wet) = (0, 0);
+    let weather = whole_world("lighting_weather_wetness", &weather_clocks());
+    let calibration = whole_world("lighting_weather_wetness_calibration", &weather_clocks());
+    for (weather, calibration) in weather.iter().zip(&calibration) {
+        for (wetness, deck) in weather.iter().zip(calibration) {
+            let wets = wetness[1] > 0;
+            if deck[2] > 127 {
+                raining += 1;
+                wet += usize::from(wets);
+            } else {
+                assert!(!wets, "rain wets ground beyond the deck's rain");
+            }
+        }
+    }
+    assert!(
+        wet as f64 >= 0.99 * f64::from(raining),
+        "{wet} of {raining} points under the deck's rain are wet"
     );
 }
 

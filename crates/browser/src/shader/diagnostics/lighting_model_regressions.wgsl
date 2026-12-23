@@ -517,19 +517,20 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
         // Weather's wet share of ground of luminance 0.3 at the view centre
         // and clock, in red, by column: clear dry air at 20 °C and half its
         // saturation; fog, of total water 5% beyond saturation; a thick deck
-        // of optical depth 40 over the dry air; that deck over fog at -5 °C;
+        // raining at index 0.5 over the dry air; that deck over fog at -5 °C;
         // clear air at nine tenths of saturation; and that air under a full
-        // veil of optical depth 0.5.
+        // veil without rain.
         let initialized = initialize_playground_scene(input);
         var temperatures = array<f32, 6>(20.0, 20.0, 20.0, -5.0, 20.0, 20.0);
         var humidities = array<f32, 6>(0.5, 1.05, 0.5, 1.05, 0.9, 0.9);
-        var canopies = array<vec2<f32>, 6>(
+        // Cloud cover, then the deck's rain index.
+        var decks = array<vec2<f32>, 6>(
             vec2<f32>(0.0),
-            vec2<f32>(0.0),
-            vec2<f32>(1.0, 40.0),
-            vec2<f32>(1.0, 40.0),
             vec2<f32>(0.0),
             vec2<f32>(1.0, 0.5),
+            vec2<f32>(1.0, 0.5),
+            vec2<f32>(0.0),
+            vec2<f32>(1.0, 0.0),
         );
         let case_index = min(u32(input.position.x), 5u);
         let temperature = temperatures[case_index];
@@ -538,14 +539,16 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
             humidities[case_index]
                 * water_vapor_saturation_capacity_g_kg(temperature, SEA_LEVEL_PRESSURE_HPA),
             temperature,
-            RegionalCanopyConditions(canopies[case_index].x, canopies[case_index].y),
+            decks[case_index].x,
+            decks[case_index].y,
             0.3,
         );
         return vec4<f32>(wet, 0.0, 0.0, 1.0);
     }
     if LIGHTING_MODEL_REGRESSION_OUTPUT == 47u {
         // The weather's wet share of ground of luminance 0.3 at each pixel in
-        // red, and the rain-capable share of its canopy in green.
+        // red, what the deck's rain alone wets in green, and the rain-capable
+        // share of its canopy in blue.
         let initialized = initialize_playground_scene(input);
         let atmosphere = initialized.atmosphere;
         let canopy = regional_canopy_conditions(surface_cloud_weather);
@@ -557,17 +560,24 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
             initialized.input.world_position_m,
             atmosphere.water_vapor_g_kg,
             air_temperature_c,
-            canopy,
+            canopy.sky_fraction,
+            deck_rain_index(surface_position_m, atmosphere),
             0.3,
         );
-        let rain_capable = weather_wet_share(
+        let raining = weather_wet_share(
             initialized.input.world_position_m,
             0.0,
             20.0,
-            canopy,
+            canopy.sky_fraction,
+            deck_rain_index(surface_position_m, atmosphere),
             0.3,
         );
-        return vec4<f32>(wet, rain_capable, 0.0, 1.0);
+        return vec4<f32>(
+            wet,
+            raining,
+            rain_capable_share(canopy.sky_fraction, canopy.mean_optical_thickness),
+            1.0,
+        );
     }
     if LIGHTING_MODEL_REGRESSION_OUTPUT == 48u {
         // The seabed's mobility, as 65535 times the share in 16 bits, its

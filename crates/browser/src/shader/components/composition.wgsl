@@ -231,6 +231,7 @@ struct GroundWeather {
     total_water_g_kg: f32,
     wave_height_m: f32,
     wave_peak_wavelength_m: f32,
+    deck_rain_index: f32,
 };
 
 fn ground_weather(
@@ -253,6 +254,7 @@ fn ground_weather(
         atmosphere.water_vapor_g_kg,
         combined_sea_height_m(sea, swell, OCEAN_FLOOR_DEPTH_M),
         combined_peak_wavelength_m(sea, swell),
+        deck_rain_index(position_m, atmosphere),
     );
 }
 
@@ -293,7 +295,8 @@ fn ground_wet_share(
         position_m,
         weather.total_water_g_kg,
         weather.air_temperature_c,
-        regional_canopy_conditions(surface_cloud_weather),
+        regional_canopy_conditions(surface_cloud_weather).sky_fraction,
+        weather.deck_rain_index,
         albedo,
     );
     return 1.0 - (1.0 - tidal) * (1.0 - present);
@@ -308,10 +311,7 @@ fn ground_wet_share(
 // the whole world at 128 by 128 points and eight clocks 3.37 days apart from
 // 37 s, as `lighting_weather_wetness_calibration` and
 // `lighting_weather_wetness` show them; the canopy then covers 0.72 to 0.84
-// of that rain. Compromise: rain from the finer bands' lift, beyond the decks,
-// wets no ground. Compromise: the proxy reads the whole canopy, the boundary
-// layer's waterless stratus included, since reading the deck apart from it
-// costs the scene shader registers.
+// of that rain.
 const RAIN_CAPABLE_OPTICAL_DEPTH: f32 = 18.0;
 const THICK_CLOUD_OPTICAL_DEPTH: f32 = 23.0;
 
@@ -338,12 +338,17 @@ const CLEAR_NIGHT_COOLING_W_M2: f32 = 60.0;
 // below the 0.8 mm the night's energy allows (Monteith 1957, via Jacobs et al.).
 const NIGHT_DEW_MM: f32 = 0.2;
 
+// How long the deck has rained on a place at its present rate. A named
+// estimate: decks follow pressure systems, which take hours to pass.
+const DECK_RAIN_HOURS: f32 = 6.0;
+
 // The share of wettable ground that the present weather wets, of linear
 // luminance `albedo`, under air of `total_water_g_kg` at `air_temperature_c`
-// and the regional `canopy`: where the surface air condenses, as the cloud
-// scheme's cover at no lift; where the canopy is thick enough to rain; and
-// where dew forms, which the weather's clear-sky cooling of the ground below
-// the air allows. Each night condenses onto the dew the day left, saturating
+// and cloud over `sky_fraction` of the sky, whose deck rains at
+// `deck_rain_index`: where the surface air condenses, as the cloud scheme's
+// cover at no lift; where the deck's rain, its drops falling at random, has
+// filled the ground's surface; and where dew forms, which the weather's
+// clear-sky cooling of the ground below the air allows. Each night condenses onto the dew the day left, saturating
 // toward a night's dew, and each day's clear-sky sunlight evaporates what the
 // night left. The days and nights repeat the present one's, so at sunrise
 // there is the dew at which a night's condensing and a day's drying balance:
@@ -351,21 +356,24 @@ const NIGHT_DEW_MM: f32 = 0.2;
 // it outlasts the day. Dew so changes continuously through sunrise and sunset
 // and with the length of day, polar night holds a night's dew and polar day
 // none. Only liquid water darkens. Compromises:
-// the present weather stands in for the night's in dew; wind leaves the
-// ground's cooling unchanged; every night condenses toward one typical depth
+// the present weather stands in for the night's in dew and for the past hours'
+// in rain; rain from the finer bands' lift, beyond the decks, wets no ground;
+// wind leaves the ground's cooling unchanged; every night condenses toward one typical depth
 // of dew; and frost, which brightens ground, is left out.
 fn weather_wet_share(
     position_m: vec2<f32>,
     total_water_g_kg: f32,
     air_temperature_c: f32,
-    canopy: RegionalCanopyConditions,
+    sky_fraction: f32,
+    deck_rain_index: f32,
     albedo: f32,
 ) -> f32 {
     let condensing = low_cloud(total_water_g_kg, air_temperature_c, 0.0).x;
-    let rain_capable = rain_capable_share(canopy.sky_fraction, canopy.mean_optical_thickness);
+    let raining = 1.0
+        - exp(-DECK_RAIN_HOURS * rain_rate_mm_h(deck_rain_index) / WET_SURFACE_WATER_MM);
     let dewy = low_cloud(
         total_water_g_kg,
-        air_temperature_c - CLEAR_NIGHT_SURFACE_COOLING_C * (1.0 - canopy.sky_fraction),
+        air_temperature_c - CLEAR_NIGHT_SURFACE_COOLING_C * (1.0 - sky_fraction),
         0.0,
     ).x;
     var dew = 0.0;
@@ -407,7 +415,7 @@ fn weather_wet_share(
         dew = select(0.0, dewy * remaining, dewy > 0.0);
     }
     let liquid = liquid_precipitation_share(air_temperature_c);
-    return liquid * (1.0 - (1.0 - condensing) * (1.0 - rain_capable) * (1.0 - dew));
+    return liquid * (1.0 - (1.0 - condensing) * (1.0 - raining) * (1.0 - dew));
 }
 
 // Hazen's capillary rise C / (e D₁₀), with C = 0.3 cm², mid-range of the

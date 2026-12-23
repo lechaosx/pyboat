@@ -33,6 +33,10 @@ fn surface_gust_velocity_m_s(position_m: vec2<f32>, resolved_m_s: vec2<f32>) -> 
     return surface_gust_velocity_m_s_from_environment_fields(position_m);
 }
 
+fn deck_rain_index(position_m: vec2<f32>, atmosphere: SurfaceAtmosphereSample) -> f32 {
+    return deck_rain_index_from_environment_fields(position_m);
+}
+
 struct BakedSurfaceCell {
     valid: bool,
     lower: vec2<u32>,

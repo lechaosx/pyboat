@@ -31,7 +31,7 @@ fn generate_environment_fields(
                     resolved_surface_wind_m_s_from_pressure(position_m, sample.atmosphere.pressure),
                     upper_wind_m_s_from_atmosphere(position_m, field.atmosphere),
                 ),
-                0.0,
+                sample.deck.z,
                 0.0,
             ),
         );
