@@ -13,6 +13,8 @@ struct VertexOutput {
     @location(3) css_position_px: vec2<f32>,
     // The metres a pixel spans at sea level.
     @location(4) @interpolate(flat) pixel_footprint_m: f32,
+    // 1, or 0 in the adapting field's picture, to which its pass adds the veil.
+    @location(5) @interpolate(flat) veiled: f32,
 };
 
 // The quad's second instance draws the picture the adapting field takes the
@@ -32,9 +34,11 @@ fn vertex(input: VertexInput, @builtin(instance_index) instance: u32) -> VertexO
         css_view_height_px,
     );
     output.pixel_footprint_m = scene.world_phases_and_pixel_footprint_m.w;
+    output.veiled = 1.0;
     if instance == 1u {
         output.pixel_footprint_m =
             max(scene.camera_and_view_m.z, scene.camera_and_view_m.w) / f32(ILLUMINATION_TEXELS);
+        output.veiled = 0.0;
     }
     return output;
 }

@@ -35,12 +35,9 @@ fn adapting_light(light: vec3<f32>) -> vec4<f32> {
     );
 }
 
-// The eye's adaptation at `css_position_px`, to the field there.
-fn field_texel(texel: vec2<u32>, state: bool) -> vec4<f32> {
-    return textureLoad(adapting_field, texel + vec2<u32>(select(0u, ADAPTING_FIELD_TEXELS, state), 0u), 0);
-}
-
-fn field_adaptation(css_position_px: vec2<f32>) -> EyeAdaptation {
+// The adapting field's `part` at `css_position_px`: 0 is the view's reflectance
+// and the adapting white, 1 the eye's state, 2 the air's veil.
+fn sampled_field(css_position_px: vec2<f32>, part: u32) -> vec4<f32> {
     let css_view_height_px = scene.css_view_height_px;
     let css_view_px = vec2<f32>(
         css_view_height_px * scene.camera_and_view_m.z / scene.camera_and_view_m.w,
@@ -55,23 +52,30 @@ fn field_adaptation(css_position_px: vec2<f32>) -> EyeAdaptation {
     let origin = vec2<u32>(texel);
     let next = min(origin + 1u, vec2<u32>(last));
     let blend = texel - vec2<f32>(origin);
-    let field = mix(
+    let corner = vec2<u32>(part * ADAPTING_FIELD_TEXELS, 0u);
+    return mix(
         mix(
-            field_texel(origin, false),
-            field_texel(vec2<u32>(next.x, origin.y), false),
+            textureLoad(adapting_field, corner + origin, 0),
+            textureLoad(adapting_field, corner + vec2<u32>(next.x, origin.y), 0),
             blend.x,
         ),
         mix(
-            field_texel(vec2<u32>(origin.x, next.y), false),
-            field_texel(next, false),
+            textureLoad(adapting_field, corner + vec2<u32>(origin.x, next.y), 0),
+            textureLoad(adapting_field, corner + next, 0),
             blend.x,
         ),
         blend.y,
     );
-    let state = mix(
-        mix(field_texel(origin, true), field_texel(vec2<u32>(next.x, origin.y), true), blend.x),
-        mix(field_texel(vec2<u32>(origin.x, next.y), true), field_texel(next, true), blend.x),
-        blend.y,
-    );
-    return EyeAdaptation(field.gba, field.r, state);
+}
+
+// The eye's adaptation at `css_position_px`, to the field there.
+fn field_adaptation(css_position_px: vec2<f32>) -> EyeAdaptation {
+    let field = sampled_field(css_position_px, 0u);
+    return EyeAdaptation(field.gba, field.r, sampled_field(css_position_px, 1u));
+}
+
+// `color` at sea level as the camera sees it at `css_position_px`.
+fn seen_through_air(color: vec3<f32>, css_position_px: vec2<f32>) -> vec3<f32> {
+    let veil = sampled_field(css_position_px, 2u);
+    return color * veil.a + veil.rgb;
 }

@@ -485,6 +485,7 @@ function createPlaygroundPipeline(
   format?: GPUTextureFormat,
 ): Promise<GPURenderPipeline> {
   const vision = entryPoint === "fragment_playground_vision" || entryPoint === "fragment_vision";
+  const illumination = entryPoint.endsWith("_illumination");
   const writesSurface = vision || entryPoint === "fragment_playground_scene" || entryPoint === "fragment";
   return device.createRenderPipelineAsync({
     layout: entryPoint === "fragment_playground_startup" ? "auto" : scenePipelineLayout,
@@ -508,7 +509,7 @@ function createPlaygroundPipeline(
         entryPoint === "fragment_playground_scene"
           || entryPoint === "fragment_playground_startup"
           || entryPoint === "fragment"
-      ) ? "rgba16float" : sdrViewFormat) }, ...(writesSurface ? [{ format: "r16float" as GPUTextureFormat }, { format: "rg16float" as GPUTextureFormat }] : [])],
+      ) ? "rgba16float" : sdrViewFormat) }, ...(writesSurface ? [{ format: "r16float" as GPUTextureFormat }, { format: "rg16float" as GPUTextureFormat }] : []), ...(illumination ? [{ format: "rgba32float" as GPUTextureFormat }] : [])],
     },
     primitive: { topology: "triangle-list" },
   }).then((pipeline) => {
@@ -608,6 +609,11 @@ const illuminationView = device.createTexture({
   format: "rgba32float",
   usage: 0x10 | 0x04,
 }).createView();
+const illuminationAirView = device.createTexture({
+  size: [illuminationTexels!, illuminationTexels!],
+  format: "rgba32float",
+  usage: 0x10 | 0x04,
+}).createView();
 // The targets of the picture that the scene's own pipeline draws at the
 // illumination's texels: its colour in either format, height and luminance.
 const pictureView = (format: GPUTextureFormat, usage = 0x10) => device.createTexture({
@@ -619,14 +625,14 @@ const pictureColorViews = { vision: pictureView("rgba16float"), display: picture
 const pictureSurfaceView = pictureView("r16float");
 const pictureLuminanceView = pictureView("rg16float", 0x10 | 0x04);
 const adaptingField = device.createTexture({
-  size: [2 * adaptingFieldTexels!, adaptingFieldTexels!],
+  size: [3 * adaptingFieldTexels!, adaptingFieldTexels!],
   format: "rgba32float",
   usage: 0x10 | 0x04 | 0x01,
 });
 const adaptingFieldView = adaptingField.createView();
 let visionPass: VisionPass | undefined;
 const previousAdaptingField = device.createTexture({
-  size: [2 * adaptingFieldTexels!, adaptingFieldTexels!],
+  size: [3 * adaptingFieldTexels!, adaptingFieldTexels!],
   format: "rgba32float",
   usage: 0x04 | 0x02,
 });
@@ -652,6 +658,7 @@ const adaptingFieldBindGroups = [
       { binding: 0, resource: illuminationView },
       { binding: 1, resource: previousAdaptingField.createView() },
       { binding: 2, resource: pictureLuminanceView },
+      { binding: 3, resource: illuminationAirView },
     ],
   }),
 ];
@@ -1436,7 +1443,7 @@ function renderFrame(): Promise<void> {
   const illumination = renderResources.illumination;
   if (illumination) {
     for (const [pipeline, views, instance] of [
-      [illumination, [illuminationView], 0],
+      [illumination, [illuminationView, illuminationAirView], 0],
       [
         renderResources.pipeline,
         [wholeViewVision ? pictureColorViews.vision : pictureColorViews.display, pictureSurfaceView, pictureLuminanceView],
@@ -1469,7 +1476,7 @@ function renderFrame(): Promise<void> {
     encoder.copyTextureToTexture(
       { texture: adaptingField },
       { texture: previousAdaptingField },
-      [2 * adaptingFieldTexels!, adaptingFieldTexels!],
+      [3 * adaptingFieldTexels!, adaptingFieldTexels!],
     );
   }
   const canvasTexture = context.getCurrentTexture();

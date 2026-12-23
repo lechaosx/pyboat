@@ -92,6 +92,15 @@ fn water_material_color_visibility() -> vec3<f32> {
     return vec3<f32>(playground.water_material_color_visibility.xyz);
 }
 
+// Material colours hidden in the lab show black, so hiding any clears the air.
+fn air_visibility() -> f32 {
+    return f32(
+        all(playground.land_material_color_visibility == vec4<u32>(1u))
+            && all(playground.solid_material_color_visibility == vec4<u32>(1u))
+            && all(playground.water_material_color_visibility.xyz == vec3<u32>(1u)),
+    );
+}
+
 fn initialize_playground_weather() {
     surface_cloud_weather = cloud_weather_at(surface_position_m);
 }
