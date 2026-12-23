@@ -3,61 +3,112 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Pyboat World Lab</title>
+    <meta name="theme-color" content="#101e2a" />
+    <title>Playground · Under sail</title>
   </head>
   <body>
     <main>
-        <div class="render-view">
-          <canvas id="preview" aria-label="Procedural world preview"></canvas>
-          <div class="scale-bar" aria-label="Map scale">
-            <div id="scale-line"><span></span><span></span><span></span><span></span></div>
-            <div class="scale-labels"><span>0</span><span id="scale-label">200 m</span></div>
+      <div class="view">
+        <canvas id="preview" aria-busy="true" aria-label="The sea around the chosen place"></canvas>
+        <p id="status" class="box" role="status">Starting WebGPU…</p>
+        <button id="show" class="chip" type="button" hidden>Show controls</button>
+        <div id="cost" hidden>
+          <button id="cost-open" class="chip" type="button" aria-expanded="false" aria-controls="cost-details">Cost</button>
+          <div id="cost-details" class="box" hidden>
+            <div id="cost-rows" class="readings"></div>
+            <p id="cost-note" class="hint"></p>
           </div>
         </div>
-
-        <aside class="lab-panel">
-          <header class="panel-header">
-            <p>Procedural world / lab</p>
-            <h1>Environment controls</h1>
-            <span>Tune and inspect the rendered world.</span>
-            <span id="status" role="status">Starting WebGPU…</span>
-          </header>
-          <div class="panel-content">
-            <section class="panel-section">
-              <div class="panel-section-heading">
-                <h2>Known scenes</h2>
-                <button id="copy-link" type="button">Copy link</button>
-              </div>
-              <div id="scenes"></div>
-            </section>
-            <section class="panel-section">
-              <h2>Time</h2>
-              <section id="time-toolbar" aria-label="Time controls"></section>
-            </section>
-            <section class="panel-section">
-              <h2>World</h2>
-              <section id="world-toolbar" aria-label="World controls"></section>
-            </section>
-            <section class="panel-section">
-              <div class="panel-section-heading">
-                <h2>Scene</h2>
-                <button id="reset-tuning" type="button">Reset</button>
-              </div>
-              <div id="tuning-controls"></div>
-            </section>
-            <section class="panel-section">
-              <h2>Diagnostics</h2>
-              <div id="controls"></div>
-              <section id="diagnostic-toolbar" aria-label="View-center diagnostics"></section>
-            </section>
+        <section id="clock" class="box" aria-label="Time">
+          <button id="play" type="button" aria-label="Pause" title="P"></button>
+          <select id="speed" aria-label="Speed of time"><option value="1">Real time</option><option value="60">1 min a second</option><option value="600">10 min a second</option><option value="3600">1 hour a second</option></select>
+          <div class="track">
+            <div class="label"><b id="time-of-day"></b><span id="sun-height"></span></div>
+            <div class="bar" id="day-bar"><input id="day-minutes" type="range" min="0" max="1439" step="1" aria-label="Local time" /></div>
           </div>
-        </aside>
-        <div id="sidebar-resizer" role="separator" aria-label="Resize control panel" aria-orientation="vertical" aria-valuemin="288" tabindex="0"></div>
+          <button id="date" class="quiet" type="button" aria-expanded="false">Date</button>
+          <div class="track year">
+            <div class="label"><b id="day-of-year"></b><span class="events"><button id="blood-moon" type="button">Blood moon</button> <button id="solar-eclipse" type="button">Solar eclipse</button></span><span id="moon"></span></div>
+            <div class="bar" id="year-bar"><input id="year-day" type="range" min="1" max="365" step="1" aria-label="Day of the year" /></div>
+          </div>
+        </section>
+        <div id="scale" class="chip" aria-label="Map scale">
+          <div id="scale-line"><span></span><span></span><span></span><span></span></div>
+          <div class="scale-labels"><span>0</span><span id="scale-label">200 m</span></div>
+        </div>
+      </div>
+
+      <aside id="panel" class="box" aria-label="Controls">
+        <header>
+          <h1>Playground</h1>
+          <button class="copy-link" type="button">Copy link</button>
+          <button id="hide" class="quiet" type="button" title="H">Hide</button>
+        </header>
+        <section id="scene">
+          <h2>Scene</h2>
+          <div id="scenes"></div>
+          <button class="copy-link narrow-only" type="button">Copy a link to this scene</button>
+        </section>
+        <section id="sail"></section>
+        <section id="look">
+          <h2>Look</h2>
+          <div id="quality" class="segments" role="group" aria-label="Visual detail"><button type="button" value="low">Low</button><button type="button" value="medium">Medium</button><button type="button" value="high">High</button></div>
+        </section>
+        <section id="more">
+          <h2>More</h2>
+          <details>
+            <summary>Graphics options</summary>
+            <div>
+              <div class="field"><label for="waves">Waves</label><select id="waves"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></div>
+              <div class="field"><label for="material">Ground</label><select id="material"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></div>
+              <div class="field"><label for="caustics">Caustics</label><select id="caustics"><option value="off">Off</option><option value="soft">Soft</option><option value="detailed">Detailed</option></select></div>
+              <div class="field"><label for="render-scale">Resolution</label><select id="render-scale"><option value="0.5">50% of output</option><option value="0.75">75% of output</option><option value="1">100% of output</option></select></div>
+              <div class="field"><label for="fps">Frame limit</label><select id="fps"><option value="30">30 FPS</option><option value="60">60 FPS</option><option value="120">120 FPS</option><option value="0">Unlimited</option></select></div>
+              <label class="check"><input id="auto-resolution" type="checkbox" />Lower resolution when slow</label>
+            </div>
+          </details>
+          <details>
+            <summary>Camera</summary>
+            <div>
+              <div class="field"><label for="view-height">Sea shown, m</label><input id="view-height" type="number" min="0.1" step="any" /></div>
+              <div class="field"><label for="camera-height">Height, m</label><input id="camera-height" type="number" min="1" step="any" /></div>
+              <button id="game-camera" type="button">Back to the game’s view</button>
+              <p class="hint">Zoom with the wheel or two fingers. With Shift the wheel moves the camera up or down.</p>
+            </div>
+          </details>
+          <details>
+            <summary>World</summary>
+            <div>
+              <div class="field"><label for="seed">Seed</label><input id="seed" type="text" autocomplete="off" spellcheck="false" /></div>
+              <div class="field"><label for="place">Place, m</label><input id="place" type="text" autocomplete="off" title="East, north" /></div>
+              <button id="another-world" type="button">Another world</button>
+            </div>
+          </details>
+          <details>
+            <summary>Maps of the causes</summary>
+            <div><select id="diagnostic" aria-label="Map"></select></div>
+          </details>
+          <details id="readings-details">
+            <summary>Readings at the centre</summary>
+            <div id="readings" class="readings"></div>
+          </details>
+          <details>
+            <summary>Renderer checks</summary>
+            <div>
+              <select id="check" aria-label="Renderer check"><option value="none">As in the game</option><option value="direct">Direct version, no stored results</option><option value="grids">Show the coarse grids</option><option value="coverage">Mark lookups outside a grid</option></select>
+              <div id="grid-info" class="hint"></div>
+            </div>
+          </details>
+        </section>
+      </aside>
+      <nav id="tabs" aria-label="Controls"><button type="button" value="scene">Scene</button><button type="button" value="sail">Sail</button><button type="button" value="look">Look</button><button type="button" value="more">More</button></nav>
+      <div id="toast" class="box" role="status" hidden><span id="toast-text"></span><button id="toast-close" type="button">Close</button></div>
     </main>
     <script>
       const status = document.querySelector("#status");
       const reportStartupError = (reason) => {
         const message = reason instanceof Error ? reason.message : String(reason);
+        status.hidden = false;
         status.textContent = `Startup failed: ${message}`;
         status.classList.add("error");
         console.error(reason);

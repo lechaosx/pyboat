@@ -32,7 +32,6 @@ import {
   playground_terrain_elevation_m,
   production_camera_height_m,
   production_scene_shader_source,
-  sample_playground_environment,
   wave_grid_layer,
   sample_playground_view_cloud_state,
   sample_playground_world_geometry,
@@ -57,30 +56,22 @@ import { CloudMotion } from "./cloud-motion";
 import { boundedCanvasDimensions } from "./canvas-dimensions";
 import {
   droneAnchorShiftM,
-  droneCameraAtHeight,
+  droneCameraShowing,
   droneFieldOfViewDegrees,
-  droneFieldOfViewLimitsDegrees,
+  droneViewHeightLimitsM,
   droneViewHeightM,
   droneViewScaleM,
-  wheeledDroneCamera,
   type DroneCamera,
 } from "./drone-camera";
-import {
-  checks, levels, sceneFromQuery, sceneQuery,
-  type DetailPresets, type Scene,
-} from "./link";
-import { knownScenes } from "./scenes";
+import { levels, sceneFromQuery, sceneQuery, type Detail, type DetailPresets, type Scene } from "./link";
+import { Panel, type State } from "./panel";
+import { readingsAt } from "./readings";
 import { startRenderLoop } from "./render-loop";
 import {
   advanceProceduralTimeSeconds,
-  maximumWorldYear,
   maximumProceduralTimeSeconds,
-  worldDateTimeSeconds,
-  worldDaySeconds,
-  worldYearDays,
 } from "./world-date";
 import {
-  mapGroups,
   mapShaders,
   type DiagnosticSelection,
 } from "./diagnostics";
@@ -94,16 +85,13 @@ import {
 } from "./bench";
 import benchScenarios from "./bench-scenarios.json" with { type: "json" };
 import { BoatPass, DrivingBoat, lanternLayoutEntries, type BoatWorld } from "./boat";
-import { BedLight, type Caustics } from "./bed-light";
+import { BedLight } from "./bed-light";
 import "./style.css";
 
 const bench = benchSettings(location.search);
 // The bench times the shipped shaders, which leave group 1 empty.
 const productionShaders = Boolean(bench);
 
-let directReference = false;
-let occluderFieldInspection = 0;
-let occluderFieldInfoElement: HTMLElement | undefined;
 const occluderFieldLayers = [
   { name: "Sun cloud shadow", color: "#ff9e38" },
   { name: "Moon cloud shadow", color: "#8cb8ff" },
@@ -117,43 +105,13 @@ const waveGridLayer = wave_grid_layer();
 // The game's world is this wide, and this high from pole to pole.
 const worldSizeM = 64_000;
 
-type State = {
-  seed: string;
-  cameraX: number;
-  cameraY: number;
-  cameraHeightM: number;
-  fieldOfViewDegrees: number;
-  worldTimeScale: number;
-  worldTimeSeconds: number;
-  renderScale: number;
-  automaticResolution: number;
-  maximumPixelRatio: number;
-  frameRateCap: number;
-  graphicsQuality: number;
-  graphicsWaves: number;
-  graphicsMaterial: number;
-  graphicsCaustics: number;
-  diagnostic: DiagnosticSelection;
-};
+const maximumPixelRatio = 2;
 
-const graphicsQualities = ["low", "medium", "high"] as const;
-const causticsLevels: readonly Caustics[] = ["off", "soft", "detailed"];
+const detailPresets = Object.fromEntries(levels.map((level) => [
+  level,
+  Object.fromEntries(new URLSearchParams(graphics_preset_detail(level))) as Detail,
+])) as DetailPresets;
 
-// The fine graphics settings' slider values that the preset `quality` sets.
-function presetDetail(quality: string): Pick<State, "graphicsWaves" | "graphicsMaterial" | "graphicsCaustics"> {
-  const detail = new URLSearchParams(graphics_preset_detail(quality));
-  const level = (name: string) => graphicsQualities.findIndex((value) => value === detail.get(name));
-  return {
-    graphicsWaves: level("waves"),
-    graphicsMaterial: level("material"),
-    graphicsCaustics: causticsLevels.findIndex((value) => value === detail.get("caustics")),
-  };
-}
-
-type NumericStateKey = Exclude<
-  keyof State,
-  "seed" | "diagnostic"
->;
 const defaults: State = {
   seed: "0x5eed",
   cameraX: 0,
@@ -162,571 +120,60 @@ const defaults: State = {
   fieldOfViewDegrees: droneFieldOfViewDegrees(480, production_camera_height_m()),
   worldTimeScale: 1,
   worldTimeSeconds: 37,
+  ...detailPresets.high,
   renderScale: 1,
-  automaticResolution: 0,
-  maximumPixelRatio: 2,
-  frameRateCap: 0,
-  graphicsQuality: 2,
-  ...presetDetail("high"),
+  autoResolution: false,
+  fps: 0,
   diagnostic: "scene",
+  check: "none",
 };
-
-const lunarMonthDays = 28;
-const firstBloodMoonSeconds = 91 * worldDaySeconds - 4 * 60;
-const celestialEventPresets = {
-  "solar-eclipse": 105 * worldDaySeconds,
-  "blood-moon": firstBloodMoonSeconds,
-} as const;
-
-function worldPhases(worldTimeSeconds: number): [number, number, number, number] {
-  const phases = sample_playground_world_phases(worldTimeSeconds);
-  return [phases[0]!, phases[1]!, phases[2]!, phases[3]!];
-}
-const lunarEpochDays = worldPhases(0)[3] * lunarMonthDays;
 
 const state: State = { ...defaults };
 
 const canvas = document.querySelector<HTMLCanvasElement>("#preview");
-const controls = document.querySelector<HTMLElement>("#controls");
-const tuningControls = document.querySelector<HTMLElement>("#tuning-controls");
-const timeToolbar = document.querySelector<HTMLElement>("#time-toolbar");
-const worldToolbar = document.querySelector<HTMLElement>("#world-toolbar");
-const diagnosticToolbar = document.querySelector<HTMLElement>("#diagnostic-toolbar");
 const status = document.querySelector<HTMLElement>("#status");
-const scaleBar = document.querySelector<HTMLElement>(".scale-bar");
+const scaleLine = document.querySelector<HTMLElement>("#scale-line");
 const scaleLabel = document.querySelector<HTMLElement>("#scale-label");
-const resetTuningButton = document.querySelector<HTMLButtonElement>("#reset-tuning");
+const gridInfo = document.querySelector<HTMLElement>("#grid-info");
 const playgroundMain = document.querySelector<HTMLElement>("main");
-const sidebarResizer = document.querySelector<HTMLElement>("#sidebar-resizer");
-if (!canvas || !controls || !tuningControls || !timeToolbar || !worldToolbar || !diagnosticToolbar || !status || !scaleBar || !scaleLabel || !resetTuningButton || !playgroundMain || !sidebarResizer) {
-  throw new Error("Procedural lab page is incomplete");
+if (!canvas || !status || !scaleLine || !scaleLabel || !gridInfo || !playgroundMain) {
+  throw new Error("Playground page is incomplete");
 }
 const previewCanvas = canvas;
-const controlsElement = controls;
-const tuningControlsElement = tuningControls;
-const timeToolbarElement = timeToolbar;
-const worldToolbarElement = worldToolbar;
-const diagnosticToolbarElement = diagnosticToolbar;
 const statusElement = status;
-const scaleBarElement = scaleBar;
+const scaleLineElement = scaleLine;
 const scaleLabelElement = scaleLabel;
-const resetTuningButtonElement = resetTuningButton;
+const gridInfoElement = gridInfo;
 const playgroundMainElement = playgroundMain;
-const sidebarResizerElement = sidebarResizer;
 
-function setSidebarWidth(clientX: number): void {
-  const rootFontSize = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
-  const minimumWidth = 18 * rootFontSize;
-  const maximumWidth = Math.max(minimumWidth, playgroundMainElement.clientWidth - 20 * rootFontSize);
-  const mainLeft = playgroundMainElement.getBoundingClientRect().left;
-  const width = Math.min(maximumWidth, Math.max(minimumWidth, clientX - mainLeft));
-  document.documentElement.style.setProperty("--panel-width", `${width}px`);
-  sidebarResizerElement.setAttribute("aria-valuemin", String(Math.round(minimumWidth)));
-  sidebarResizerElement.setAttribute("aria-valuemax", String(Math.round(maximumWidth)));
-  sidebarResizerElement.setAttribute("aria-valuenow", String(Math.round(width)));
+function setStatus(message: string): void {
+  statusElement.textContent = message;
+  statusElement.hidden = !message;
 }
-
-sidebarResizerElement.addEventListener("pointerdown", (event) => {
-  if (event.button !== 0) return;
-  event.preventDefault();
-  sidebarResizerElement.setPointerCapture(event.pointerId);
-  document.body.classList.add("sidebar-resizing");
-});
-sidebarResizerElement.addEventListener("pointermove", (event) => {
-  if (sidebarResizerElement.hasPointerCapture(event.pointerId)) setSidebarWidth(event.clientX);
-});
-const finishSidebarResize = (event: PointerEvent): void => {
-  if (sidebarResizerElement.hasPointerCapture(event.pointerId)) {
-    sidebarResizerElement.releasePointerCapture(event.pointerId);
-  }
-  document.body.classList.remove("sidebar-resizing");
-};
-sidebarResizerElement.addEventListener("pointerup", finishSidebarResize);
-sidebarResizerElement.addEventListener("pointercancel", finishSidebarResize);
-sidebarResizerElement.addEventListener("keydown", (event) => {
-  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-  event.preventDefault();
-  const mainLeft = playgroundMainElement.getBoundingClientRect().left;
-  const resizerBounds = sidebarResizerElement.getBoundingClientRect();
-  const currentWidth = resizerBounds.left + resizerBounds.width / 2 - mainLeft;
-  setSidebarWidth(mainLeft + currentWidth + (event.key === "ArrowLeft" ? -16 : 16));
-});
 
 let renderedCameraX = 0;
 let renderedCameraY = 0;
 const cloudMotion = new CloudMotion();
 let adaptationClock = new PlaygroundAdaptationClock();
 
-function format(value: number, step: number): string {
-  return value.toFixed(step < 0.001 ? 4 : step < 0.01 ? 3 : step < 1 ? 2 : 0);
-}
-
-function renderControls(): void {
-  controlsElement.replaceChildren();
-  const diagnosticSection = document.createElement("section");
-  diagnosticSection.className = "control-category diagnostics";
-  diagnosticSection.innerHTML = "<h2>Diagnostics</h2>";
-  const diagnosticLabel = document.createElement("div");
-  diagnosticLabel.className = "select-control";
-  const diagnosticHeading = document.createElement("label");
-  diagnosticHeading.className = "control-name";
-  diagnosticHeading.textContent = "Output";
-  const diagnosticSelect = document.createElement("select");
-  diagnosticSelect.id = "diagnostic-output";
-  diagnosticHeading.htmlFor = diagnosticSelect.id;
-  diagnosticSelect.append(new Option("The game’s picture", "scene"));
-  for (const { label, maps } of mapGroups) {
-    const optionGroup = document.createElement("optgroup");
-    optionGroup.label = label;
-    optionGroup.append(...maps.map(([value, name]) => new Option(name, value)));
-    diagnosticSelect.append(optionGroup);
-  }
-  diagnosticSelect.value = state.diagnostic;
-  const diagnosticReset = document.createElement("button");
-  diagnosticReset.type = "button";
-  diagnosticReset.className = "reset-value";
-  diagnosticReset.textContent = "↺";
-  diagnosticReset.title = "Reset diagnostic output to default";
-  diagnosticReset.setAttribute("aria-label", diagnosticReset.title);
-  const updateDiagnosticUI = () => {
-    diagnosticReset.hidden = state.diagnostic === "scene";
-  };
-  diagnosticSelect.addEventListener("change", () => {
-    state.diagnostic = diagnosticSelect.value as DiagnosticSelection;
-    if (state.diagnostic !== "scene") {
-      occluderFieldInspection = 0;
-      fieldViewSelect.value = "0";
-    }
-    updateDiagnosticUI();
-  });
-  diagnosticReset.addEventListener("click", () => {
-    state.diagnostic = "scene";
-    diagnosticSelect.value = state.diagnostic;
-    updateDiagnosticUI();
-  });
-  updateDiagnosticUI();
-  diagnosticLabel.append(
-    diagnosticHeading,
-    diagnosticSelect,
-    diagnosticReset,
-  );
-  diagnosticSection.append(diagnosticLabel);
-  const directLabel = document.createElement("div");
-  directLabel.className = "control toggle-control no-reset";
-  const directInput = document.createElement("input");
-  directInput.id = "direct-reference";
-  directInput.type = "checkbox";
-  directInput.checked = directReference;
-  const directHeading = document.createElement("label");
-  directHeading.className = "control-name";
-  directHeading.htmlFor = directInput.id;
-  directHeading.textContent = "Direct reference";
-  directInput.addEventListener("change", () => {
-    directReference = directInput.checked;
-    if (directReference) {
-      occluderFieldInspection = 0;
-      fieldViewSelect.value = "0";
-    }
-  });
-  directLabel.append(directInput, directHeading);
-  const fieldViewLabel = document.createElement("div");
-  fieldViewLabel.className = "select-control field-control";
-  const fieldViewHeading = document.createElement("label");
-  fieldViewHeading.className = "control-name";
-  fieldViewHeading.textContent = "Field view";
-  const fieldViewSelect = document.createElement("select");
-  fieldViewSelect.id = "occluder-field-view";
-  fieldViewHeading.htmlFor = fieldViewSelect.id;
-  for (const [value, label] of [
-    ["0", "Scene"],
-    ["1", "Grids"],
-    ["2", "Coverage"],
-  ] as const) {
-    const option = document.createElement("option");
-    option.value = value;
-    option.textContent = label;
-    fieldViewSelect.append(option);
-  }
-  fieldViewSelect.value = String(occluderFieldInspection);
-  fieldViewSelect.addEventListener("change", () => {
-    occluderFieldInspection = Number(fieldViewSelect.value);
-    if (occluderFieldInspection !== 0) {
-      directReference = false;
-      directInput.checked = false;
-      state.diagnostic = "scene";
-      diagnosticSelect.value = state.diagnostic;
-      updateDiagnosticUI();
-    }
-  });
-  fieldViewLabel.append(fieldViewHeading, fieldViewSelect);
-  occluderFieldInfoElement = document.createElement("div");
-  occluderFieldInfoElement.className = "field-info";
-  diagnosticSection.append(directLabel, fieldViewLabel, occluderFieldInfoElement);
-  controlsElement.append(diagnosticSection);
-}
-
-type TuningControl =
-  | { type: "toggle"; key: NumericStateKey; label: string }
-  | {
-      type: "range";
-      key: NumericStateKey;
-      label: string;
-      min: number;
-      max: number;
-      step: number;
-      log?: boolean;
-      // Replaces restoring the default value; `restored` holds once it has run.
-      reset?: { restore: () => void; restored: () => boolean };
-      // Runs after the slider, value input, or reset changes the value.
-      onChange?: () => void;
-    };
-
-type TuningGroup = {
-  label: string;
-  open?: boolean;
-  controls: readonly TuningControl[];
-};
-
-// The game's camera height at the current sea-level view, which neither moves
-// nor zooms the view.
-const productionCameraReset = {
-  restore: () => {
-    const camera = droneCameraAtHeight(droneCamera(), production_camera_height_m());
-    state.cameraHeightM = camera.heightM;
-    state.fieldOfViewDegrees = camera.fieldOfViewDegrees;
-    for (const sync of tuningControlSyncs) sync();
-  },
-  restored: () => state.cameraHeightM === production_camera_height_m(),
-};
-const tuningGroups: readonly TuningGroup[] = [
-  {
-    // The wheel moves the camera beyond the height slider's range.
-    label: "Camera",
-    open: true,
-    controls: [
-      {
-        type: "range",
-        key: "cameraHeightM",
-        label: "Height · m",
-        min: 1,
-        max: 100_000,
-        step: 0.01,
-        log: true,
-        reset: productionCameraReset,
-      },
-      {
-        type: "range",
-        key: "fieldOfViewDegrees",
-        label: "Field of view · °",
-        ...droneFieldOfViewLimitsDegrees,
-        step: 0.01,
-        log: true,
-        reset: productionCameraReset,
-      },
-    ],
-  },
-  {
-    label: "Rendering",
-    controls: [
-      { type: "range", key: "renderScale", label: "Scene scale", min: 0.5, max: 1, step: 0.05 },
-      { type: "toggle", key: "automaticResolution", label: "Automatic scale" },
-      { type: "range", key: "maximumPixelRatio", label: "Pixel-ratio cap", min: 1, max: 4, step: 0.25 },
-      { type: "range", key: "frameRateCap", label: "FPS cap · 0 off", min: 0, max: 240, step: 5 },
-      {
-        type: "range", key: "graphicsQuality", label: "Preset · 0 low, 2 high", min: 0, max: 2, step: 1,
-        onChange: () => {
-          Object.assign(state, presetDetail(graphicsQualities[Math.round(state.graphicsQuality)]!));
-          for (const sync of tuningControlSyncs) sync();
-        },
-      },
-      { type: "range", key: "graphicsWaves", label: "Wave detail · 0 low, 2 high", min: 0, max: 2, step: 1 },
-      { type: "range", key: "graphicsMaterial", label: "Material detail · 0 low, 2 high", min: 0, max: 2, step: 1 },
-      { type: "range", key: "graphicsCaustics", label: "Caustics · 0 off, 1 soft, 2 detailed", min: 0, max: 2, step: 1 },
-    ],
-  },
-];
-
-const tuningControlSyncs: Array<() => void> = [];
-
-function tuningControlAtDefault(control: TuningControl): boolean {
-  return control.type === "range" && control.reset
-    ? control.reset.restored()
-    : state[control.key] === defaults[control.key];
-}
-
-function resetTuningControl(control: TuningControl): void {
-  if (control.type === "range" && control.reset) control.reset.restore();
-  else state[control.key] = defaults[control.key];
-  if (control.type === "range") control.onChange?.();
-}
-
-function renderTuningControls(): void {
-  for (const group of tuningGroups) {
-    const details = document.createElement("details");
-    details.open = group.open ?? false;
-    const summary = document.createElement("summary");
-    summary.textContent = group.label;
-    const body = document.createElement("div");
-    body.className = "tuning-group";
-
-    for (const control of group.controls) {
-      const reset = document.createElement("button");
-      reset.type = "button";
-      reset.className = "reset-value";
-      reset.textContent = "↺";
-      reset.title = `Reset ${control.label}`;
-      reset.setAttribute("aria-label", reset.title);
-      const syncReset = () => {
-        const atDefault = tuningControlAtDefault(control);
-        reset.classList.toggle("reset-value-hidden", atDefault);
-        reset.disabled = atDefault;
-      };
-
-      if (control.type === "toggle") {
-        const row = document.createElement("div");
-        row.className = "control toggle-control";
-        const input = document.createElement("input");
-        input.type = "checkbox";
-        input.id = `tuning-${control.key}`;
-        const label = document.createElement("label");
-        label.className = "control-name";
-        label.htmlFor = input.id;
-        label.textContent = control.label;
-        const sync = () => {
-          input.checked = state[control.key] > 0.5;
-          syncReset();
-        };
-        input.addEventListener("change", () => {
-          state[control.key] = Number(input.checked);
-          syncReset();
-        });
-        reset.addEventListener("click", () => {
-          resetTuningControl(control);
-          sync();
-        });
-        sync();
-        tuningControlSyncs.push(sync);
-        row.append(input, label, reset);
-        body.append(row);
-        continue;
-      }
-
-      const row = document.createElement("div");
-      row.className = "control range-control";
-      const label = document.createElement("label");
-      label.className = "control-name";
-      const rangeInput = document.createElement("input");
-      rangeInput.type = "range";
-      rangeInput.id = `tuning-${control.key}`;
-      const toSlider = (value: number) => control.log ? Math.log10(value) : value;
-      rangeInput.min = String(toSlider(control.min));
-      rangeInput.max = String(toSlider(control.max));
-      rangeInput.step = control.log ? "any" : String(control.step);
-      label.htmlFor = rangeInput.id;
-      label.textContent = control.label;
-      const valueInput = document.createElement("input");
-      valueInput.type = "number";
-      valueInput.className = "range-value";
-      valueInput.min = String(control.min);
-      valueInput.max = String(control.max);
-      valueInput.step = String(control.step);
-      const sync = () => {
-        rangeInput.value = String(toSlider(state[control.key]));
-        valueInput.value = format(state[control.key], control.step);
-        syncReset();
-      };
-      const setValue = (value: number) => {
-        state[control.key] = Math.min(control.max, Math.max(control.min, value));
-        control.onChange?.();
-        sync();
-      };
-      rangeInput.addEventListener("input", () => setValue(
-        control.log ? 10 ** rangeInput.valueAsNumber : rangeInput.valueAsNumber,
-      ));
-      valueInput.addEventListener("input", () => {
-        if (Number.isFinite(valueInput.valueAsNumber)) setValue(valueInput.valueAsNumber);
-      });
-      valueInput.addEventListener("change", sync);
-      reset.addEventListener("click", () => {
-        resetTuningControl(control);
-        sync();
-      });
-      sync();
-      tuningControlSyncs.push(sync);
-      row.append(label, rangeInput, valueInput, reset);
-      body.append(row);
-    }
-
-    details.append(summary, body);
-    tuningControlsElement.append(details);
-  }
-}
-
-renderTuningControls();
-resetTuningButtonElement.addEventListener("click", () => {
-  for (const group of tuningGroups) {
-    for (const control of group.controls) resetTuningControl(control);
-  }
-  for (const sync of tuningControlSyncs) sync();
-});
-
-const minimumTimeScaleSlider = -2;
-const maximumTimeScale = 100000;
-function timeScaleFromSlider(value: number): number {
-  return value <= minimumTimeScaleSlider ? 0 : Number((10 ** value).toPrecision(3));
-}
-function timeScaleToSlider(value: number): number {
-  return value <= 0 ? minimumTimeScaleSlider : Math.log10(value);
-}
-
-worldToolbarElement.innerHTML = `
-  <details open>
-    <summary>World definition</summary>
-    <section class="world-toolbar-section"><h3>World definition</h3>
-      <div class="text-control no-reset"><label class="control-name" for="seed">Seed</label><input id="seed" type="text" value="${state.seed}"></div>
-    </section>
-  </details>`;
-timeToolbarElement.innerHTML = `
-  <details open>
-    <summary>Date &amp; time</summary>
-    <section class="world-toolbar-section"><h3>World calendar</h3>
-      <div class="world-datetime-grid">
-        <label><span>Solar year</span><input id="world-year" type="number" min="1" max="${maximumWorldYear}" step="1"></label>
-        <label><span>Year day</span><input id="world-year-day" type="number" min="1" max="365" step="1"></label>
-        <label><span>Lunar month</span><input id="world-lunar-month" type="number" readonly></label>
-        <label><span>Lunar day</span><input id="world-lunar-day" type="number" readonly></label>
-        <label><span>Time</span><input id="world-time" type="time" step="1"></label>
-      </div>
-    </section>
-    <section class="world-toolbar-section"><h3>Celestial events</h3>
-      <nav class="category-presets celestial-event-presets" aria-label="Celestial event presets"><button id="solar-eclipse-preset" type="button">Solar eclipse</button><button id="blood-moon-preset" type="button">Blood moon</button></nav>
-    </section>
-  </details>
-  <details open>
-    <summary>Playback</summary>
-    <section class="world-toolbar-section"><h3>Playback</h3>
-      <div class="control range-control no-reset"><label class="control-name" for="world-time-scale">World clock · ×</label><input id="world-time-scale" type="range" min="${minimumTimeScaleSlider}" max="5" step="0.01" value="${timeScaleToSlider(state.worldTimeScale)}"><input id="world-time-value" class="range-value" type="number" min="0" max="${maximumTimeScale}" step="0.1" value="${state.worldTimeScale}"></div>
-    </section>
-  </details>`;
-diagnosticToolbarElement.innerHTML = `
-  <details>
-    <summary>View-center diagnostics</summary>
-    <div class="view-center-diagnostics">
-      <section><h3>Sample position</h3><div id="position-measurements" class="derived-grid"></div></section>
-      <section><h3 id="derived-output-heading">Derived atmosphere</h3><div id="derived-output" class="derived-grid"></div></section>
-    </div>
-  </details>`;
-const seedInput = worldToolbarElement.querySelector<HTMLInputElement>("#seed")!;
-const worldYearInput = timeToolbarElement.querySelector<HTMLInputElement>("#world-year")!;
-const worldYearDayInput = timeToolbarElement.querySelector<HTMLInputElement>("#world-year-day")!;
-const worldLunarMonthInput = timeToolbarElement.querySelector<HTMLInputElement>("#world-lunar-month")!;
-const worldLunarDayInput = timeToolbarElement.querySelector<HTMLInputElement>("#world-lunar-day")!;
-const worldTimeInput = timeToolbarElement.querySelector<HTMLInputElement>("#world-time")!;
-const positionMeasurementsElement = diagnosticToolbarElement.querySelector<HTMLElement>("#position-measurements")!;
-const derivedOutputHeadingElement = diagnosticToolbarElement.querySelector<HTMLElement>("#derived-output-heading")!;
-const derivedOutputElement = diagnosticToolbarElement.querySelector<HTMLElement>("#derived-output")!;
-const diagnosticsDetailsElement = positionMeasurementsElement.closest<HTMLDetailsElement>("details")!;
-const worldTimeScaleInput = timeToolbarElement.querySelector<HTMLInputElement>("#world-time-scale")!;
-const worldTimeValueInput = timeToolbarElement.querySelector<HTMLInputElement>("#world-time-value")!;
-
-function syncWorldDateInputs(): void {
-  const totalSeconds = Math.max(0, Math.floor(state.worldTimeSeconds));
-  const totalDays = Math.floor(totalSeconds / worldDaySeconds);
-  const dayOfYear = totalDays % worldYearDays;
-  const lunarDays = Math.floor(totalSeconds / worldDaySeconds + lunarEpochDays);
-  const secondsOfDay = totalSeconds % worldDaySeconds;
-  const hours = Math.floor(secondsOfDay / 3600);
-  const minutes = Math.floor(secondsOfDay % 3600 / 60);
-  const seconds = secondsOfDay % 60;
-  const values: Array<[HTMLInputElement, string]> = [
-    [worldYearInput, String(Math.floor(totalDays / worldYearDays) + 1)],
-    [worldYearDayInput, String(dayOfYear + 1)],
-    [worldLunarMonthInput, String(Math.floor(lunarDays / lunarMonthDays) + 1)],
-    [worldLunarDayInput, String(lunarDays % lunarMonthDays + 1)],
-    [worldTimeInput, [hours, minutes, seconds].map((value) => String(value).padStart(2, "0")).join(":")],
-  ];
-  for (const [input, value] of values) {
-    if (document.activeElement !== input && input.value !== value) input.value = value;
-  }
-}
-
-function setWorldDateFromInputs(): void {
-  const year = worldYearInput.valueAsNumber || 1;
-  const day = worldYearDayInput.valueAsNumber || 1;
-  const [hours = 0, minutes = 0, seconds = 0] = worldTimeInput.value
-    .split(":")
-    .map((value) => Number.parseInt(value, 10) || 0);
-  state.worldTimeSeconds = worldDateTimeSeconds(year, day, hours, minutes, seconds);
-  syncWorldDateInputs();
-}
-
-for (const input of [worldYearInput, worldYearDayInput, worldTimeInput]) {
-  input.addEventListener("change", setWorldDateFromInputs);
-}
-
-function applyCelestialEventPreset(event: keyof typeof celestialEventPresets): void {
-  state.worldTimeSeconds = celestialEventPresets[event];
-  syncWorldDateInputs();
-}
-timeToolbarElement.querySelector<HTMLButtonElement>("#solar-eclipse-preset")!
-  .addEventListener("click", () => applyCelestialEventPreset("solar-eclipse"));
-timeToolbarElement.querySelector<HTMLButtonElement>("#blood-moon-preset")!
-  .addEventListener("click", () => applyCelestialEventPreset("blood-moon"));
-seedInput.addEventListener("input", () => {
-  state.seed = seedInput.value;
-});
-function syncTimeScaleInputs(): void {
-  worldTimeScaleInput.value = String(timeScaleToSlider(state.worldTimeScale));
-  worldTimeValueInput.value = String(state.worldTimeScale);
-}
-function setTimeScale(value: number): void {
-  state.worldTimeScale = Math.min(maximumTimeScale, Math.max(0, value));
-  syncTimeScaleInputs();
-}
-worldTimeScaleInput.addEventListener("input", () => {
-  setTimeScale(timeScaleFromSlider(worldTimeScaleInput.valueAsNumber));
-});
-worldTimeValueInput.addEventListener("input", () => {
-  if (Number.isFinite(worldTimeValueInput.valueAsNumber)) {
-    setTimeScale(worldTimeValueInput.valueAsNumber);
-  }
-});
-worldTimeValueInput.addEventListener("change", syncTimeScaleInputs);
-syncTimeScaleInputs();
-syncWorldDateInputs();
-
-renderControls();
-
 function boatWorld(): BoatWorld {
   return { width: worldSizeM, height: worldSizeM, seed: parsedSeed(), tick: BigInt(Math.round(state.worldTimeSeconds * fixedTicksPerSecond)) };
 }
 const drivingBoat = new DrivingBoat(previewCanvas, boatWorld, () => [state.cameraX, state.cameraY], ([x, y], tick, lengthM) => {
   state.worldTimeSeconds = Number(tick) / fixedTicksPerSecond;
-  syncWorldDateInputs();
   state.cameraX = x; state.cameraY = y;
   state.cameraHeightM = production_camera_height_m();
   state.fieldOfViewDegrees = droneFieldOfViewDegrees(Math.max(15, lengthM * 2.5), state.cameraHeightM);
-  const diagnostic = document.querySelector<HTMLSelectElement>("#diagnostic-output")!;
-  diagnostic.value = "scene"; diagnostic.dispatchEvent(new Event("change"));
-}, (active, paused) => {
-  setTimeScale(paused ? 0 : 1);
-  worldTimeScaleInput.disabled = active; worldTimeValueInput.disabled = active;
+  state.diagnostic = "scene";
+}, (_active, paused) => {
+  state.worldTimeScale = paused ? 0 : 1;
 });
-worldToolbarElement.closest(".panel-section")!.after(drivingBoat.element);
-
-const detailPresets = Object.fromEntries(levels.map((level) => {
-  const { graphicsWaves, graphicsMaterial, graphicsCaustics } = presetDetail(level);
-  return [level, {
-    waves: graphicsQualities[graphicsWaves]!,
-    material: graphicsQualities[graphicsMaterial]!,
-    caustics: causticsLevels[graphicsCaustics]!,
-  }];
-})) as DetailPresets;
 
 function currentScene(): Scene {
   const boat = drivingBoat.sailing;
   // Opening the scene starts the boat at its centre.
   const [x, y] = drivingBoat.driver?.state() ?? [state.cameraX, state.cameraY];
+  const { waves, material, caustics, renderScale, autoResolution, fps, diagnostic, check } = state;
   return {
     seed: state.seed,
     x: x!,
@@ -735,95 +182,61 @@ function currentScene(): Scene {
     height: state.cameraHeightM,
     time: state.worldTimeSeconds,
     clock: state.worldTimeScale,
-    waves: graphicsQualities[state.graphicsWaves]!,
-    material: graphicsQualities[state.graphicsMaterial]!,
-    caustics: causticsLevels[state.graphicsCaustics]!,
-    renderScale: state.renderScale,
-    autoResolution: state.automaticResolution > 0.5,
-    fps: state.frameRateCap,
-    diagnostic: state.diagnostic,
-    check: directReference ? "direct" : checks[[0, 2, 3][occluderFieldInspection]!]!,
+    waves, material, caustics, renderScale, autoResolution, fps, diagnostic, check,
     ...(boat && { boat }),
   };
 }
 const defaultScene = currentScene();
 
 type Place = Pick<Scene, "seed" | "x" | "y" | "view" | "time"> & { height?: number };
-function goTo({ seed, x, y, view, time, height = defaults.cameraHeightM }: Place, sail?: Parameters<DrivingBoat["sail"]>[0]): void {
+function goTo({ seed, x, y, view, time, height = production_camera_height_m() }: Place, sail?: Parameters<DrivingBoat["sail"]>[0]): void {
   drivingBoat.leave();
-  state.seed = seed;
-  seedInput.value = seed;
-  state.cameraX = x;
-  state.cameraY = y;
-  state.worldTimeSeconds = time;
-  syncWorldDateInputs();
-  setTimeScale(1);
+  Object.assign(state, { seed, cameraX: x, cameraY: y, worldTimeSeconds: time, worldTimeScale: 1, diagnostic: "scene" });
   if (sail) drivingBoat.sail(sail);
-  state.cameraHeightM = height;
-  state.fieldOfViewDegrees = droneFieldOfViewDegrees(view, height);
-  for (const sync of tuningControlSyncs) sync();
+  show(droneCameraShowing({ heightM: height, fieldOfViewDegrees: 0 }, view));
 }
 
 /** Shows the scene and chooses its boat, which doesn't sail yet. */
 function openScene(scene: Scene): void {
-  Object.assign(state, {
-    renderScale: scene.renderScale,
-    automaticResolution: Number(scene.autoResolution),
-    frameRateCap: scene.fps,
-    graphicsWaves: graphicsQualities.indexOf(scene.waves),
-    graphicsMaterial: graphicsQualities.indexOf(scene.material),
-    graphicsCaustics: causticsLevels.indexOf(scene.caustics),
-  });
   goTo(scene);
-  setTimeScale(scene.clock);
+  const { waves, material, caustics, renderScale, autoResolution, fps, diagnostic, check } = scene;
+  Object.assign(state, { waves, material, caustics, renderScale, autoResolution, fps, diagnostic, check });
+  state.worldTimeScale = scene.clock;
   if (scene.boat) drivingBoat.choose(scene.boat);
-  state.diagnostic = scene.diagnostic;
-  directReference = scene.check === "direct";
-  occluderFieldInspection = scene.check === "grids" ? 1 : scene.check === "coverage" ? 2 : 0;
-  renderControls();
 }
 
-const scenesElement = document.querySelector<HTMLElement>("#scenes")!;
-for (const known of knownScenes) {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.title = known.title;
-  const image = document.createElement("img");
-  image.src = known.image;
-  image.alt = "";
-  button.append(image, known.name);
-  button.addEventListener("click", () => goTo(
-    known,
-    known.course === undefined ? undefined : { shape: "Dinghy", course: known.course },
-  ));
-  scenesElement.append(button);
-}
-const copyLinkButton = document.querySelector<HTMLButtonElement>("#copy-link")!;
-copyLinkButton.addEventListener("click", () => {
-  const link = new URL(sceneQuery(currentScene(), defaultScene, detailPresets), location.href).href;
-  navigator.clipboard.writeText(link).then(
-    () => { copyLinkButton.textContent = "Copied"; },
-    () => { prompt("Copy this link", link); },
-  );
-  setTimeout(() => { copyLinkButton.textContent = "Copy link"; }, 2000);
-});
 const linkedScene = sceneFromQuery(location.search, defaultScene, detailPresets);
 const viewShown = () => [state.seed, state.cameraX, state.cameraY, state.cameraHeightM, state.fieldOfViewDegrees].join();
 if (!bench) openScene(linkedScene);
 const linkedView = viewShown();
+const panel = new Panel({
+  state,
+  details: detailPresets,
+  gameCameraHeightM: production_camera_height_m(),
+  worldSizeM,
+  boat: drivingBoat,
+  open: ({ course, ...place }) => goTo(place, course === undefined ? undefined : { shape: "Dinghy", course }),
+  link: () => sceneQuery(currentScene(), defaultScene, detailPresets),
+  readings: (time, x, y) => readingsAt(worldSizeM, parsedSeed(), ...splitTick(time), x, y),
+  phases: (time) => {
+    const phases = sample_playground_world_phases(time);
+    return { day: phases[0]!, moon: phases[3]! };
+  },
+});
 let boatPass: BoatPass | undefined;
 let boatSurface: GPUTexture | undefined;
 let boatSurfaceView: GPUTextureView | undefined;
 
-let dragPointer: number | undefined;
-let dragX = 0;
-let dragY = 0;
+type ViewPoint = [x: number, y: number];
+// Where the pointers held on the canvas are, at most two.
+const pointers = new Map<number, ViewPoint>();
 let dragElevationM = 0;
 
-function canvasViewPoint(clientX: number, clientY: number, rect: DOMRect): [number, number] {
+function canvasViewPoint(event: MouseEvent): ViewPoint {
+  const rect = previewCanvas.getBoundingClientRect();
   return [
-    (clientX - rect.left) / rect.width - 0.5,
-    0.5 - (clientY - rect.top) / rect.height,
+    (event.clientX - rect.left) / rect.width - 0.5,
+    0.5 - (event.clientY - rect.top) / rect.height,
   ];
 }
 
@@ -843,64 +256,84 @@ function viewPointElevationM(viewX: number, viewY: number, aspect: number): numb
   );
 }
 
+function canvasAspect(): number {
+  return previewCanvas.clientWidth / previewCanvas.clientHeight;
+}
+
+function gestureCentre(): ViewPoint {
+  const points = [...pointers.values()];
+  const mean = (axis: 0 | 1) => points.reduce((sum, point) => sum + point[axis], 0) / points.length;
+  return [mean(0), mean(1)];
+}
+
+function gestureSpread(): number {
+  const [a, b] = [...pointers.values()];
+  return a && b ? Math.hypot((a[0] - b[0]) * canvasAspect(), a[1] - b[1]) : 0;
+}
+
+function show(camera: DroneCamera): void {
+  state.cameraHeightM = camera.heightM;
+  state.fieldOfViewDegrees = camera.fieldOfViewDegrees;
+}
+
+function showAt(camera: DroneCamera, [viewX, viewY]: ViewPoint): void {
+  const aspect = canvasAspect();
+  const shiftM = droneAnchorShiftM(droneCamera(), camera, viewPointElevationM(viewX, viewY, aspect));
+  state.cameraX += viewX * aspect * shiftM;
+  state.cameraY += viewY * shiftM;
+  show(camera);
+}
+
+function zoomAt(scale: number, point: ViewPoint): void {
+  const viewHeight = viewHeightM() * scale;
+  const { min, max } = droneViewHeightLimitsM;
+  if (viewHeight >= min && viewHeight <= max) showAt(droneCameraShowing(droneCamera(), viewHeight), point);
+}
+
+function anchorDrag(): void {
+  previewCanvas.classList.toggle("dragging", pointers.size > 0);
+  if (pointers.size > 0) dragElevationM = viewPointElevationM(...gestureCentre(), canvasAspect());
+}
+
 previewCanvas.addEventListener("pointerdown", (event) => {
-  if (event.button !== 0 || drivingBoat.driving) return;
-  dragPointer = event.pointerId;
-  [dragX, dragY] = canvasViewPoint(
-    event.clientX,
-    event.clientY,
-    previewCanvas.getBoundingClientRect(),
-  );
-  dragElevationM = viewPointElevationM(
-    dragX,
-    dragY,
-    previewCanvas.clientWidth / previewCanvas.clientHeight,
-  );
+  if (event.button !== 0 || pointers.size === 2) return;
   previewCanvas.setPointerCapture(event.pointerId);
-  previewCanvas.classList.add("dragging");
+  pointers.set(event.pointerId, canvasViewPoint(event));
+  if (pointers.size === 2) drivingBoat.releaseStick();
+  anchorDrag();
 });
 previewCanvas.addEventListener("pointermove", (event) => {
-  if (event.pointerId !== dragPointer) return;
-  const [viewX, viewY] = canvasViewPoint(
-    event.clientX,
-    event.clientY,
-    previewCanvas.getBoundingClientRect(),
-  );
-  const aspect = previewCanvas.clientWidth / previewCanvas.clientHeight;
-  const scaleM = droneViewScaleM(droneCamera(), dragElevationM);
-  state.cameraX -= (viewX - dragX) * scaleM * aspect;
-  state.cameraY -= (viewY - dragY) * scaleM;
-  dragX = viewX;
-  dragY = viewY;
+  if (!pointers.has(event.pointerId)) return;
+  const [fromX, fromY] = gestureCentre();
+  const fromSpread = gestureSpread();
+  pointers.set(event.pointerId, canvasViewPoint(event));
+  const spread = gestureSpread();
+  if (!drivingBoat.driving) {
+    drivingBoat.following = false;
+    const [toX, toY] = gestureCentre();
+    const scaleM = droneViewScaleM(droneCamera(), dragElevationM);
+    state.cameraX -= (toX - fromX) * scaleM * canvasAspect();
+    state.cameraY -= (toY - fromY) * scaleM;
+  }
+  if (fromSpread > 0 && spread > 0) zoomAt(fromSpread / spread, gestureCentre());
 });
 function finishDrag(event: PointerEvent): void {
-  if (event.pointerId !== dragPointer) return;
-  dragPointer = undefined;
-  previewCanvas.classList.remove("dragging");
+  if (pointers.delete(event.pointerId)) anchorDrag();
 }
 previewCanvas.addEventListener("pointerup", finishDrag);
 previewCanvas.addEventListener("pointercancel", finishDrag);
+// Browsers turn Shift+wheel into horizontal scrolling.
 previewCanvas.addEventListener("wheel", (event) => {
   event.preventDefault();
-  const rect = previewCanvas.getBoundingClientRect();
-  const [pointerX, pointerY] = canvasViewPoint(event.clientX, event.clientY, rect);
-  const deltaScale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1;
-  // Browsers turn Shift+wheel into horizontal scrolling.
   const delta = event.shiftKey ? event.deltaY || event.deltaX : event.deltaY;
-  const camera = wheeledDroneCamera(droneCamera(), Math.exp(delta * deltaScale * 0.001), event);
-  const newHeight = droneViewHeightM(camera);
-  if (!(newHeight >= 0.1 && newHeight <= 10000000)) return;
-  const aspect = rect.width / rect.height;
-  const shiftM = droneAnchorShiftM(
-    droneCamera(),
-    camera,
-    viewPointElevationM(pointerX, pointerY, aspect),
-  );
-  state.cameraX += pointerX * aspect * shiftM;
-  state.cameraY += pointerY * shiftM;
-  state.cameraHeightM = camera.heightM;
-  state.fieldOfViewDegrees = camera.fieldOfViewDegrees;
-  for (const sync of tuningControlSyncs) sync();
+  const pixels = delta * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? previewCanvas.clientHeight : 1);
+  // A trackpad's pinch arrives as a wheel with Ctrl and small steps.
+  const scale = Math.exp(pixels * (event.ctrlKey ? 0.01 : 0.001));
+  const point = canvasViewPoint(event);
+  if (event.shiftKey) {
+    const heightM = Math.min(1e6, Math.max(1, state.cameraHeightM * scale));
+    showAt(droneCameraShowing({ ...droneCamera(), heightM }, viewHeightM()), point);
+  } else zoomAt(scale, point);
 }, { passive: false });
 
 function droneCamera(): DroneCamera {
@@ -912,7 +345,7 @@ function viewHeightM(): number {
 }
 
 async function showStartupPhase(message: string): Promise<void> {
-  statusElement.textContent = message;
+  setStatus(message);
   await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 }
 
@@ -935,7 +368,7 @@ let renderLoopActive = true;
 function stopRendering(message: string): void {
   if (!renderLoopActive) return;
   renderLoopActive = false;
-  statusElement.textContent = message;
+  setStatus(message);
 }
 function endGpuSession(message: string): void {
   stopRendering(message);
@@ -1125,7 +558,7 @@ let resolutionController: PlaygroundResolutionController | undefined;
 let automaticRenderScale: number | undefined;
 let sceneSize: Uint32Array = new Uint32Array([1, 1]);
 function frameRateCap(): number | undefined {
-  return state.frameRateCap > 0 ? state.frameRateCap : undefined;
+  return state.fps > 0 ? state.fps : undefined;
 }
 let sceneUniforms: Uint8Array = new Uint8Array(playground_scene_uniform_bytes());
 const lightningClock = new PlaygroundLightningClock();
@@ -1391,7 +824,7 @@ const bedLight = new BedLight(device, playground_boat_shadow_coverage_shader_sou
 // Returns whether the depth or the bed-light map was reallocated, so their
 // readers need new bind groups.
 function sizeTerrainDepth(): boolean {
-  const bedLightResized = bedLight.resize(sceneSize, causticsLevels[Math.round(state.graphicsCaustics)]!);
+  const bedLightResized = bedLight.resize(sceneSize, state.caustics);
   if (terrainDepth?.width === sceneSize[0] && terrainDepth?.height === sceneSize[1]) return bedLightResized;
   terrainDepth?.destroy();
   terrainDepth = device.createTexture({
@@ -1466,7 +899,6 @@ const diagnosticRenderResources = new Map<DiagnosticSelection, RenderResources>(
 const diagnosticPipelinesRequested = new Set<DiagnosticSelection>();
 
 function updateOccluderFieldInfo(resources: RenderResources): void {
-  if (!occluderFieldInfoElement) return;
   const lines = resources.fields
     ? occluderFieldLayers.map(({ name, color }, layer) => {
       const [columnSpacing, rowSpacing, columns, rows] = fieldGrids.subarray(10 + 4 * layer, 14 + 4 * layer);
@@ -1476,7 +908,7 @@ function updateOccluderFieldInfo(resources: RenderResources): void {
     })
     : ["<span>Direct evaluation</span>"];
   const html = lines.join("");
-  if (occluderFieldInfoElement.innerHTML !== html) occluderFieldInfoElement.innerHTML = html;
+  if (gridInfoElement.innerHTML !== html) gridInfoElement.innerHTML = html;
 }
 
 const playgroundBindGroup = device.createBindGroup({
@@ -1508,7 +940,7 @@ function createSceneBindGroup(): GPUBindGroup {
 function renderResourcesForFrame(): RenderResources {
   const selection = state.diagnostic;
   if (selection === "scene") {
-    return directReference ? directSceneRenderResources : sceneRenderResources;
+    return state.check === "direct" ? directSceneRenderResources : sceneRenderResources;
   }
   const ready = diagnosticRenderResources.get(selection);
   if (ready) return ready;
@@ -1543,39 +975,6 @@ function renderResourcesForFrame(): RenderResources {
   return sceneRenderResources;
 }
 await showStartupPhase("Starting renderer…");
-statusElement.classList.add("ready");
-
-type WorldCenterDiagnostics = {
-  surfaceAirTemperatureC: number;
-  surfaceWind: [number, number];
-  upperWind: [number, number];
-  relativeHumidity: number;
-  instability: number;
-  lift: number;
-  cloudiness: number;
-  upperCloudiness: number;
-  rainIntensity: number;
-  sunDirection: [number, number, number];
-  sunIntensity: number;
-  moonDirection: [number, number, number];
-  moonIntensity: number;
-  solarEclipseFraction: number;
-  lunarPenumbraFraction: number;
-  lunarUmbraFraction: number;
-  ambientIntensity: number;
-  groundTemperatureC: number;
-  waterTemperatureC: number;
-  seasonalSnowCover: number;
-  polarIceClosure: number;
-  solidIceCover: number;
-  waterHeightM: number;
-  waterDepthM: number;
-  currentVelocity: [number, number];
-  waveOrbitalVelocity: [number, number];
-  significantWaveHeightM: number;
-  waveSurfaceDisplacementM: number;
-  rogueCrestExcessM: number;
-};
 
 function parsedSeed(): bigint {
   try {
@@ -1585,131 +984,7 @@ function parsedSeed(): bigint {
   }
 }
 
-function sampleWorldCenterDiagnostics(
-  worldTimeSeconds: number,
-): WorldCenterDiagnostics {
-  const [worldTick, worldTickFraction] = splitTick(worldTimeSeconds);
-  const sample = sample_playground_environment(
-    worldSizeM,
-    worldSizeM,
-    parsedSeed(),
-    worldTick,
-    worldTickFraction,
-    state.cameraX,
-    state.cameraY,
-  );
-  const diagnostics: WorldCenterDiagnostics = {
-    surfaceAirTemperatureC: sample.surface_air_temperature_c,
-    surfaceWind: [sample.wind_x_m_s, sample.wind_y_m_s],
-    upperWind: [sample.upper_wind_x_m_s, sample.upper_wind_y_m_s],
-    relativeHumidity: sample.relative_humidity,
-    instability: sample.instability,
-    lift: sample.lift,
-    cloudiness: sample.cloudiness,
-    upperCloudiness: sample.upper_cloudiness,
-    rainIntensity: sample.rain_intensity,
-    sunDirection: [sample.sun_x, sample.sun_y, sample.sun_z],
-    sunIntensity: sample.sun_intensity,
-    moonDirection: [sample.moon_x, sample.moon_y, sample.moon_z],
-    moonIntensity: sample.moon_intensity,
-    solarEclipseFraction: sample.solar_eclipse_fraction,
-    lunarPenumbraFraction: sample.lunar_penumbra_fraction,
-    lunarUmbraFraction: sample.lunar_umbra_fraction,
-    ambientIntensity: sample.ambient_intensity,
-    groundTemperatureC: sample.ground_temperature_c,
-    waterTemperatureC: sample.water_temperature_c,
-    seasonalSnowCover: sample.seasonal_snow_cover,
-    polarIceClosure: sample.polar_ice_closure,
-    solidIceCover: sample.solid_ice_cover,
-    waterHeightM: sample.water_height_m,
-    waterDepthM: sample.water_depth_m,
-    currentVelocity: [sample.current_x_m_s, sample.current_y_m_s],
-    waveOrbitalVelocity: [sample.wave_orbital_x_m_s, sample.wave_orbital_y_m_s],
-    significantWaveHeightM: sample.significant_wave_height_m,
-    waveSurfaceDisplacementM: sample.wave_surface_displacement_m,
-    rogueCrestExcessM: sample.rogue_crest_excess_m,
-  };
-  sample.free();
-  return diagnostics;
-}
-
-function atmosphericOutputs(output: WorldCenterDiagnostics): Array<[string, string]> {
-  const speed = (value: [number, number]) => Math.hypot(...value);
-  const direction = (value: [number, number]) => Math.atan2(value[1], value[0]) * 180 / Math.PI;
-  const angle = (value: [number, number, number]): string => {
-    const elevation = Math.asin(value[2]) * 180 / Math.PI;
-    const azimuth = Math.atan2(value[0], value[1]) * 180 / Math.PI;
-    return `${elevation.toFixed(1)}° elevation · ${azimuth.toFixed(0)}° azimuth`;
-  };
-  const shear: [number, number] = [
-    output.upperWind[0] - output.surfaceWind[0],
-    output.upperWind[1] - output.surfaceWind[1],
-  ];
-  return [
-    ["Current air temperature", `${output.surfaceAirTemperatureC.toFixed(1)} °C`],
-    ["Sun", `${angle(output.sunDirection)} · ${output.sunIntensity.toFixed(2)}`],
-    ["Moon", `${angle(output.moonDirection)} · ${output.moonIntensity.toPrecision(2)}`],
-    ["Solar eclipse", `${(output.solarEclipseFraction * 100).toFixed(0)} %`],
-    ["Lunar penumbra", `${(output.lunarPenumbraFraction * 100).toFixed(0)} %`],
-    ["Lunar umbra", `${(output.lunarUmbraFraction * 100).toFixed(0)} %`],
-    ["Astronomical ambient", output.ambientIntensity.toPrecision(2)],
-    ["Surface wind", `${speed(output.surfaceWind).toFixed(1)} m/s · ${direction(output.surfaceWind).toFixed(0)}°`],
-    ["Upper wind", `${speed(output.upperWind).toFixed(1)} m/s · ${direction(output.upperWind).toFixed(0)}°`],
-    ["Vertical shear", `${speed(shear).toFixed(1)} m/s · ${direction(shear).toFixed(0)}°`],
-    ["Relative humidity", `${(output.relativeHumidity * 100).toFixed(0)} %`],
-    ["Instability", output.instability.toFixed(2)],
-    ["Lift", output.lift.toFixed(2)],
-    ["Low cloudiness", output.cloudiness.toFixed(2)],
-    ["Weather canopy", output.upperCloudiness.toFixed(2)],
-    ["Rain", output.rainIntensity.toFixed(2)],
-  ];
-}
-
-function surfaceOutputs(output: WorldCenterDiagnostics): Array<[string, string]> {
-  const vector = (value: [number, number]): string => {
-    const speed = Math.hypot(...value);
-    const direction = Math.atan2(value[1], value[0]) * 180 / Math.PI;
-    return `${speed.toFixed(2)} m/s · ${direction.toFixed(0)}°`;
-  };
-  return [
-    ["Ground temperature", `${output.groundTemperatureC.toFixed(1)} °C`],
-    ["Water temperature", `${output.waterTemperatureC.toFixed(1)} °C`],
-    ["Seasonal snow", output.seasonalSnowCover.toFixed(2)],
-    ["Polar ice closure", output.polarIceClosure.toFixed(2)],
-    ["Solid ice", output.solidIceCover.toFixed(2)],
-    ["Tide height", `${output.waterHeightM.toFixed(2)} m`],
-    ["Water depth", `${output.waterDepthM.toFixed(2)} m`],
-    ["Current", vector(output.currentVelocity)],
-    ["Wave orbital motion", vector(output.waveOrbitalVelocity)],
-    ["Significant wave height", `${output.significantWaveHeightM.toFixed(2)} m`],
-    ["Instantaneous wave surface", `${output.waveSurfaceDisplacementM.toFixed(2)} m`],
-    ["Rogue crest excess", `${output.rogueCrestExcessM.toFixed(2)} m`],
-  ];
-}
-
-function replaceDiagnosticRows(
-  element: HTMLElement,
-  rows: Array<[string, string]>,
-): void {
-  element.replaceChildren(...rows.flatMap(([label, value]) => {
-    const name = document.createElement("span");
-    name.textContent = label;
-    const output = document.createElement("output");
-    output.value = value;
-    return [name, output];
-  }));
-}
-
-function updateDerivedOutput(output: WorldCenterDiagnostics): void {
-  derivedOutputHeadingElement.textContent = "Derived environment";
-  replaceDiagnosticRows(derivedOutputElement, [
-    ...atmosphericOutputs(output),
-    ...surfaceOutputs(output),
-  ]);
-}
-
 let sampledGeometryInputs: [number, number, number, number] | undefined;
-let positionMeasurements: Array<[string, string]> = [];
 
 function updateRenderedGeometry(): void {
   const inputs: [number, number, number, number] = [
@@ -1722,25 +997,10 @@ function updateRenderedGeometry(): void {
   const sample = sample_playground_world_geometry(
     ...inputs,
   );
-  positionMeasurements = [
-    ["Raw world center", `${sample.raw_x_m.toFixed(1)}, ${sample.raw_y_m.toFixed(1)} m`],
-    ["Cylinder center", `${sample.canonical_x_m.toFixed(1)}, ${sample.canonical_y_m.toFixed(1)} m`],
-    ["Normalized geography", `${sample.normalized_x.toFixed(4)}, ${sample.normalized_y.toFixed(4)}`],
-  ];
   renderedCameraX = sample.canonical_x_m;
   renderedCameraY = sample.canonical_y_m;
   sampledGeometryInputs = inputs;
   sample.free();
-}
-
-function updateViewCenterDiagnostics(
-  worldTimeSeconds: number,
-): void {
-  updateRenderedGeometry();
-  replaceDiagnosticRows(positionMeasurementsElement, positionMeasurements);
-  updateDerivedOutput(sampleWorldCenterDiagnostics(
-    worldTimeSeconds,
-  ));
 }
 
 function splitTick(timeSeconds: number): [bigint, number] {
@@ -1804,9 +1064,9 @@ function updateUniforms(
     terrainCache,
     bakedSurface,
     fieldGridHistory,
-    graphicsQualities[Math.round(state.graphicsWaves)]!,
-    graphicsQualities[Math.round(state.graphicsMaterial)]!,
-    causticsLevels[Math.round(state.graphicsCaustics)]!,
+    state.waves,
+    state.material,
+    state.caustics,
   );
   sceneUniforms = frame.uniforms;
   fieldGrids = frame.field_grids;
@@ -1819,7 +1079,7 @@ function updateUniforms(
   waveTileWorkgroups = frame.wave_tile_workgroups;
   frame.free();
 
-  tuningUints.set([occluderFieldInspection, sceneSize[0]!, sceneSize[1]!, 0], 44);
+  tuningUints.set([["grids", "coverage"].indexOf(state.check) + 1, sceneSize[0]!, sceneSize[1]!, 0], 44);
   const tuning = new Uint8Array(tuningFloats.buffer);
   if (!productionShaders && tuning.some((byte, index) => byte !== bakedTuning[index])) {
     bakedSurface.invalidate();
@@ -1828,7 +1088,7 @@ function updateUniforms(
 }
 
 function resize(): void {
-  const scale = Math.min(devicePixelRatio, state.maximumPixelRatio);
+  const scale = Math.min(devicePixelRatio, maximumPixelRatio);
   const [width, height] = bench
     ? [bench.width, bench.height]
     : boundedCanvasDimensions(
@@ -1854,7 +1114,7 @@ function updateScaleBar(): void {
   const distance = multiplier * magnitude;
   const width = `${distance / viewHeight * previewCanvas.clientHeight}px`;
   const label = formatDistance(distance);
-  if (scaleBarElement.style.width !== width) scaleBarElement.style.width = width;
+  if (scaleLineElement.style.width !== width) scaleLineElement.style.width = width;
   if (scaleLabelElement.textContent !== label) scaleLabelElement.textContent = label;
 }
 
@@ -1888,10 +1148,9 @@ let measuredUpscaleGpuMilliseconds = 0;
 let timedPipeline: GPURenderPipeline | undefined;
 let timedUsesFields = false;
 let latestPassTimes: Promise<PassTimes | undefined> = Promise.resolve(undefined);
-let nextDiagnosticsAt = 0;
 
-function updateStatus(now: number, ticks: number, worldTimeSeconds: number): void {
-  updateOccluderFieldInfo(renderResourcesForFrame());
+function updateStatus(now: number, ticks: number): void {
+  if (gridInfoElement.closest("details")!.open) updateOccluderFieldInfo(renderResourcesForFrame());
   ticksInWindow += ticks;
   const windowSeconds = (now - statisticsStartedAt) / 1000;
   if (windowSeconds < 1) return;
@@ -1913,23 +1172,24 @@ function updateStatus(now: number, ticks: number, worldTimeSeconds: number): voi
   sceneGpuMillisecondsInWindow = 0;
   upscaleGpuMillisecondsInWindow = 0;
   gpuSamplesInWindow = 0;
-  const rates = `${measuredFramesPerSecond.toFixed(0)} FPS · ${measuredTicksPerSecond.toFixed(0)} TPS`;
-  const gpuTiming = measuredGpuMilliseconds === undefined
-    ? timestampQueriesSupported ? " · measuring GPU" : ""
-    : timedUsesFields && measuredFieldsGpuMilliseconds !== undefined
-      && measuredOccludersGpuMilliseconds !== undefined
-      && measuredSceneGpuMilliseconds !== undefined
-    ? ` · ${measuredGpuMilliseconds.toFixed(1)} ms GPU (${measuredFieldsGpuMilliseconds.toFixed(1)} fields + ${measuredOccludersGpuMilliseconds.toFixed(1)} occluders + ${measuredSceneGpuMilliseconds.toFixed(1)} scene${measuredUpscaleGpuMilliseconds > 0 ? ` + ${measuredUpscaleGpuMilliseconds.toFixed(1)} upscale` : ""})`
-    : ` · ${measuredGpuMilliseconds.toFixed(1)} ms GPU scene`;
-  const sceneScale = sceneSize[1]! / previewCanvas.height;
-  const scale = sceneScale < 1 ? ` · scene ${(sceneScale * 100).toFixed(0)}%` : "";
-  const compilation = [sceneCompilationStatus, variantCompilationStatus]
-    .filter(Boolean)
-    .map((status) => ` · ${status}`)
-    .join("");
-  statusElement.textContent = `${rates}${gpuTiming}${scale}${compilation}`;
-  statusElement.title = `${adapterName} · ${previewCanvas.width} × ${previewCanvas.height} · scene ${sceneSize[0]} × ${sceneSize[1]} · ${format(worldTimeSeconds, 1)} s`;
-  syncWorldDateInputs();
+  const parts: Array<[string, number | undefined]> = timedUsesFields
+    ? [
+        ["Sea, land and light", measuredSceneGpuMilliseconds],
+        ["Shadows", measuredOccludersGpuMilliseconds],
+        ["Weather grid", measuredFieldsGpuMilliseconds],
+        ["Sharpening", measuredUpscaleGpuMilliseconds || undefined],
+      ]
+    : [];
+  panel.showCost({
+    framesPerSecond: measuredFramesPerSecond,
+    ticksPerSecond: measuredTicksPerSecond,
+    gpuMs: measuredGpuMilliseconds === undefined ? undefined : {
+      total: measuredGpuMilliseconds,
+      parts: parts.filter((part): part is [string, number] => part[1] !== undefined),
+    },
+    note: `${sceneSize[0]} × ${sceneSize[1]}${sceneSize[1] === previewCanvas.height ? "" : ` shown at ${previewCanvas.width} × ${previewCanvas.height}`} on ${adapterName}`,
+  });
+  setStatus([sceneCompilationStatus, variantCompilationStatus].filter(Boolean).join(" · "));
 }
 
 function advanceFrame(now: number): void {
@@ -1956,7 +1216,7 @@ function advanceFrame(now: number): void {
     }
   });
   const boatState = drivingBoat.state();
-  if (boatState && drivingBoat.follow.checked) {
+  if (boatState && drivingBoat.following) {
     state.cameraX = boatState[0]!; state.cameraY = boatState[1]!;
   }
   const renderFractionSeconds = fixedClockFraction(clock) * fixedTickSeconds;
@@ -1965,15 +1225,12 @@ function advanceFrame(now: number): void {
     renderFractionSeconds * state.worldTimeScale,
   );
   updateRenderedGeometry();
-  if (diagnosticsDetailsElement.open && now >= nextDiagnosticsAt) {
-    updateViewCenterDiagnostics(worldTimeSeconds);
-    nextDiagnosticsAt = now + 250;
-  }
+  panel.follow(now);
   const renderResources = renderResourcesForFrame();
   if (canvasHdr !== Boolean(renderResources.hdr)) {
     configureCanvas(Boolean(renderResources.hdr));
   }
-  if (state.automaticResolution > 0.5) {
+  if (state.autoResolution) {
     resolutionController ??= new PlaygroundResolutionController(state.renderScale);
   } else if (resolutionController) {
     resolutionController.free();
@@ -1987,7 +1244,7 @@ function advanceFrame(now: number): void {
   }
   renderDue = framePacer.frame_due(elapsed, frameRateCap());
   updateUniforms(worldTimeSeconds, elapsed, now);
-  updateStatus(now, ticks, worldTimeSeconds);
+  updateStatus(now, ticks);
 }
 
 function renderFrame(): Promise<void> {
@@ -2309,7 +1566,7 @@ if (!bench) {
     framePacer.frame_rendered(frameRateCap());
     return renderFrame();
   }, () => renderLoopActive, (error) => {
-    if (renderLoopActive) statusElement.textContent = "Rendering failed; retrying";
+    if (renderLoopActive) setStatus("Rendering failed; retrying");
     console.error(error);
   });
 }
@@ -2336,7 +1593,7 @@ let failedScenePipelineVariant: ScenePipelineVariant | undefined;
 let variantCompilationStatus = "";
 
 function scenePipelineVariant(): ScenePipelineVariant {
-  return occluderFieldInspection === 0 ? "eye" : "grids";
+  return state.check === "grids" || state.check === "coverage" ? "grids" : "eye";
 }
 
 function scenePipelines(shaders: SceneShaders, variant: ScenePipelineVariant): Promise<ScenePipelines> {
@@ -2603,7 +1860,11 @@ const fullSceneReady = new Promise<void>((resolve) => requestAnimationFrame(() =
         ],
       }),
     };
-    sceneCompilationStatus = `full scene ready in ${((performance.now() - compilationStartedAt) / 1000).toFixed(1)} s`;
+    const readyStatus = `full scene ready in ${((performance.now() - compilationStartedAt) / 1000).toFixed(1)} s`;
+    previewCanvas.ariaBusy = "false";
+    sceneCompilationStatus = readyStatus;
+    setStatus(readyStatus);
+    setTimeout(() => { if (sceneCompilationStatus === readyStatus) sceneCompilationStatus = ""; }, 5000);
   })
   .catch((error) => {
     sceneCompilationStatus = `scene shader failed: ${String(error)}`;
@@ -2617,11 +1878,13 @@ if (linkedScene.boat && !bench) {
   void fullSceneReady.then(() => {
     if (!sceneRenderResources.fields || drivingBoat.driver || viewShown() !== linkedView) return;
     const { cameraHeightM, fieldOfViewDegrees, diagnostic, worldTimeScale } = state;
-    drivingBoat.sail({ ...drivingBoat.steering, course: drivingBoat.startCourse ?? course });
-    if (!drivingBoat.driver) return;
+    const problem = drivingBoat.sail({ ...drivingBoat.steering, course: drivingBoat.startCourse ?? course });
+    if (problem) {
+      panel.toast(problem);
+      return;
+    }
     drivingBoat.setPaused(worldTimeScale === 0);
     Object.assign(state, { cameraHeightM, fieldOfViewDegrees, diagnostic });
-    renderControls();
   });
 }
 
@@ -2631,7 +1894,7 @@ async function runBench(settings: NonNullable<typeof bench>): Promise<void> {
   resize();
   await fullSceneReady;
   if (!sceneRenderResources.fields) {
-    statusElement.textContent = `Bench cannot start: ${sceneCompilationStatus}`;
+    setStatus(`Bench cannot start: ${sceneCompilationStatus}`);
     return;
   }
   playgroundMainElement.inert = true;
@@ -2641,9 +1904,9 @@ async function runBench(settings: NonNullable<typeof bench>): Promise<void> {
   // GPU clocks settle lower under sustained load; an untimed sweep first lets
   // every scenario, including the first, be timed in that settled state.
   for (const timedFrames of [0, settings.timedFrames]) for (const [index, scenario] of scenarios.entries()) {
-    statusElement.textContent = timedFrames === 0
+    setStatus(timedFrames === 0
       ? `Bench warm-up ${index + 1}/${scenarios.length}`
-      : `Bench ${index + 1}/${scenarios.length}: ${scenario.id}`;
+      : `Bench ${index + 1}/${scenarios.length}: ${scenario.id}`);
     adaptationClock.free();
     adaptationClock = new PlaygroundAdaptationClock();
     Object.assign(state, {
@@ -2654,8 +1917,7 @@ async function runBench(settings: NonNullable<typeof bench>): Promise<void> {
       fieldOfViewDegrees: droneFieldOfViewDegrees(scenario.viewHeightM, production_camera_height_m()),
       worldTimeSeconds: scenario.worldTimeSeconds,
       renderScale: scenario.renderScale ?? 1,
-      graphicsQuality: graphicsQualities.indexOf(scenario.quality ?? "high"),
-      ...presetDetail(scenario.quality ?? "high"),
+      ...detailPresets[scenario.quality ?? "high"],
     });
     await matchScenePipelinesToState();
     if (scenePipelinesVariant !== scenePipelineVariant()) {
@@ -2666,7 +1928,7 @@ async function runBench(settings: NonNullable<typeof bench>): Promise<void> {
     for (let frame = 0; frame < settings.warmupFrames + timedFrames; frame += 1) {
       const now = await new Promise<number>((resolve) => requestAnimationFrame(resolve));
       if (!renderLoopActive) {
-        statusElement.textContent = `Bench stopped at ${scenario.id}: ${statusElement.textContent}`;
+        setStatus(`Bench stopped at ${scenario.id}: ${statusElement.textContent}`);
         return;
       }
       // A fresh adaptation clock settles the eye, and zero elapsed time keeps
@@ -2719,12 +1981,12 @@ async function runBench(settings: NonNullable<typeof bench>): Promise<void> {
     ].join(" ")),
   ].join("\n");
   document.body.append(output);
-  statusElement.textContent = "Bench complete";
+  setStatus("Bench complete");
 }
 
 if (bench) {
   void runBench(bench).catch((error) => {
-    statusElement.textContent = `Bench failed: ${String(error)}`;
+    setStatus(`Bench failed: ${String(error)}`);
     console.error(error);
   });
 }
