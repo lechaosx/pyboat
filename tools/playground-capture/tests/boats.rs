@@ -119,7 +119,7 @@ fn land_leaning_toward_the_camera_hides_a_boat_behind_it() {
         view_height_m: 2_000.0,
         size: (1920, 1080),
     };
-    let behind_m = Vector::new(-28_870.0, 11_470.0);
+    let behind_m = Vector::new(-28_952.0, 10_544.0);
     let open_m = Vector::new(-32_330.0, 9_730.0);
     assert_afloat(behind_m);
     assert_afloat(open_m);
@@ -132,7 +132,7 @@ fn land_leaning_toward_the_camera_hides_a_boat_behind_it() {
 fn a_boat_against_a_steep_shore_stays_visible() {
     // The terrain depth's landform mesh interpolates across the waterline and
     // stands above the water here.
-    let boat_m = Vector::new(-31_242.0, 9_146.0);
+    let boat_m = Vector::new(-31_649.0, 10_339.0);
     let view = View {
         camera_m: [boat_m.x, boat_m.y],
         view_height_m: 15.0,
@@ -147,7 +147,7 @@ fn a_boat_against_a_steep_shore_stays_visible() {
 
 #[test]
 fn a_boat_on_a_dry_beach_stays_visible() {
-    let boat_m = Vector::new(-31_746.0, 10_160.0);
+    let boat_m = Vector::new(-31_733.0, 9_973.0);
     let view = View {
         camera_m: [boat_m.x, boat_m.y],
         view_height_m: 15.0,
@@ -293,7 +293,7 @@ fn srgb_channel_to_linear(channel: u8) -> f32 {
 fn a_boats_shadow_falls_on_the_bed_beside_it_by_the_waters_depth() {
     let world = WorldGeometry::default();
     let world_time_seconds = 1_658_600.0;
-    let boat_m = Vector::new(-7_872.0, 960.0);
+    let boat_m = Vector::new(-7_685.0, 891.0);
     let view = View {
         camera_m: [boat_m.x, boat_m.y],
         view_height_m: 15.0,

@@ -3661,7 +3661,7 @@ fn polar_ice_front_has_frozen_and_open_deep_water_at_one_latitude() {
                 (world.height_m() as f32) * latitude / 180.0,
             );
             let bedrock = procedural_terrain_elevation_m_in_world(world, seed, position);
-            if bedrock > -1_000.0 {
+            if bedrock > -200.0 {
                 continue;
             }
             let solid = procedural_ground_elevation_m(world, seed, winter_seconds, position);
@@ -4484,7 +4484,7 @@ fn procedural_cliffs_continue_below_the_waterline() {
                     }
 
                     cliff_crossings += 1;
-                    let submerged_slope = (water_elevation_m - offshore_elevation_m) / 32.0;
+                    let submerged_slope = -offshore_elevation_m / 64.0;
                     submerged_cliff_crossings += usize::from(submerged_slope >= 0.08);
                 }
             }

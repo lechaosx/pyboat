@@ -105,7 +105,7 @@ fn the_waves_focus_the_suns_beam_on_a_clear_bed_without_adding_or_losing_light()
         let light: Vec<f32> = bed_light(
             "sand",
             480,
-            [-7_799.0, 770.0],
+            [-7_800.0, 1_100.0],
             15.0,
             446_400.0,
             caustics,
@@ -139,11 +139,18 @@ fn the_waves_focus_the_suns_beam_on_a_clear_bed_without_adding_or_losing_light()
 #[test]
 fn detailed_caustics_resolve_more_of_the_faint_net_than_soft_ones() {
     let spread = |caustics| {
-        let mut light: Vec<f32> =
-            bed_light("rock", 480, [-8_420.0, 60.0], 15.0, 4_800.0, caustics, None)
-                .into_iter()
-                .map(|[light, _]| light)
-                .collect();
+        let mut light: Vec<f32> = bed_light(
+            "rock",
+            480,
+            [-8_399.0, -111.0],
+            15.0,
+            4_800.0,
+            caustics,
+            None,
+        )
+        .into_iter()
+        .map(|[light, _]| light)
+        .collect();
         light.sort_by(f32::total_cmp);
         let percentile = |share: f64| light[(share * (light.len() - 1) as f64) as usize];
         percentile(0.9) - percentile(0.1)
@@ -161,7 +168,7 @@ fn detailed_caustics_resolve_more_of_the_faint_net_than_soft_ones() {
 /// texel takes it twice or misses it where its bands meet the level ones.
 #[test]
 fn a_boats_shadow_takes_the_light_on_the_bed_on_every_caustics_setting() {
-    let site = [-7_872.0, 960.0];
+    let site = [-7_685.0, 891.0];
     for caustics in ["off", "soft", "detailed"] {
         let shaded = bed_light("boat", 960, site, 15.0, 446_400.0, caustics, Some(site));
         if caustics == "off" {
@@ -191,7 +198,7 @@ fn the_kelps_shadow_takes_the_light_on_the_bed_only_with_caustics() {
         let light = bed_light(
             "kelp",
             960,
-            [2_066.0, -21_355.0],
+            [985.0, -21_400.0],
             15.0,
             439_200.0,
             caustics,

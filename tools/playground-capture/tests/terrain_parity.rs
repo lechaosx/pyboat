@@ -3888,7 +3888,8 @@ fn the_lab_default_scene_renders_like_the_game() {
 #[test]
 fn the_game_tints_shallow_water_with_its_bottom() {
     let world = WorldGeometry::default();
-    let coast_m = rugged_coast_m();
+    // A sand beach; seaweed darkens rock at this depth.
+    let coast_m = Vector::new(-7_850.0, 880.0);
     let (width, height, view_height_m) = (256, 144, 240.0);
     let image = render_capture(
         "production-shallows",
@@ -3927,7 +3928,7 @@ fn the_game_tints_shallow_water_with_its_bottom() {
         assert!(count >= 100, "only {count} pixels are {depths:?} m deep");
         sum / count as f32
     };
-    // A bright sand or rock bed under a few decimetres of water shows through.
+    // A bright sand bed under a few decimetres of water shows through.
     let shallow = mean_luminance(0.05..0.4);
     let deep = mean_luminance(3.0..f32::INFINITY);
     assert!(

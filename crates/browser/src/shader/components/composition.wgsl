@@ -1368,8 +1368,8 @@ fn ground_bounce_field(
 
 // Ground albedo over the kilometres a cloud base overhead sees, from causes
 // that vary over that distance. Land takes the island-cluster relief, where
-// 0.78 cluster + 0.22 island exceeds 0.30 for the island noise across its
-// range; ice and snow take sea level's climate and weather.
+// 0.78 cluster + 0.22 island exceeds `SHORELINE_LAND_DENSITY` for the island
+// noise across its range; ice and snow take sea level's climate and weather.
 fn regional_ground_albedo(
     position_m: vec2<f32>,
     circle_position: vec4<f32>,
@@ -1378,7 +1378,11 @@ fn regional_ground_albedo(
 ) -> f32 {
     let climate = atmosphere.climate;
     let cluster = terrain_broad_noise(TERRAIN_CLUSTER_NOISE, position_m, circle_position).value;
-    let land = smoothstep(0.10, 0.67, cluster);
+    let land = smoothstep(
+        (SHORELINE_LAND_DENSITY - 0.22) / 0.78,
+        (SHORELINE_LAND_DENSITY + 0.22) / 0.78,
+        cluster,
+    );
     let sea_ice = 1.0 - smoothstep(
         -2.0,
         0.0,

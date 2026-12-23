@@ -93,9 +93,10 @@ const WAVE_GRID_SPACING_M: f64 = 1.0 / 16.0;
 /// so these texels put two across the narrowest rim.
 const CLOUD_SHADOW_SPACING_M: f64 = 4.0;
 /// The broad landform's island octaves run from 1536 m down to 96 m. Over a
-/// rugged island with 320 m peaks (seed 0x5eed around (-10000, 2000) m),
-/// bilinear error at this spacing is 0.40 m at the 99th percentile and 0.71 m
-/// at most over land, near the 0.6 m minimum landform penumbra.
+/// rugged island with 350 m peaks (seed 0x5eed around (-10000, 2000) m),
+/// bilinear error over land at this spacing is 0.14 m at the median, near the
+/// 0.6 m minimum landform penumbra, 1.0 m at the 90th percentile, and 3.4 m at
+/// the 99th and 8.8 m at most, on the walls and gullies of drowned valleys.
 const LANDFORM_FIELD_SPACING_M: f64 = 16.0;
 /// Horizon heights bend where the blocker that defines them changes. In 240 m
 /// views of that island under a light 15° high, 16 m texels scallop shadow

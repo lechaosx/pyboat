@@ -11,7 +11,6 @@ fn visual_hash_unit_pair(value: u32) -> vec2<f32> {
 // gives it, which holds its reasons and constants.
 fn ocean_current_m_s(
     position_m: vec2<f32>,
-    terrain_cluster: TerrainNoiseSample,
     water_depth_m: f32,
     atmosphere: SurfaceAtmosphereSample,
     surface_tide: SurfaceTideSample,
@@ -48,32 +47,17 @@ fn ocean_current_m_s(
         * ocean_tide_height_sample(atmosphere, surface_tide).gradient;
     let stream_m_s = stream_round_land_m_s(
         position_m,
-        terrain_cluster,
         rotate_left(gyre_gradient_m_s) + tidal_stream_m_s,
     );
     let drag_speed_m_s = 1.4e-4 * water_depth_m / (2.0 * 0.0025);
     return stream_m_s * 2.0 / (1.0 + sqrt(1.0 + 2.0 * length(stream_m_s) / drag_speed_m_s));
 }
 
-fn stream_round_land_m_s(
-    position_m: vec2<f32>,
-    cluster: TerrainNoiseSample,
-    stream_m_s: vec2<f32>,
-) -> vec2<f32> {
-    let island = terrain_simplex_fractal_sample_from_circle(
-        TERRAIN_ISLAND_NOISE_FIELD,
-        position_m,
-        periodic_noise_circle_position(position_m),
-        1536.0,
-        3u,
-        0.35,
-        TERRAIN_ISLAND_CIRCLE_OCTAVE_COUNT,
-    );
-    let depth = max(SHORELINE_LAND_DENSITY - 0.78 * cluster.value - 0.22 * island.value, 0.0);
-    let rise_per_m = 0.78 * cluster.gradient + 0.22 * island.gradient;
-    let slope_per_m = max(length(rise_per_m), 1.0e-9);
-    let onshore = rise_per_m / slope_per_m;
-    let shore = 1.0 + depth / slope_per_m / 400.0;
+fn stream_round_land_m_s(position_m: vec2<f32>, stream_m_s: vec2<f32>) -> vec2<f32> {
+    let height = smooth_land_height_sample(position_m);
+    let slope_per_m = max(length(height.gradient), 1.0e-9);
+    let onshore = height.gradient / slope_per_m;
+    let shore = 1.0 + max(-height.value, 0.0) / slope_per_m / 400.0;
     let bent_m_s = stream_m_s + reflect(stream_m_s, onshore) / (shore * shore);
     let step_m = 400.0 * bent_m_s / max(length(bent_m_s), 1.0e-9);
     return bent_m_s * stream_open_share(position_m, step_m)
@@ -81,33 +65,61 @@ fn stream_round_land_m_s(
 }
 
 fn stream_open_share(position_m: vec2<f32>, step_m: vec2<f32>) -> f32 {
-    let land_density = vec2<f32>(
-        smooth_land_density(position_m + step_m),
-        smooth_land_density(position_m + 2.0 * step_m),
+    let height = vec2<f32>(
+        smooth_land_height(position_m + step_m),
+        smooth_land_height(position_m + 2.0 * step_m),
     );
-    let blocked = smoothstep(
-        vec2<f32>(-0.05),
-        vec2<f32>(0.05),
-        land_density - SHORELINE_LAND_DENSITY,
-    );
-    return 1.0 - dot(vec2<f32>(0.5), blocked);
+    return 1.0 - dot(vec2<f32>(0.5), smoothstep(vec2<f32>(-0.05), vec2<f32>(0.05), height));
 }
 
-fn smooth_land_density(position_m: vec2<f32>) -> f32 {
-    return 0.78 * terrain_simplex_fractal_value(
-        TERRAIN_CLUSTER_NOISE_FIELD,
+fn smooth_land_height(position_m: vec2<f32>) -> f32 {
+    let landform = broad_landform(position_m, true);
+    return landform.x / (18.0 * landform.y);
+}
+
+// `smooth_land_height` with its slope.
+fn smooth_land_height_sample(position_m: vec2<f32>) -> TerrainNoiseSample {
+    let circle_position = periodic_noise_circle_position(position_m);
+    let uncut = uncut_landform_sample(
+        terrain_simplex_fractal_sample_from_circle(
+            TERRAIN_CLUSTER_NOISE_FIELD,
+            position_m,
+            circle_position,
+            8192.0,
+            3u,
+            0.5,
+            TERRAIN_CLUSTER_CIRCLE_OCTAVE_COUNT,
+        ),
+        terrain_simplex_fractal_sample_from_circle(
+            TERRAIN_ISLAND_NOISE_FIELD,
+            position_m,
+            circle_position,
+            1536.0,
+            3u,
+            TERRAIN_BROAD_NOISE_PERSISTENCE[TERRAIN_ISLAND_NOISE],
+            TERRAIN_ISLAND_CIRCLE_OCTAVE_COUNT,
+        ),
+    );
+    let landform = drowned_valley_sample(
         position_m,
-        8192.0,
-        3u,
-        0.5,
-        TERRAIN_CLUSTER_CIRCLE_OCTAVE_COUNT,
-    ) + 0.22 * terrain_simplex_fractal_value(
-        TERRAIN_ISLAND_NOISE_FIELD,
-        position_m,
-        1536.0,
-        3u,
-        0.35,
-        TERRAIN_ISLAND_CIRCLE_OCTAVE_COUNT,
+        uncut.unscaled,
+        uncut.elevation_scale,
+        terrain_simplex_fractal_sample_from_circle(
+            TERRAIN_RUGGEDNESS_NOISE_FIELD,
+            position_m,
+            circle_position,
+            2048.0,
+            3u,
+            0.5,
+            TERRAIN_REGIONAL_CIRCLE_OCTAVE_COUNT,
+        ),
+        TerrainNoiseSample(0.0, vec2<f32>(0.0)),
+    );
+    let height = landform.value / (18.0 * uncut.elevation_scale.value);
+    return TerrainNoiseSample(
+        height,
+        landform.gradient / (18.0 * uncut.elevation_scale.value)
+            - height * uncut.elevation_scale.gradient / uncut.elevation_scale.value,
     );
 }
 
@@ -119,7 +131,6 @@ fn ocean_forcing_at(position_m: vec2<f32>) -> vec3<f32> {
     return vec3<f32>(
         ocean_current_m_s(
             position_m,
-            terrain.cluster,
             forcing.water_depth_m,
             atmosphere,
             tide,
