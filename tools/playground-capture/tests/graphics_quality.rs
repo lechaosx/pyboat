@@ -2,7 +2,12 @@
 //! water, the sea-ice edge, and night and storm darkening match the high tier.
 //! Each check also runs on a gameplay-affecting change that it must catch.
 
-use std::{fs, io::BufReader, process::Command};
+use std::{
+    fs,
+    io::BufReader,
+    process::Command,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use browser::{PlaceView, find_place};
 use game::{
@@ -218,43 +223,29 @@ impl LightComparison {
 }
 
 #[test]
-fn lower_tiers_keep_shorelines_shallow_water_and_the_sea_ice_edge() {
-    let summer_ice_edge = summer_ice_edge();
-    for view in [
-        reef_coast(),
-        rocky_shore(),
-        summer_ice_edge,
-        moonlit_coast(),
-    ] {
-        let high = capture_water(&view, &WITHOUT_CAUSTICS_OR_KELP);
-        for quality in LOWER_TIERS {
-            let comparison = compare_water(&high, &capture_water(&view, &["--quality", quality]));
-            assert!(
-                comparison.matches(),
-                "{quality} at {:?}: {comparison:?}",
-                view.camera_m
-            );
-        }
-        // Coastal relief carries reefs, rocks, and fine shorelines, as dropped
-        // terrain octaves would remove them.
-        let without_coastal_relief = compare_water(
-            &high,
-            &capture_water(
-                &view,
-                &[
-                    &WITHOUT_CAUSTICS_OR_KELP[..],
-                    &["--landscape-visibility", "0,1,1,1"],
-                ]
-                .concat(),
-            ),
-        );
-        assert!(
-            !without_coastal_relief.matches(),
-            "control at {:?}: {without_coastal_relief:?}",
-            view.camera_m
-        );
-    }
+fn lower_tiers_keep_the_water_of_a_reef_coast() {
+    assert_lower_tiers_keep_water(&reef_coast());
+}
+
+#[test]
+fn lower_tiers_keep_the_water_of_a_rocky_shore() {
+    assert_lower_tiers_keep_water(&rocky_shore());
+}
+
+#[test]
+fn lower_tiers_keep_the_water_of_a_summer_ice_edge() {
+    assert_lower_tiers_keep_water(&summer_ice_edge());
+}
+
+#[test]
+fn lower_tiers_keep_the_water_of_a_moonlit_coast() {
+    assert_lower_tiers_keep_water(&moonlit_coast());
+}
+
+#[test]
+fn a_moved_ice_edge_counts_as_changed_water() {
     // A week of summer retreat moves the ice edge across open water.
+    let summer_ice_edge = summer_ice_edge();
     let a_week_later = View {
         world_time_seconds: summer_ice_edge.world_time_seconds + 7.0 * 86_400.0,
         ..summer_ice_edge
@@ -264,6 +255,37 @@ fn lower_tiers_keep_shorelines_shallow_water_and_the_sea_ice_edge() {
         &capture_water(&a_week_later, &[]),
     );
     assert!(!moved_ice_edge.matches(), "{moved_ice_edge:?}");
+}
+
+/// Compares the shorelines, shallow water and ice edge that the view shows.
+fn assert_lower_tiers_keep_water(view: &View) {
+    let high = capture_water(view, &WITHOUT_CAUSTICS_OR_KELP);
+    for quality in LOWER_TIERS {
+        let comparison = compare_water(&high, &capture_water(view, &["--quality", quality]));
+        assert!(
+            comparison.matches(),
+            "{quality} at {:?}: {comparison:?}",
+            view.camera_m
+        );
+    }
+    // Coastal relief carries reefs, rocks, and fine shorelines, as dropped
+    // terrain octaves would remove them.
+    let without_coastal_relief = compare_water(
+        &high,
+        &capture_water(
+            view,
+            &[
+                &WITHOUT_CAUSTICS_OR_KELP[..],
+                &["--landscape-visibility", "0,1,1,1"],
+            ]
+            .concat(),
+        ),
+    );
+    assert!(
+        !without_coastal_relief.matches(),
+        "control at {:?}: {without_coastal_relief:?}",
+        view.camera_m
+    );
 }
 
 #[test]
@@ -441,16 +463,12 @@ fn capture(view: &View, arguments: &[&str]) -> Vec<u8> {
         "--world-time",
         &world_time,
     ];
+    // Tests running in parallel may capture the same view.
+    static CAPTURES: AtomicUsize = AtomicUsize::new(0);
     let output = std::env::temp_dir().join(format!(
-        "pyboat-graphics-quality-{}-{:016x}.png",
+        "pyboat-graphics-quality-{}-{}.png",
         std::process::id(),
-        [&view_arguments[..], arguments]
-            .concat()
-            .join(" ")
-            .bytes()
-            .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-                (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
-            }),
+        CAPTURES.fetch_add(1, Ordering::Relaxed),
     ));
     let capture = Command::new(env!("CARGO_BIN_EXE_playground-capture"))
         .args([

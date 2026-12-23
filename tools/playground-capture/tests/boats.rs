@@ -189,8 +189,11 @@ fn highest_water_over_a_hull(footprint_m: f64) -> (Vector, u64, f64, f64) {
                 position_m,
             ))
             .sun_direction;
+            if sun[2] < 0.5 {
+                continue;
+            }
             let sample = procedural_world_environment(world, SEED, tick, position_m);
-            if sun[2] < 0.5 || sample.environment.water_depth_m < 20.0 {
+            if sample.environment.water_depth_m < 20.0 {
                 continue;
             }
             for quarter in 0..4 {
