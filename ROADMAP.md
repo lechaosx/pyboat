@@ -51,9 +51,22 @@ Gameplay starts when the owner is happy with graphics and physics.
     77° in summer.
   - The wall stays closed in every season and for every seed, guarded by a test.
     Calculated from today's climate, it always closes from about 88°.
+- **Richer coasts.** Clearly different kinds of shore, each recognizable from
+  above, that blend naturally into their neighbours. The place in the order is
+  not confirmed.
 - **Polar coast**, together with the sea ice: milky plumes of glacial flour, an
   ice foot and brash ice. Whether glaciers end in cliffs at the sea is open.
 - **Drawing the swell cheaply.** Noted, not scheduled. Boats already ride it.
+
+### Graphics settings
+
+- **Four levels: Minimal, Performance, Balanced and Quality.** Performance holds
+  a steady 30 FPS on a phone, Balanced is meant for laptops, and Quality gives a
+  desktop as much as possible.
+- **Minimal** draws only what matters for play as simple flat shapes, with a grid
+  instead of the sea, for the weakest phones. First a small trial on a real
+  phone: one boat, an island, wind and waves. It shows the same amount of sea as
+  the other levels.
 
 ### Life, air and sky
 
@@ -69,7 +82,6 @@ Gameplay starts when the owner is happy with graphics and physics.
 
 - **The tide follows the drawn Moon.** `tide_height_m` adds the Moon's phase to
   the Sun's hour angle, while the drawn Moon uses its own position in the sky.
-- **Lightning glows at its cloud's own base**, not 2 km up everywhere.
 - **Sea gloss and wetness follow the water's height.** Not very important; at
   the end.
 - **Denser detail on raised land**, which now gets the detail of land at sea
@@ -232,6 +244,9 @@ Each step starts only when the one before proved to be fun.
 
 ## Decided against
 
+- **Hiding as part of the game.** A changed client can draw whatever the server
+  sends, so the server would have to decide what each player sees, at a cost that
+  isn't worth it. Darkness and weather set the mood.
 - **Cheaper stand-ins for caustics, or a fallback for them.** The present map
   stays (e79e172, b59546d).
 - **Glints drawn as points or glitter.**
