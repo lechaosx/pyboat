@@ -9,6 +9,7 @@ mod tests {
             position_m: [0.0; 2],
             strength: 1.0,
             temperature_c: 15.0,
+            base_m: 1_000.0,
         };
         let light = |event, from, to| {
             f64::from(
@@ -78,6 +79,7 @@ mod tests {
             position_m: [0.0; 2],
             strength: 1.0,
             temperature_c: 15.0,
+            base_m: 1_000.0,
         };
         // A 60 Hz frame opening as the stroke strikes.
         let rows = lightning_rows(
@@ -126,6 +128,38 @@ mod tests {
         assert_eq!(first, a.events(g, 0x5eed, p, 585_291.0, 585_294.0));
     }
     #[test]
+    fn flashes_light_up_at_the_base_of_their_own_cloud() {
+        let geometry = WorldGeometry::default();
+        let listener = [-9_999.5, -19_999.5];
+        let events = StormField::default().events(geometry, 0x5eed, listener, 585_291.0, 585_294.0);
+        assert!(!events.is_empty());
+        for event in events {
+            let weather = game::procedural_weather(
+                geometry,
+                0x5eed,
+                (event.seconds / simulation::DT_SECONDS) as u64,
+                rapier2d_f64::glamx::Vec2::new(
+                    event.position_m[0] as f32,
+                    event.position_m[1] as f32,
+                ),
+            );
+            let source = lightning_rows(
+                geometry,
+                event.seconds - 1e-7,
+                event.seconds + 0.01,
+                listener,
+                vec![event],
+            )[0];
+            assert_eq!(
+                source[2],
+                game::lifting_condensation_level_m(
+                    weather.surface_air_temperature_c,
+                    weather.relative_humidity,
+                ),
+            );
+        }
+    }
+    #[test]
     fn low_frame_rate_does_not_skip_arriving_thunder() {
         let e = LightningEvent {
             id: (0, 0, 0, 0),
@@ -133,6 +167,7 @@ mod tests {
             position_m: [0.0; 2],
             strength: 1.0,
             temperature_c: 15.0,
+            base_m: 1_000.0,
         };
         let g = WorldGeometry::default();
         let t = e.arrival(g, [0.0; 2]);
@@ -226,6 +261,7 @@ mod tests {
             position_m: [0.0; 2],
             strength: 1.0,
             temperature_c: 15.0,
+            base_m: 1_000.0,
         };
         let fresh = LightningEvent {
             id: (1, 0, 0, 0),
@@ -253,6 +289,7 @@ mod tests {
             position_m: [0.0, 0.0],
             strength: 1.0,
             temperature_c: 15.0,
+            base_m: 1_000.0,
         };
         let g = WorldGeometry::default();
         let arrival = e.arrival(g, [3430.0, 0.0]);
@@ -292,7 +329,6 @@ use std::collections::HashMap;
 const CELL_M: f64 = 8_000.0;
 const EPOCH_SECONDS: f64 = 16.0;
 const RADIUS_M: f64 = 20_000.0;
-const HEIGHT_M: f64 = 2_000.0;
 
 // Romps et al. (2014, Science 346, 851): cloud-to-ground flashes per area
 // F = η·P·CAPE/E, storms turning CAPE times the rain's mass into lightning
@@ -344,6 +380,8 @@ pub struct LightningEvent {
     pub position_m: [f64; 2],
     pub strength: f32,
     pub temperature_c: f32,
+    /// The height of the storm's cloud base.
+    pub base_m: f32,
 }
 impl LightningEvent {
     fn displacement(self, geometry: WorldGeometry, listener: [f64; 2]) -> [f64; 2] {
@@ -352,10 +390,16 @@ impl LightningEvent {
             self.position_m[1] - listener[1],
         ])
     }
-    pub fn arrival(self, geometry: WorldGeometry, listener: [f64; 2]) -> f64 {
+    /// How far the flash's thunder travels to a listener at sea level.
+    /// Compromise: it all comes from the cloud base.
+    fn thunder_distance_m(self, geometry: WorldGeometry, listener: [f64; 2]) -> f64 {
         let d = self.displacement(geometry, listener);
+        d[0].hypot(d[1]).hypot(f64::from(self.base_m))
+    }
+    pub fn arrival(self, geometry: WorldGeometry, listener: [f64; 2]) -> f64 {
         self.seconds
-            + d[0].hypot(d[1]).hypot(HEIGHT_M) / (331.0 + 0.6 * f64::from(self.temperature_c))
+            + self.thunder_distance_m(geometry, listener)
+                / (331.0 + 0.6 * f64::from(self.temperature_c))
     }
 }
 #[derive(Default)]
@@ -448,6 +492,10 @@ impl StormField {
                                 position_m,
                                 strength: 0.7 + unit(hash(h ^ 4)) as f32 * 0.6,
                                 temperature_c: weather.surface_air_temperature_c,
+                                base_m: game::lifting_condensation_level_m(
+                                    weather.surface_air_temperature_c,
+                                    weather.relative_humidity,
+                                ),
                             })
                         });
                         if let Some(event) = event {
@@ -506,7 +554,7 @@ impl ThunderCursor {
                     d[0] as f32,
                     d[1] as f32,
                     event.strength,
-                    d[0].hypot(d[1]).hypot(HEIGHT_M) as f32,
+                    event.thunder_distance_m(geometry, listener) as f32,
                 ]);
             }
         }
@@ -640,7 +688,7 @@ fn lightning_rows(
                 [
                     d[0] as f32,
                     d[1] as f32,
-                    HEIGHT_M as f32,
+                    event.base_m,
                     (light / f64::from(game::ZENITH_DAYLIGHT_LUX)) as f32,
                 ],
             )

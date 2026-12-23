@@ -10,65 +10,48 @@ const LIGHTNING_COLOR: vec3<f32> = vec3<f32>(0.85, 0.92, 1.0);
 // it, so the light diffuses through the cloud (Thomason & Krider 1982, J.
 // Atmos. Sci. 39, 2051) and leaves through the base below. Flashes begin
 // near the storm's main negative charge, close to the -15 °C level 6-7 km up
-// (Krehbiel 1986, The Earth's Electrical Environment, 90), so about 4 km
-// above a base at the source's 2 km. Storms reach 10-15 km (Stull 2017,
-// Practical Meteorology, ch. 14), and light diffusing through a cloud that
-// absorbs nothing from a fraction f of the way from base to top leaves the
-// base in a share of about 1 - f: 0.5-0.7, so the base sends down half.
+// (Krehbiel 1986, The Earth's Electrical Environment, 90), here at 6 km, so
+// their light sinks from there to the source's base. Storms reach 10-15 km
+// (Stull 2017, Practical Meteorology, ch. 14), and light diffusing through a
+// cloud that absorbs nothing from a fraction f of the way from base to top
+// leaves the base in a share of about 1 - f: 0.4-0.6, so the base sends down
+// half.
 // Diffusing from a depth D, it leaves in proportion to D / (D² + r²)^(3/2)
 // at a distance r along the base (Farrell et al. 1992, Med. Phys. 19, 879),
-// which falls to half at r = D √(2^(2/3) - 1).
+// just as a flash shining evenly through clear air would light a level surface
+// D below it.
 // Compromises: the whole flash leaves through the base as this in-cloud light
 // does, where a return stroke's channel below the base lights the sea
 // directly and the base returns most of its upward light, nearly doubling
-// what the sea gets; and the base glows diffusely in proportion to
-// (1 - r²/R²)², meeting zero with zero slope at R, whose light has a closed
-// form. It falls to half at R √(1 - 2^(-1/2)), so R matches the diffused
-// glow's half width, but it fades to nothing where the diffused glow keeps a
-// long tail.
-const LIGHTNING_FLASH_DEPTH_M: f32 = 4000.0;
-const LIGHTNING_GLOW_RADIUS_M: f32 = LIGHTNING_FLASH_DEPTH_M
-    * sqrt((pow(2.0, 2.0 / 3.0) - 1.0) / (1.0 - sqrt(0.5)));
+// what the sea gets; the base goes on beyond the storm; and ground below the
+// base takes the flash's light as if through clear air too, which is up to 7%
+// less than the glowing base sends it from 264 m, the storms' median, and up to
+// 15% less from 691 m, their highest.
+const LIGHTNING_FLASH_HEIGHT_M: f32 = 6000.0;
+
+fn flash_light(intensity: f32, height_m: f32, offset_m: vec2<f32>) -> f32 {
+    let distance_squared = dot(offset_m, offset_m) + height_m * height_m;
+    return intensity * height_m / (distance_squared * sqrt(distance_squared));
+}
 
 // The light of the flashes' glowing cloud bases at `receiver`: x, the scene
 // light on level ground; y, the light a level surface facing back along
 // `mirrored` would take from a glow filling its view: the exitance of the base
-// where the ray meets it.
+// where the ray meets it. Ground inside the cloud takes the glow around it.
 fn lightning_glow(receiver: CelestialReceiverLight, mirrored: vec3<f32>) -> vec2<f32> {
-    let radius_squared = LIGHTNING_GLOW_RADIUS_M * LIGHTNING_GLOW_RADIUS_M;
     var glow = vec2<f32>(0.0);
     for (var index = 0u; index < 4u; index++) {
         let source = scene.lightning_sources[index];
         if source.w > 0.0 || EVALUATE_ALL_BRANCHES {
             let offset = lightning_delta_m(receiver.position_m, source);
-            let depth_m = source.z - receiver.height_m;
-            let depth_squared = depth_m * depth_m;
-            // Half the flash's light, 2π times its intensity, over the
-            // profile's πR²/3: the exitance at its centre.
-            let exitance = 6.0 * source.w / radius_squared;
-            // Integrating the profile's light on a level receiver over the
-            // base gives E = exitance ((2k(x + 2) - 4x² - 6x) ln(1 + x) - 4kx
-            // + x³ + 6x²) / k²x, with k = R²/h², h its depth, ρ its offset,
-            // x = (q - a) / 2h², a = ρ² + h² - R² and q = √(a² + 4h²R²); q - a
-            // is rearranged where the difference would cancel. Below x = 0.1
-            // the terms cancel down to the leading x³, so their Taylor series
-            // through x⁶ stands in there, with an error of order x⁷.
-            let excess = dot(offset, offset) + depth_squared - radius_squared;
-            let spread = 4.0 * depth_squared * radius_squared;
-            let root = sqrt(excess * excess + spread);
-            let x = 0.5 * select(root - excess, spread / (root + excess), excess > 0.0) / depth_squared;
-            let k = radius_squared / depth_squared;
-            let near = ((2.0 * k * (x + 2.0) - 4.0 * x * x - 6.0 * x) * log(1.0 + x)
-                - 4.0 * k * x + x * x * x + 6.0 * x * x) / (k * k * x);
-            let far = x * x / (k * k) * (k / 3.0 + x * (-k / 3.0 + x * (0.3 * k + 1.0 / 6.0
-                + x * (-(4.0 / 15.0 * k + 0.2) + x * (5.0 / 21.0 * k + 0.2)))));
-            let light = select(near, far, x < 0.1);
-            let from_centre = offset - mirrored.xy * depth_m / mirrored.z;
-            let rim = max(1.0 - dot(from_centre, from_centre) / radius_squared, 0.0);
-            let mirror = select(0.0, rim * rim, mirrored.z > 0.0);
-            // An unlit row, evaluated only when every branch is forced, has no
-            // height, so its terms may not be finite.
-            glow += select(vec2<f32>(0.0), exitance * vec2<f32>(light, mirror), source.w > 0.0);
+            let base_m = max(source.z, receiver.height_m);
+            let from_centre =
+                offset - mirrored.xy * (base_m - receiver.height_m) / mirrored.z;
+            let mirror = flash_light(source.w, LIGHTNING_FLASH_HEIGHT_M - base_m, from_centre);
+            glow += vec2<f32>(
+                flash_light(source.w, LIGHTNING_FLASH_HEIGHT_M - receiver.height_m, offset),
+                select(0.0, mirror, mirrored.z > 0.0),
+            );
         }
     }
     return glow;

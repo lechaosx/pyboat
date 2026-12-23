@@ -1642,6 +1642,13 @@ fn dew_point_c(air_temperature_c: f32, relative_humidity: f32) -> f32 {
     offset_c * saturation_exponent / (growth - saturation_exponent)
 }
 
+/// Espy's height at which lifted surface air condenses, where its clouds have
+/// their base.
+pub fn lifting_condensation_level_m(air_temperature_c: f32, relative_humidity: f32) -> f32 {
+    CONDENSATION_LEVEL_M_PER_C
+        * (air_temperature_c - dew_point_c(air_temperature_c, relative_humidity)).max(0.0)
+}
+
 /// Convective available potential energy of surface air, in J/kg: the work
 /// its buoyancy does, R_d·∫(T_parcel − T) d ln p, as it rises from its
 /// condensation level to where it is no longer buoyant. Compromise: the
@@ -3104,9 +3111,8 @@ pub fn derive_weather(
         - (surface_air_temperature_c - primary.air_temperature_500_hpa_c) / height_500_hpa_m;
     let temperature_gradient_c_per_m = primary.local_temperature_gradient_c_per_m
         + primary.climate_air_temperature_gradient_c_per_m;
-    let condensation_level_m = CONDENSATION_LEVEL_M_PER_C
-        * (surface_air_temperature_c - dew_point_c(surface_air_temperature_c, relative_humidity))
-            .max(0.0);
+    let condensation_level_m =
+        lifting_condensation_level_m(surface_air_temperature_c, relative_humidity);
     // Surface air's ascent through the boundary layer, its reach toward the
     // condensation level, and its lift with the moist glide above, under a
     // wind of that convergence and strain magnitude.
