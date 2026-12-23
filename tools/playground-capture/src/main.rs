@@ -82,6 +82,8 @@ struct Options {
     view_height_m: f32,
     seed: u64,
     world_time_seconds: f64,
+    /// Further clocks at which to capture the same view with the same pipelines.
+    also_at_seconds: Vec<f64>,
     /// Seconds of renderer-local cloud transport accumulated before the capture.
     cloud_motion_seconds: f64,
     diagnostic: ShaderSelection,
@@ -904,6 +906,7 @@ fn default_options() -> Options {
         view_height_m: 480.0,
         seed: 0x5eed,
         world_time_seconds: 37.0,
+        also_at_seconds: Vec::new(),
         cloud_motion_seconds: 0.0,
         diagnostic: scene_selection(),
         detail: GraphicsQuality::High.detail(),
@@ -1009,6 +1012,9 @@ fn parse_options() -> Result<Command, String> {
             "--world-time" => {
                 options.world_time_seconds = parse(&value(&mut arguments)?, &argument)?
             }
+            "--also-at" => options
+                .also_at_seconds
+                .push(parse(&value(&mut arguments)?, &argument)?),
             "--cloud-motion" => {
                 options.cloud_motion_seconds = parse(&value(&mut arguments)?, &argument)?
             }
@@ -1175,8 +1181,13 @@ fn parse_options() -> Result<Command, String> {
     validate_capture_output_path(&options.output)?;
     validate_capture_dimensions(options.width, options.height, u32::MAX)?;
     validate_time_seconds(options.world_time_seconds, "--world-time")?;
-    if !(0.0..=options.world_time_seconds).contains(&options.cloud_motion_seconds) {
-        return Err("--cloud-motion must be from 0 through --world-time seconds".to_owned());
+    let mut earliest_seconds = options.world_time_seconds;
+    for &seconds in &options.also_at_seconds {
+        validate_time_seconds(seconds, "--also-at")?;
+        earliest_seconds = earliest_seconds.min(seconds);
+    }
+    if !(0.0..=earliest_seconds).contains(&options.cloud_motion_seconds) {
+        return Err("--cloud-motion must be from 0 through every capture's seconds".to_owned());
     }
     validate_capture_spatial_inputs(
         options.camera_x_m,
@@ -2078,6 +2089,9 @@ fn print_help() {
            --view-height METRES   positive finite vertical world span (default 480)\n\
            --seed N|0xHEX         deterministic visual seed\n\
            --world-time SECONDS   nonnegative deterministic world time (default 37)\n\
+           --also-at SECONDS      capture the view at this world time too, much faster than a\n\
+                                  run of its own; repeat for more. PATH.png gets the number\n\
+                                  of the repeat, as in PATH.1.png\n\
            --cloud-motion SECONDS  cloud transport an interactive view accumulates over the\n\
                                   SECONDS before --world-time at 1 s frames (default 0)\n\
            --diagnostic NAME      semantic diagnostic output (default scene, the lab composition;\n\
@@ -2651,57 +2665,74 @@ async fn render(options: &Options) -> Result<(), String> {
             options.detail.caustics,
         )
     });
-    let (rgba, adapting_field) = render_world(
-        &device,
-        &queue,
-        &pipeline,
-        &scene_layout,
-        &fieldless_layout,
-        &playground_bind_group,
-        &vertex_buffer,
-        fields.as_ref(),
-        &terrain_depth,
-        bed_light.as_ref(),
-        &wave_tiles,
-        adaptation.as_ref(),
-        options,
-    )?;
-    if let (Some(path), Some(bed_light)) = (&options.bed_light, &bed_light) {
-        let encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("bed light readback encoder"),
-        });
-        fs::write(
-            path,
-            read_texture(&device, &queue, encoder, bed_light.texture())?,
-        )
-        .map_err(|error| format!("failed to write {}: {error}", path.display()))?;
-    }
-    if let Some(path) = &options.terrain_elevations {
-        let encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("terrain depth readback encoder"),
-        });
-        let camera = capture_camera(options)?;
-        let elevations: Vec<u8> = read_texture(&device, &queue, encoder, terrain_depth.texture())?
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .flat_map(|depth| {
-                camera
-                    .elevation_at_terrain_depth_m(f32::from_le_bytes(*depth))
-                    .to_le_bytes()
-            })
-            .collect();
-        fs::write(path, elevations)
+    let extension = path.extension().unwrap_or_default().to_string_lossy();
+    let later = options.also_at_seconds.iter().zip(1..);
+    let captures = std::iter::once((options.world_time_seconds, path.clone())).chain(later.map(
+        |(&seconds, number)| {
+            (
+                seconds,
+                path.with_extension(format!("{number}.{extension}")),
+            )
+        },
+    ));
+    for (world_time_seconds, path) in captures {
+        let options = Options {
+            world_time_seconds,
+            ..options.clone()
+        };
+        let (rgba, adapting_field) = render_world(
+            &device,
+            &queue,
+            &pipeline,
+            &scene_layout,
+            &fieldless_layout,
+            &playground_bind_group,
+            &vertex_buffer,
+            fields.as_ref(),
+            &terrain_depth,
+            bed_light.as_ref(),
+            &wave_tiles,
+            adaptation.as_ref(),
+            &options,
+        )?;
+        if let (Some(path), Some(bed_light)) = (&options.bed_light, &bed_light) {
+            let encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("bed light readback encoder"),
+            });
+            fs::write(
+                path,
+                read_texture(&device, &queue, encoder, bed_light.texture())?,
+            )
             .map_err(|error| format!("failed to write {}: {error}", path.display()))?;
+        }
+        if let Some(path) = &options.terrain_elevations {
+            let encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("terrain depth readback encoder"),
+            });
+            let camera = capture_camera(&options)?;
+            let elevations: Vec<u8> =
+                read_texture(&device, &queue, encoder, terrain_depth.texture())?
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .flat_map(|depth| {
+                        camera
+                            .elevation_at_terrain_depth_m(f32::from_le_bytes(*depth))
+                            .to_le_bytes()
+                    })
+                    .collect();
+            fs::write(path, elevations)
+                .map_err(|error| format!("failed to write {}: {error}", path.display()))?;
+        }
+        write_png(&path, options.width, options.height, &rgba)?;
+        let report = capture_report(&options, &path, &rgba, adapting_field)?;
+        let report_json = serde_json::to_string_pretty(&report)
+            .map_err(|error| format!("failed to serialize report: {error}"))?;
+        let sidecar_path = path.with_extension("json");
+        fs::write(&sidecar_path, &report_json)
+            .map_err(|error| format!("failed to write {}: {error}", sidecar_path.display()))?;
+        println!("{}", serde_json::to_string(&report).unwrap());
     }
-    write_png(path, options.width, options.height, &rgba)?;
-    let report = capture_report(options, path, &rgba, adapting_field)?;
-    let report_json = serde_json::to_string_pretty(&report)
-        .map_err(|error| format!("failed to serialize report: {error}"))?;
-    let sidecar_path = path.with_extension("json");
-    fs::write(&sidecar_path, &report_json)
-        .map_err(|error| format!("failed to write {}: {error}", sidecar_path.display()))?;
-    println!("{}", serde_json::to_string(&report).unwrap());
     Ok(())
 }
 

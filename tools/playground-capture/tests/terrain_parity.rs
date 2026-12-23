@@ -1787,24 +1787,27 @@ fn moon_cloud_shadow_grid_estimate_bounds_the_rendered_moon_share() {
         Vector::new(-12_500.0, -14_500.0),
         Vector::new(12_000.0, -16_000.0),
     ];
-    let mut samples = Vec::new();
-    for position_m in positions {
-        for step in 0..(30 * 8) {
-            let world_time_seconds = 3_094_400.0 - 15.0 * day_s + f64::from(step) * 3.0 * 3_600.0;
-            let light = celestial_lighting(world_celestial_conditions(
-                world,
-                world_time_seconds,
-                position_m,
-            ));
-            if light.moon_direction[2] > 0.02 && light.sun_direction[2] < 0.25 {
-                samples.push((position_m, world_time_seconds));
-            }
-        }
-    }
+    let mut samples = positions
+        .map(|position_m| {
+            let times = (0..(30 * 8))
+                .map(|step| 3_094_400.0 - 15.0 * day_s + f64::from(step) * 3.0 * 3_600.0)
+                .filter(|&world_time_seconds| {
+                    let light = celestial_lighting(world_celestial_conditions(
+                        world,
+                        world_time_seconds,
+                        position_m,
+                    ));
+                    light.moon_direction[2] > 0.02 && light.sun_direction[2] < 0.25
+                })
+                .collect::<Vec<_>>();
+            (position_m, times)
+        })
+        .to_vec();
     // Partial and total lunar eclipse with the Moon high.
-    for world_time_seconds in [91.0 * day_s - 3_840.0, 91.0 * day_s - 240.0] {
-        samples.push((Vector::new(26_850.0, -18_500.0), world_time_seconds));
-    }
+    samples.push((
+        Vector::new(26_850.0, -18_500.0),
+        vec![91.0 * day_s - 3_840.0, 91.0 * day_s - 240.0],
+    ));
     // The deepest solar eclipse at the datum.
     let solar_eclipse_s = 105.0 * day_s;
     let eclipse_position_m = (0..128)
@@ -1828,33 +1831,36 @@ fn moon_cloud_shadow_grid_estimate_bounds_the_rendered_moon_share() {
             eclipse(*left).total_cmp(&eclipse(*right))
         })
         .unwrap();
-    samples.push((eclipse_position_m, solar_eclipse_s));
+    samples.push((eclipse_position_m, vec![solar_eclipse_s]));
     let mut worst: Option<(f64, f64, f64, Vector)> = None;
-    for (position_m, world_time_seconds) in samples {
-        let pixel = render_diagnostic_image_with_view_at(
+    for (position_m, times) in samples {
+        let pixels = render_images_at_times(
             world,
             position_m,
-            world_time_seconds,
+            &times,
             1.0,
             "lighting_receiver_moon_clear_sky_share",
             1,
             1,
+            &[],
         );
-        let rendered = f64::from(if pixel[1] < 255 {
-            srgb_channel_to_linear(pixel[1]) / 10.0
-        } else {
-            srgb_channel_to_linear(pixel[0])
-        });
-        let estimate = browser::moon_clear_sky_share(
-            world,
-            world_time_seconds,
-            [f64::from(position_m.x), f64::from(position_m.y)],
-            [0.5, 0.5],
-            0.0,
-        );
-        let margin = estimate - rendered;
-        if worst.is_none_or(|(worst_margin, ..)| margin < worst_margin) {
-            worst = Some((margin, rendered, world_time_seconds, position_m));
+        for (world_time_seconds, pixel) in times.into_iter().zip(pixels) {
+            let rendered = f64::from(if pixel[1] < 255 {
+                srgb_channel_to_linear(pixel[1]) / 10.0
+            } else {
+                srgb_channel_to_linear(pixel[0])
+            });
+            let estimate = browser::moon_clear_sky_share(
+                world,
+                world_time_seconds,
+                [f64::from(position_m.x), f64::from(position_m.y)],
+                [0.5, 0.5],
+                0.0,
+            );
+            let margin = estimate - rendered;
+            if worst.is_none_or(|(worst_margin, ..)| margin < worst_margin) {
+                worst = Some((margin, rendered, world_time_seconds, position_m));
+            }
         }
     }
     let (margin, rendered, world_time_seconds, position_m) = worst.unwrap();
@@ -3058,16 +3064,17 @@ fn occluder_field_lookups_stay_inside_their_grids() {
     for (position_m, view_height_m) in views {
         let times = grazing_light_times(world, position_m);
         assert!(times.len() >= 4, "{position_m:?}: {times:?}");
-        for world_time_seconds in times {
-            let image = render_diagnostic_image_with_view_at(
-                world,
-                position_m,
-                world_time_seconds,
-                view_height_m,
-                "scene_occluder_coverage",
-                96,
-                54,
-            );
+        let images = render_images_at_times(
+            world,
+            position_m,
+            &times,
+            view_height_m,
+            "scene_occluder_coverage",
+            96,
+            54,
+            &[],
+        );
+        for (world_time_seconds, image) in times.into_iter().zip(images) {
             assert_eq!(
                 clamped_lookup_pixels(&image),
                 0,
@@ -5233,6 +5240,31 @@ fn render_controlled_image_at(
     height: u32,
     controls: &[(&str, &str)],
 ) -> Vec<u8> {
+    render_images_at_times(
+        world,
+        position_m,
+        &[world_time_seconds],
+        view_height_m,
+        diagnostic,
+        width,
+        height,
+        controls,
+    )
+    .remove(0)
+}
+
+/// One picture for each of `times`, all from one run of the capture program.
+#[allow(clippy::too_many_arguments)]
+fn render_images_at_times(
+    world: WorldGeometry,
+    position_m: Vector,
+    times: &[f64],
+    view_height_m: f32,
+    diagnostic: &str,
+    width: u32,
+    height: u32,
+    controls: &[(&str, &str)],
+) -> Vec<Vec<u8>> {
     // Tests running in parallel may request the same capture.
     static CAPTURES: AtomicUsize = AtomicUsize::new(0);
     let output = std::env::temp_dir().join(format!(
@@ -5259,12 +5291,15 @@ fn render_controlled_image_at(
         "--seed",
         &SEED.to_string(),
         "--world-time",
-        &world_time_seconds.to_string(),
+        &times[0].to_string(),
         "--diagnostic",
         diagnostic,
         "--output",
         output.to_str().unwrap(),
     ]);
+    for world_time_seconds in &times[1..] {
+        capture.args(["--also-at", &world_time_seconds.to_string()]);
+    }
     for (option, value) in controls {
         capture.arg(option);
         if !value.is_empty() {
@@ -5279,10 +5314,19 @@ fn render_controlled_image_at(
         "{}",
         String::from_utf8_lossy(&capture.stderr),
     );
-    let bytes = read_image(&output);
-    fs::remove_file(&output).unwrap();
-    fs::remove_file(output.with_extension("json")).unwrap();
-    bytes
+    (0..times.len())
+        .map(|number| {
+            let path = if number == 0 {
+                output.clone()
+            } else {
+                output.with_extension(format!("{number}.png"))
+            };
+            let bytes = read_image(&path);
+            fs::remove_file(&path).unwrap();
+            fs::remove_file(path.with_extension("json")).unwrap();
+            bytes
+        })
+        .collect()
 }
 
 fn read_image(path: &std::path::Path) -> Vec<u8> {
