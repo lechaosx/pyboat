@@ -3,7 +3,7 @@ use std::{
     error::Error,
     future::Future,
     io,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -71,8 +71,19 @@ const DATAGRAM_SEND_BUFFER_BYTES: usize = 2048;
 const MAX_MATCH_BOATS: usize = 64;
 // Every boat's player and some who watch a full match until a place is free.
 const MAX_ACTIVE_SESSIONS: usize = MAX_MATCH_BOATS + 16;
+// So many that a household or a small party can play from behind one address,
+// and so few that one address cannot fill the match.
+// Compromise: a client whose handshake fails can keep its QUIC connection open
+// after its place is free, by leaving the header of a stream unfinished, because
+// wtransport gives no handle to close the connection by before a session starts.
+// And while all boats are taken, one address can hold every place for watching.
+const MAX_ADDRESS_CONNECTIONS: usize = 16;
 const MAX_PENDING_CONNECTION_MESSAGES: usize = 16;
 const MAX_CLIENT_MESSAGE_BYTES: usize = 1024;
+// What a connection may send in streams before the server reads it: every
+// message it takes at once, and as much again for HTTP/3's own streams.
+const RECEIVE_WINDOW_BYTES: u32 =
+    2 * (MAX_PENDING_CONNECTION_MESSAGES * MAX_CLIENT_MESSAGE_BYTES) as u32;
 const WEBTRANSPORT_PATH: &str = "/game";
 const WEBTRANSPORT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECTION_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
@@ -103,6 +114,7 @@ enum ConnectionEvent {
     Upgraded {
         connection: Connection,
         key: Option<u128>,
+        address_place: Arc<()>,
     },
     Connected {
         player_id: String,
@@ -946,6 +958,7 @@ pub fn tls_config(address: SocketAddr, identity: Identity) -> ServerResult<Serve
     tls.alpn_protocols = vec![wtransport::tls::WEBTRANSPORT_ALPN.to_vec()];
     let mut transport = QuicTransportConfig::default();
     transport.datagram_send_buffer_size(DATAGRAM_SEND_BUFFER_BYTES);
+    transport.receive_window(RECEIVE_WINDOW_BYTES.into());
     Ok(ServerConfig::builder()
         .with_bind_address(address)
         .with_custom_tls_and_transport(tls, transport)
@@ -979,6 +992,8 @@ where
 {
     let (events, mut incoming_events) = mpsc::channel(MAX_PENDING_CONNECTION_EVENTS);
     let mut connections: HashMap<String, SessionState> = HashMap::new();
+    // Every connection holds a clone of its address's place until it ends.
+    let mut address_places: HashMap<IpAddr, Arc<()>> = HashMap::new();
     let mut game_match = GameMatch::new_with_world_geometry(match_seed, world_geometry);
     let mut next_player_number = 1_u64;
     let mut next_boat_number = 1_u64;
@@ -1014,11 +1029,19 @@ where
                 return Ok(());
             }
             incoming_session = endpoint.accept(), if upgrades.len() < MAX_PENDING_CONNECTION_EVENTS => {
+                address_places.retain(|_, place| Arc::strong_count(place) > 1);
+                let address = incoming_session.remote_address().ip();
+                let address_place = Arc::clone(address_places.entry(address).or_default());
+                if Arc::strong_count(&address_place) > 1 + MAX_ADDRESS_CONNECTIONS {
+                    incoming_session.refuse();
+                    continue;
+                }
                 let events = events.clone();
                 upgrades.spawn(async move {
-                    match upgrade_connection(incoming_session).await {
+                    let upgrade = timeout(WEBTRANSPORT_HANDSHAKE_TIMEOUT, upgrade_connection(incoming_session));
+                    match upgrade.await.unwrap_or_else(|elapsed| Err(elapsed.into())) {
                         Ok((connection, key)) => {
-                            drop(events.send(ConnectionEvent::Upgraded { connection, key }).await);
+                            drop(events.send(ConnectionEvent::Upgraded { connection, key, address_place }).await);
                         }
                         Err(error) => eprintln!("WebTransport connection failed: {error}"),
                     }
@@ -1035,7 +1058,7 @@ where
                 }
             }
             Some(event) = incoming_events.recv() => match event {
-                ConnectionEvent::Upgraded { connection, key } => {
+                ConnectionEvent::Upgraded { connection, key, address_place } => {
                     // A page has one session. The server may not have noticed
                     // yet that the earlier one is dead, so it ends here and
                     // leaves its place to the new one.
@@ -1050,11 +1073,13 @@ where
                         .players
                         .iter()
                         .any(|boat| key.is_some() && boat.key == key);
-                    if !returns
-                        && (sessions.len() >= MAX_ACTIVE_SESSIONS + replaced.len()
-                            || connections.len() >= MAX_ACTIVE_SESSIONS)
-                    {
-                        upgrades.spawn(async move { end_session(&connection, CloseReason::MatchFull).await });
+                    // Every boat's player can return to a server full of others.
+                    let places = MAX_ACTIVE_SESSIONS + if returns { MAX_MATCH_BOATS } else { 0 };
+                    if sessions.len() >= places + replaced.len() || connections.len() >= places {
+                        upgrades.spawn(async move {
+                            let _address_place = address_place;
+                            end_session(&connection, CloseReason::MatchFull).await;
+                        });
                         continue;
                     }
                     let player_number = next_player_number;
@@ -1062,14 +1087,19 @@ where
                     next_player_number += 1;
                     let events = events.clone();
                     sessions.spawn(async move {
-                        if let Err(error) = handle_connection(
-                            connection,
+                        let _address_place = address_place;
+                        let result = handle_connection(
+                            connection.clone(),
                             key,
                             player_id,
                             game_match.match_seed,
                             game_match.world_geometry,
                             events,
-                        ).await {
+                        ).await;
+                        // A stream whose header the client left unfinished
+                        // would keep the connection open.
+                        connection.close(VarInt::from_u32(0), b"");
+                        if let Err(error) = result {
                             eprintln!("WebTransport connection failed: {error}");
                         }
                     });
@@ -1138,7 +1168,7 @@ where
 async fn upgrade_connection(
     incoming_session: IncomingSession,
 ) -> ConnectionResult<(Connection, Option<u128>)> {
-    let request = timeout(WEBTRANSPORT_HANDSHAKE_TIMEOUT, incoming_session).await??;
+    let request = incoming_session.await?;
     let (path, key) = match request.path().split_once(BOAT_KEY_QUERY) {
         Some((path, key)) => (path, u128::from_str_radix(key, 16).ok()),
         None => (request.path(), None),
@@ -1163,7 +1193,12 @@ async fn handle_connection(
         match_seed,
         world_geometry,
     })?;
-    send_reliable_message(&connection, &welcome).await?;
+    // A client can give no credit for the stream and leave this waiting.
+    timeout(
+        WEBTRANSPORT_HANDSHAKE_TIMEOUT,
+        send_reliable_message(&connection, &welcome),
+    )
+    .await??;
     let (outbound, mut outbound_updates) = watch::channel(None);
     let (registered, registration) = oneshot::channel();
     events
