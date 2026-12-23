@@ -339,6 +339,31 @@ fn rendered_terrain_matches_authoritative_rust_across_rectangles() {
 }
 
 #[test]
+fn rendered_valleys_and_reefs_match_authoritative_rust() {
+    let world = WorldGeometry::default();
+    for (place, position_m, elevations_m) in [
+        ("valley wall", Vector::new(-10_310.0, 774.0), 4.0..8.0),
+        ("valley floor", Vector::new(-9_942.0, 3_398.0), -11.5..-9.0),
+        ("reef crest", Vector::new(-9_042.0, 3_398.0), -1.2..-0.2),
+    ] {
+        let expected_m = procedural_terrain_elevation_m(world, SEED, position_m);
+        assert!(
+            elevations_m.contains(&expected_m),
+            "no {place} at {position_m:?} any more, where the ground lies at {expected_m} m",
+        );
+        let image =
+            render_controlled_image_at(world, position_m, 0.0, 1.0, "terrain_elevation", 1, 1, &[]);
+        let expected = signed_debug_pixel(expected_m / 12.0);
+        for channel in 0..3 {
+            assert!(
+                image[channel].abs_diff(expected[channel]) <= 3,
+                "{place}: {image:?} != {expected:?} for elevation {expected_m}",
+            );
+        }
+    }
+}
+
+#[test]
 fn rendered_surface_conditions_match_authoritative_rust_at_world_positions() {
     let world = WorldGeometry::new(80_000.0, 40_000.0).unwrap();
     let tick = 0;
@@ -3499,14 +3524,14 @@ fn assert_flips_within_a_quarter_pixel_pan(
     );
 }
 
-/// A point on the longitude seam where a shoreline crosses it.
+/// A point on the longitude seam where an island's shoreline crosses it.
 fn seam_shore_m(world: WorldGeometry) -> (f32, f32) {
     let seam_x_m = 0.5 * (world.width_m() as f32) - 1.0;
     let seam_shore_y_m = (0..60_000)
         .map(|step| 10.0 * step as f32)
         .find(|&y_m| {
             let elevation =
-                |y_m| procedural_terrain_elevation_m(world, SEED, Vector::new(seam_x_m, y_m));
+                |y_m| broad_landform_elevation_m(world, SEED, Vector::new(seam_x_m, y_m));
             elevation(y_m).signum() != elevation(y_m + 10.0).signum()
         })
         .expect("a shoreline should cross the longitude seam");

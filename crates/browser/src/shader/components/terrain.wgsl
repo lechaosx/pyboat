@@ -228,6 +228,8 @@ fn procedural_terrain_sample_with_climate_from_circle(
     return solid_ice_sample(bedrock, bedrock.cluster, climate, position_m);
 }
 
+const CORAL_REEF_ELEVATION_M: f32 = -0.5;
+
 // Terrain before climate-derived ice.
 fn procedural_bedrock_sample_from_circle(
     position_m: vec2<f32>,
@@ -295,6 +297,18 @@ fn procedural_bedrock_sample_from_circle(
         ruggedness_noise,
         gullies,
     );
+    var uncut: TerrainNoiseSample;
+    uncut.value = unscaled.value * elevation_scale.value;
+    uncut.gradient = unscaled.gradient * elevation_scale.value
+        + unscaled.value * elevation_scale.gradient;
+    let reef_flat = coral_reef_flat_sample(
+        terrain_position_m,
+        uncut,
+        island_ruggedness,
+        ruggedness_noise,
+    );
+    // Waves break the seaward crest to bare rock and carry its sand into the lagoon.
+    let coral_rock = without_share(reef_flat, terrain_smoothstep_sample(-4.4, -3.6, uncut));
 
     var base_depth: TerrainNoiseSample;
     base_depth.value = -base.value;
@@ -315,21 +329,16 @@ fn procedural_bedrock_sample_from_circle(
         // A valley cut deep into the ground bares rock on its walls, too steep
         // to hold sand, down to where sediment covers their feet.
         var cut: TerrainNoiseSample;
-        cut.value = unscaled.value * elevation_scale.value - base.value;
-        cut.gradient = unscaled.gradient * elevation_scale.value
-            + unscaled.value * elevation_scale.gradient - base.gradient;
+        cut.value = uncut.value - base.value;
+        cut.gradient = uncut.gradient - base.gradient;
         let cut_deep = terrain_smoothstep_sample(2.0, 10.0, cut);
         let above_foot = terrain_smoothstep_sample(-4.0, -2.0, base);
         var bare_wall: TerrainNoiseSample;
         bare_wall.value = cut_deep.value * above_foot.value;
         bare_wall.gradient = cut_deep.gradient * above_foot.value
             + cut_deep.value * above_foot.gradient;
-        let walled = bare_wall.value > substrate_rock.value;
         coastal_rock = noise_sample_or_zero(
-            TerrainNoiseSample(
-                select(substrate_rock.value, bare_wall.value, walled),
-                select(substrate_rock.gradient, bare_wall.gradient, walled),
-            ),
+            higher_sample(higher_sample(substrate_rock, bare_wall), coral_rock),
             coastal_relief,
         );
     }
@@ -363,8 +372,9 @@ fn procedural_bedrock_sample_from_circle(
 
     var terrain: TerrainSample;
     terrain.cluster = cluster;
-    terrain.elevation_m = -deepened_depth_m;
-    terrain.gradient = -deepened_depth_gradient;
+    terrain.elevation_m = mix(-deepened_depth_m, CORAL_REEF_ELEVATION_M, reef_flat.value);
+    terrain.gradient = -deepened_depth_gradient * (1.0 - reef_flat.value)
+        + reef_flat.gradient * (CORAL_REEF_ELEVATION_M + deepened_depth_m);
     terrain.material_elevation_m = terrain.elevation_m;
     terrain.material_gradient = terrain.gradient;
     terrain.ice_amount = 0.0;
@@ -532,8 +542,12 @@ fn procedural_bedrock_sample_from_circle(
     }
     let coastal_rock_amount = coastal_rock.value;
     let coastal_rock_relief = terrain_smoothstep_sample(0.42, 0.60, coastal_rock);
+    let reef_ruggedness = higher_sample(
+        ruggedness,
+        TerrainNoiseSample(0.4 * coral_rock.value, 0.4 * coral_rock.gradient),
+    );
     let reef_detail_amount = coastal_rock_relief.value
-        * (0.05 + 1.55 * ruggedness.value);
+        * (0.05 + 1.55 * reef_ruggedness.value);
     var coastal_detail_mask_value = seabed_mask_value;
     var coastal_detail_mask_gradient = seabed_mask_gradient;
     if rock_mask_value > seabed_mask_value {
@@ -617,9 +631,9 @@ fn procedural_bedrock_sample_from_circle(
     ) + 1.6 * landscape_visibility.x * (
         coastal_detail_mask_gradient * reef_detail_amount * reef.value
             + coastal_rock_relief.gradient
-                * (0.05 + 1.55 * ruggedness.value)
+                * (0.05 + 1.55 * reef_ruggedness.value)
                 * coastal_detail_mask_value * reef.value
-            + ruggedness.gradient * 1.55
+            + reef_ruggedness.gradient * 1.55
                 * coastal_rock_relief.value * coastal_detail_mask_value * reef.value
             + reef.gradient * coastal_detail_mask_value * reef_detail_amount
     ) + landscape_visibility.x * 2.0 * (
@@ -837,14 +851,11 @@ fn drowned_valley_sample(
     base.gradient = unscaled.gradient * elevation_scale.value
         + unscaled.value * elevation_scale.gradient;
     let high_ground = terrain_smoothstep_sample(2.2, 5.4, unscaled);
-    let latitude_degrees = surface_latitude_degrees_at(position_m);
-    var poleward: TerrainNoiseSample;
-    poleward.value = abs(latitude_degrees);
-    poleward.gradient = vec2<f32>(
-        0.0,
-        sign(latitude_degrees) * degrees(surface_latitude_gradient_rad_per_m_at(position_m)),
+    let glaciated = terrain_smoothstep_sample(
+        40.0,
+        55.0,
+        absolute_latitude_sample(position_m),
     );
-    let glaciated = terrain_smoothstep_sample(40.0, 55.0, poleward);
     var height_above_floor: TerrainNoiseSample;
     height_above_floor.value = base.value + 5.0 + 3.0 * glaciated.value;
     height_above_floor.gradient = base.gradient + 3.0 * glaciated.gradient;
@@ -916,6 +927,66 @@ fn valley_share_sample(
     return TerrainNoiseSample(
         depth_share * inside * inside,
         -4.0 * depth_share * inside * across * across_gradient,
+    );
+}
+
+// Keep synchronized with `coral_reef_flat` in `crates/game/src/lib.rs`, which
+// explains the model.
+fn coral_reef_flat_sample(
+    position_m: vec2<f32>,
+    uncut: TerrainNoiseSample,
+    island_ruggedness: TerrainNoiseSample,
+    ruggedness_noise: TerrainNoiseSample,
+) -> TerrainNoiseSample {
+    var built: TerrainNoiseSample;
+    built.value = 0.0;
+    built.gradient = vec2<f32>(0.0);
+    let on_edge = uncut.value > -5.0 && uncut.value < -2.8;
+    if !on_edge && !EVALUATE_ALL_BRANCHES {
+        return built;
+    }
+    built = terrain_smoothstep_sample(-5.0, -4.4, uncut);
+    let inshore = terrain_smoothstep_sample(-4.2, -2.8, uncut);
+    let cold = terrain_smoothstep_sample(28.0, 33.0, absolute_latitude_sample(position_m));
+    let muddy = terrain_smoothstep_sample(
+        0.0,
+        0.5,
+        valley_share_sample(
+            position_m,
+            ruggedness_noise,
+            TerrainNoiseSample(0.0, vec2<f32>(0.0)),
+        ),
+    );
+    built = without_share(built, inshore);
+    built = without_share(built, cold);
+    built = without_share(built, island_ruggedness);
+    return noise_sample_or_zero(without_share(built, muddy), on_edge);
+}
+
+fn higher_sample(first: TerrainNoiseSample, second: TerrainNoiseSample) -> TerrainNoiseSample {
+    let second_higher = second.value > first.value;
+    return TerrainNoiseSample(
+        select(first.value, second.value, second_higher),
+        select(first.gradient, second.gradient, second_higher),
+    );
+}
+
+// `amount` times one minus `share`.
+fn without_share(amount: TerrainNoiseSample, share: TerrainNoiseSample) -> TerrainNoiseSample {
+    return TerrainNoiseSample(
+        amount.value * (1.0 - share.value),
+        amount.gradient * (1.0 - share.value) - amount.value * share.gradient,
+    );
+}
+
+fn absolute_latitude_sample(position_m: vec2<f32>) -> TerrainNoiseSample {
+    let latitude_degrees = surface_latitude_degrees_at(position_m);
+    return TerrainNoiseSample(
+        abs(latitude_degrees),
+        vec2<f32>(
+            0.0,
+            sign(latitude_degrees) * degrees(surface_latitude_gradient_rad_per_m_at(position_m)),
+        ),
     );
 }
 

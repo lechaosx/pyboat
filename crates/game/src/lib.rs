@@ -258,6 +258,8 @@ const TERRAIN_REGIONAL_CIRCLE_OCTAVE_COUNT: usize = 3;
 /// The land density, 0.78 cluster + 0.22 island noise, at sea level.
 /// scene-state.wgsl mirrors it.
 const SHORELINE_LAND_DENSITY: f64 = 0.27;
+// Coral grows up to about the lowest tides. terrain.wgsl mirrors it.
+const CORAL_REEF_ELEVATION_M: f64 = -0.5;
 /// Vertical scale of the broad landform. scene-state.wgsl mirrors it.
 pub const TERRAIN_ELEVATION_SCALE: f64 = 3.0;
 const TIDE_OCTAVE_COUNT: usize = 3;
@@ -3570,6 +3572,16 @@ fn procedural_terrain_surface_causes(
         || ruggedness_noise,
         || terrain_gully_noise(world_geometry, match_seed, position_m),
     );
+    let reef_flat = coral_reef_flat(
+        world_geometry,
+        match_seed,
+        position_m,
+        uncut_elevation_m,
+        island_ruggedness,
+        ruggedness_noise,
+    );
+    // Waves break the seaward crest to bare rock and carry its sand into the lagoon.
+    let coral_rock = reef_flat * (1.0 - smoothstep_range(-4.4, -3.6, uncut_elevation_m));
     let coastal_rock_amount = if base_elevation_m > -32.0 && base_elevation_m < 12.0 {
         // A valley cut deep into the ground bares rock on its walls, too steep
         // to hold sand, down to where sediment covers their feet.
@@ -3590,6 +3602,7 @@ fn procedural_terrain_surface_causes(
             ) as f64,
         )
         .max(bare_wall)
+        .max(coral_rock)
     } else {
         0.0
     };
@@ -3598,7 +3611,11 @@ fn procedural_terrain_surface_causes(
     let ocean_floor_depth_m = 3_000.0 + 3_000.0 * trench_depth;
     let positive_base_depth_m = base_depth_m.max(0.0);
     let shaped_depth_m = base_depth_m + 0.015 * positive_base_depth_m.powi(4);
-    let mut terrain_elevation_m = -shaped_depth_m.min(ocean_floor_depth_m);
+    let mut terrain_elevation_m = lerp(
+        -shaped_depth_m.min(ocean_floor_depth_m),
+        CORAL_REEF_ELEVATION_M,
+        reef_flat,
+    );
     let land_detail_mask = smoothstep_range(1.0, 8.0, base_elevation_m);
     if land_detail_mask > 0.0 {
         let land_detail = terrain_simplex_fractal_noise(
@@ -3705,7 +3722,7 @@ fn procedural_terrain_surface_causes(
             + 1.6
                 * coastal_detail_mask
                 * coastal_rock_relief_amount
-                * (0.05 + 1.55 * ruggedness)
+                * (0.05 + 1.55 * ruggedness.max(0.4 * coral_rock))
                 * reef
             + 2.0 * rock_mask * coastal_rock_relief_amount * reef_peak
             + 1.8
@@ -3716,6 +3733,48 @@ fn procedural_terrain_surface_causes(
         coastal_sediment_amount,
         maritime_temperature_anomaly_c,
     }
+}
+
+/// How far coral has built the bed up to `CORAL_REEF_ELEVATION_M`: a reef along
+/// the edge of the shelf with a lagoon behind it, broken where a drowned
+/// valley's river kept the water fresh and muddy.
+///
+/// Coral needs water above 18 °C all year, which here ends near 30° of
+/// latitude, and light, which ends it down the outer slope. Compromise: the
+/// reef follows a depth of the broad landform, not the swell or the history of
+/// sea level that shape real ones, shelves too steep to hold a flat have none,
+/// and a stream feels only the depth over it: the reef neither turns the stream
+/// nor shelters the lagoon.
+/// Keep synchronized with `coral_reef_flat_sample` in
+/// `crates/browser/src/shader/components/terrain.wgsl`.
+fn coral_reef_flat(
+    world_geometry: WorldGeometry,
+    match_seed: u64,
+    position_m: Vector,
+    uncut_elevation_m: f64,
+    island_ruggedness: f64,
+    ruggedness_noise: f64,
+) -> f64 {
+    if !(-5.0..-2.8).contains(&uncut_elevation_m) {
+        return 0.0;
+    }
+    let latitude_degrees = f64::from(field_latitude_degrees(world_geometry, position_m.y).abs());
+    smoothstep_range(-5.0, -4.4, uncut_elevation_m)
+        * (1.0 - smoothstep_range(-4.2, -2.8, uncut_elevation_m))
+        * (1.0 - smoothstep_range(28.0, 33.0, latitude_degrees))
+        * (1.0 - island_ruggedness)
+        * (1.0
+            - smoothstep_range(
+                0.0,
+                0.5,
+                valley_share(
+                    world_geometry,
+                    match_seed,
+                    position_m,
+                    ruggedness_noise,
+                    0.0,
+                ),
+            ))
 }
 
 /// The regional ruggedness of coasts and hills before its smoothstep.
