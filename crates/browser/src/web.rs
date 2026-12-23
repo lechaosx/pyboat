@@ -3008,20 +3008,6 @@ impl BrowserGame {
         let navigator = js_sys::Reflect::get(&window, &JsValue::from_str("navigator"))?;
         let device_memory_gb =
             js_sys::Reflect::get(&navigator, &JsValue::from_str("deviceMemory"))?.as_f64();
-        build_pipelines_asynchronously(touch_screen);
-        let renderer = Renderer::new(
-            canvas,
-            graphics,
-            crate::baked_surface_memory_bytes(touch_screen, device_memory_gb),
-            progress.as_ref(),
-        )
-        .await?;
-        if !renderer.is_available() {
-            return Err(JsValue::from_str(
-                "WebGPU became unavailable during startup",
-            ));
-        }
-        report_loading(progress.as_ref(), "Connecting to the match").await?;
         let client = Rc::new(RefCell::new(MultiplayerClient::new()));
         let pending_snapshot = Rc::new(RefCell::new(None));
         let connection_status = Rc::new(Cell::new(ConnectionStatus::Connecting));
@@ -3043,6 +3029,30 @@ impl BrowserGame {
             Rc::clone(&sending_datagrams),
             Rc::clone(&sending_reliable),
         )?;
+        build_pipelines_asynchronously(touch_screen);
+        let renderer = async {
+            let renderer = Renderer::new(
+                canvas,
+                graphics,
+                crate::baked_surface_memory_bytes(touch_screen, device_memory_gb),
+                progress.as_ref(),
+            )
+            .await?;
+            if !renderer.is_available() {
+                return Err(JsValue::from_str(
+                    "WebGPU became unavailable during startup",
+                ));
+            }
+            Ok(renderer)
+        }
+        .await
+        .inspect_err(|_| {
+            // A session that opens after this closes itself.
+            connection_status.set(ConnectionStatus::Closed);
+            if let Some(session) = transport.borrow_mut().take() {
+                session.close(0, "Client shutdown");
+            }
+        })?;
 
         Ok(Self {
             client,
