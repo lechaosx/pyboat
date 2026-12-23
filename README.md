@@ -22,8 +22,8 @@ npm run dev
 This serves the game at `/` and the playground at `/playground/`. The playground
 needs no server: visit known scenes or any other place, change its time and look,
 or sail a dinghy or a brig there. "Copy link" copies an address that opens the
-same scene again. The Controller Lab at `/playground/controller-lab/` compares
-ways of controlling sail and rudder side by side.
+same scene again. "Compare two ways of steering" shows how two sailors answer the
+same input, and their forces for every push of the stick.
 
 ### Browser multiplayer
 

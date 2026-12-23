@@ -104,6 +104,22 @@
           </details>
         </section>
       </aside>
+      <aside id="compare" class="box" aria-label="Compare ways of steering" hidden>
+        <div class="sides">
+          <label><b class="key a">A</b><select id="compare-a"></select><span id="compare-a-hint" class="hint"></span></label>
+          <label><b class="key b">B</b><select id="compare-b"></select><span id="compare-b-hint" class="hint"></span></label>
+        </div>
+        <div class="view-choice"><div class="segments" role="group" aria-label="Comparison"><button type="button" value="replay">Same input, still water</button><button type="button" value="forces">Forces</button></div><button id="compare-close" class="quiet" type="button">Close</button></div>
+        <div class="conditions">
+          <label>Input<select id="compare-input"><option value="keyboard_ahead_then_let_go_at_10s">Ahead, let go at 10 s</option><option value="keyboard_ahead_then_astern_at_10s">Ahead, then astern at 10 s</option><option value="keyboard_left">Full left</option><option value="keyboard_full_ahead_left">Full ahead and left</option><option value="stick_left">Stick to the left</option><option value="stick_partial_up_left">Stick up and left</option></select></label>
+          <label>Show<select id="compare-metric"></select></label>
+          <label>Wind from<select id="compare-bearing"><option value="0">Ahead</option><option value="45">Port bow</option><option value="90" selected>Port side</option><option value="135">Port quarter</option><option value="180">Astern</option></select></label>
+          <label>Wind<select id="compare-wind"><option value="0">None</option><option value="3">3 m/s</option><option value="6">6 m/s</option><option value="10" selected>10 m/s</option><option value="16">16 m/s</option><option value="20">20 m/s</option></select></label>
+          <label>Starting speed<select id="compare-speed"><option value="2" selected>2 m/s ahead</option><option value="0">At rest</option><option value="-2">2 m/s astern</option></select></label>
+        </div>
+        <p id="compare-message" class="hint" role="status"></p>
+        <div id="compare-results"></div>
+      </aside>
       <nav id="tabs" aria-label="Controls"><button type="button" value="scene">Scene</button><button type="button" value="sail">Sail</button><button type="button" value="look">Look</button><button type="button" value="more">More</button></nav>
       <div id="toast" class="box" role="status" hidden><span id="toast-text"></span><button id="toast-close" type="button">Close</button></div>
     </main>
