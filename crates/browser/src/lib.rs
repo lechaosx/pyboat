@@ -615,7 +615,8 @@ pub struct MultiplayerClient {
     input_history: Vec<InputCommand>,
     input_accumulator_seconds: f64,
     next_viewport_sequence: i64,
-    sent_viewport_radius_m: Option<f32>,
+    /// The view radius and the watched boat the server was last told.
+    sent_viewport: Option<(f32, Option<String>)>,
     time_seconds: f64,
     prediction: SharedSimulation,
     predicted_boats: HashMap<String, PredictedBoat>,
@@ -659,7 +660,7 @@ impl MultiplayerClient {
             input_history: Vec::new(),
             input_accumulator_seconds: 0.0,
             next_viewport_sequence: 1,
-            sent_viewport_radius_m: None,
+            sent_viewport: None,
             time_seconds: 0.0,
             prediction: SharedSimulation::new(),
             predicted_boats: HashMap::new(),
@@ -709,6 +710,10 @@ impl MultiplayerClient {
                     self.motion_intent = MotionIntent::default();
                     self.predicted_boats.clear();
                     self.corrections.clear();
+                    // Sinking later leaves the view on the wreck.
+                    if self.player_id.is_some() {
+                        self.spectator_target = None;
+                    }
                 }
                 self.spectator_focus_m = PhysicsVector::from(focus_m);
                 let previous_motion = self
@@ -749,7 +754,6 @@ impl MultiplayerClient {
                 .is_some_and(|target| !self.players.iter().any(|player| &player.id == target))
             {
                 self.spectator_target = None;
-                self.sent_viewport_radius_m = None;
             }
         }
     }
@@ -758,10 +762,7 @@ impl MultiplayerClient {
         if self.health().is_some_and(|health| health > 0.0) {
             return;
         }
-        if self.spectator_target != target {
-            self.spectator_target = target;
-            self.sent_viewport_radius_m = None;
-        }
+        self.spectator_target = target;
     }
 
     pub fn players(&self) -> &[protocol::PlayerSummary] {
@@ -787,7 +788,7 @@ impl MultiplayerClient {
     pub fn disconnect(&mut self) {
         self.session_state = ClientSessionState::Disconnected;
         self.input_history.clear();
-        self.sent_viewport_radius_m = None;
+        self.sent_viewport = None;
         let player_id = self.player_id.as_ref();
         for (boat_id, boat) in &mut self.boats {
             if Some(boat_id) == player_id {
@@ -819,10 +820,11 @@ impl MultiplayerClient {
     }
 
     pub fn update_viewport(&mut self, radius_m: f32) -> Option<ClientMessage> {
-        if !self.is_ready() || self.sent_viewport_radius_m == Some(radius_m) {
+        let viewport = Some((radius_m, self.spectator_target.clone()));
+        if !self.is_ready() || self.sent_viewport == viewport {
             return None;
         }
-        self.sent_viewport_radius_m = Some(radius_m);
+        self.sent_viewport = viewport;
         let sequence = self.next_viewport_sequence;
         self.next_viewport_sequence += 1;
         Some(ClientMessage::Viewport {
@@ -1005,7 +1007,7 @@ impl MultiplayerClient {
     ) {
         self.foundering_wrecks
             .retain(|wreck| !visible_player_ids.contains(&wreck.id));
-        let Some(radius_m) = self.sent_viewport_radius_m else {
+        let Some((radius_m, _)) = self.sent_viewport else {
             return;
         };
         let world_geometry = self.world_geometry.unwrap_or_default();
@@ -1770,6 +1772,58 @@ mod tests {
             panic!("released controls must reach the server");
         };
         assert_eq!([forward, turn], [0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_new_boat_ends_watching_another_captain() {
+        let mut client = MultiplayerClient::new();
+        client.accept(ServerMessage::Welcome {
+            player_id: "spectator".into(),
+            match_seed: 42,
+            world_geometry: WorldGeometry::default(),
+        });
+        client.accept(snapshot(1));
+        client.select_spectator(Some("other".into()));
+        client.update_viewport(10.0);
+
+        let mut joined = snapshot(2);
+        if let ServerMessage::Snapshot {
+            controlled_boat_id,
+            boats,
+            ..
+        } = &mut joined
+        {
+            *controlled_boat_id = Some("own".into());
+            boats.push(BoatSnapshot {
+                id: "own".into(),
+                nickname: "Sailor".into(),
+                health: 100.0,
+                last_hit_tick: None,
+                wreck: false,
+                x: 0.0,
+                y: 0.0,
+                vx: 0.0,
+                vy: 0.0,
+                angle: 0.0,
+                angular_velocity: 0.0,
+                sail: 0.0,
+                sail_angular_velocity: 0.0,
+                rudder: 0.0,
+                rudder_angular_velocity: 0.0,
+                forward: None,
+                turn: None,
+                acknowledged_input: Some(0),
+            });
+        }
+        client.accept(joined);
+
+        assert!(matches!(
+            client.update_viewport(10.0),
+            Some(ClientMessage::Viewport {
+                spectator_target: None,
+                ..
+            })
+        ));
     }
 
     #[test]
