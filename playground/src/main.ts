@@ -20,7 +20,6 @@ import {
   playground_baked_surface_fill_bytes,
   playground_baked_surface_shader_source,
   playground_diagnostic_shader_source,
-  playground_direct_scene_shader_source,
   playground_direct_terrain_depth_shader_source,
   playground_find_place,
   playground_landform_horizon_shader_source,
@@ -938,7 +937,6 @@ let sceneRenderResources: RenderResources = {
   sceneBindGroup: startupSceneBindGroup,
   hdr: hdrSupported,
 };
-let directSceneRenderResources = sceneRenderResources;
 let sceneCompilationStatus = "compiling full scene";
 const diagnosticShaderModules = new Map<string, GPUShaderModule>();
 const diagnosticRenderResources = new Map<DiagnosticSelection, RenderResources>();
@@ -985,9 +983,7 @@ function createSceneBindGroup(): GPUBindGroup {
 
 function renderResourcesForFrame(): RenderResources {
   const selection = state.diagnostic;
-  if (selection === "scene") {
-    return state.check === "direct" ? directSceneRenderResources : sceneRenderResources;
-  }
+  if (selection === "scene") return sceneRenderResources;
   const ready = diagnosticRenderResources.get(selection);
   if (ready) return ready;
   // Until the full scene is ready, a map has no fields to read.
@@ -1285,7 +1281,7 @@ function advanceFrame(now: number): void {
   }
   const variant = scenePipelineVariant();
   if (variant !== failedScenePipelineVariant) failedScenePipelineVariant = undefined;
-  if (sceneShaders && variant !== scenePipelinesVariant && variant !== failedScenePipelineVariant) {
+  if (sceneShader && variant !== scenePipelinesVariant && variant !== failedScenePipelineVariant) {
     void matchScenePipelinesToState();
   }
   renderDue = framePacer.frame_due(elapsed, frameRateCap());
@@ -1638,18 +1634,11 @@ if (!bench) {
   });
 }
 
-// The bench renders only the scene, so it compiles no direct reference.
-type SceneShaders = {
-  scene: GPUShaderModule;
-  direct?: GPUShaderModule;
-};
 type ScenePipelines = {
   scene: GPURenderPipeline;
   sceneIllumination: GPURenderPipeline;
-  direct?: GPURenderPipeline;
-  directIllumination?: GPURenderPipeline;
 };
-let sceneShaders: SceneShaders | undefined;
+let sceneShader: GPUShaderModule | undefined;
 let sceneFields: FieldPasses | undefined;
 // The coarse grids are shown in false colours, which the eye model would alter.
 type ScenePipelineVariant = "eye" | "grids";
@@ -1663,37 +1652,24 @@ function scenePipelineVariant(): ScenePipelineVariant {
   return state.check === "grids" || state.check === "coverage" ? "grids" : "eye";
 }
 
-function scenePipelines(shaders: SceneShaders, variant: ScenePipelineVariant): Promise<ScenePipelines> {
+function scenePipelines(shader: GPUShaderModule, variant: ScenePipelineVariant): Promise<ScenePipelines> {
   let pipelines = scenePipelinesByVariant.get(variant);
   if (!pipelines) {
     const vision = variant === "eye";
     const constants = { VISION_INTERMEDIATE: Number(vision) };
     pipelines = Promise.all([
       createPlaygroundPipeline(
-        shaders.scene,
+        shader,
         productionShaders ? (vision ? "fragment_vision" : "fragment") : (vision ? "fragment_playground_vision" : "fragment_playground_scene"),
         constants,
       ),
       createPlaygroundPipeline(
-        shaders.scene,
+        shader,
         productionShaders ? "fragment_illumination" : "fragment_playground_illumination",
         constants,
         "rgba32float",
       ),
-      shaders.direct
-        && createPlaygroundPipeline(shaders.direct, vision ? "fragment_playground_vision" : "fragment_playground_scene", constants),
-      shaders.direct && createPlaygroundPipeline(
-        shaders.direct,
-        "fragment_playground_illumination",
-        constants,
-        "rgba32float",
-      ),
-    ]).then(([scene, sceneIllumination, direct, directIllumination]) => ({
-      scene,
-      sceneIllumination,
-      ...(direct ? { direct } : {}),
-      ...(directIllumination ? { directIllumination } : {}),
-    }));
+    ]).then(([scene, sceneIllumination]) => ({ scene, sceneIllumination }));
     scenePipelinesByVariant.set(variant, pipelines);
   }
   return pipelines;
@@ -1714,15 +1690,6 @@ function installScenePipelines(pipelines: ScenePipelines, fields: FieldPasses): 
     playgroundBindGroup,
     illumination: pipelines.sceneIllumination,
   };
-  if (pipelines.direct && pipelines.directIllumination) {
-    directSceneRenderResources = {
-      pipeline: pipelines.direct,
-      hdr: hdrSupported,
-      sceneBindGroup,
-      playgroundBindGroup,
-      illumination: pipelines.directIllumination,
-    };
-  }
 }
 
 // Each variant has its own scene pipelines; the previous variant keeps rendering
@@ -1730,12 +1697,12 @@ function installScenePipelines(pipelines: ScenePipelines, fields: FieldPasses): 
 // retried until another one is selected.
 function matchScenePipelinesToState(): Promise<void> {
   scenePipelinesMatch ??= (async () => {
-    while (sceneShaders && sceneFields) {
+    while (sceneShader && sceneFields) {
       const variant = scenePipelineVariant();
       if (variant === scenePipelinesVariant || variant === failedScenePipelineVariant) break;
       variantCompilationStatus = "compiling scene variant";
       try {
-        installScenePipelines(await scenePipelines(sceneShaders, variant), sceneFields);
+        installScenePipelines(await scenePipelines(sceneShader, variant), sceneFields);
         scenePipelinesVariant = variant;
         variantCompilationStatus = "";
       } catch (error) {
@@ -1754,7 +1721,7 @@ function matchScenePipelinesToState(): Promise<void> {
 const fullSceneReady = new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
   .then(async () => {
     const compilationStartedAt = performance.now();
-    const sceneShader = device.createShaderModule({
+    const fullSceneShader = device.createShaderModule({
       code: productionShaders
         ? production_scene_shader_source()
         : playground_scene_shader_source(),
@@ -1769,12 +1736,6 @@ const fullSceneReady = new Promise<void>((resolve) => requestAnimationFrame(() =
         ? landform_horizon_shader_source()
         : playground_landform_horizon_shader_source(),
     });
-    const shaders: SceneShaders = productionShaders
-      ? { scene: sceneShader }
-      : {
-          scene: sceneShader,
-          direct: device.createShaderModule({ code: playground_direct_scene_shader_source() }),
-        };
     const variant = scenePipelineVariant();
     const occluderShader = device.createShaderModule({
       code: productionShaders
@@ -1792,7 +1753,7 @@ const fullSceneReady = new Promise<void>((resolve) => requestAnimationFrame(() =
       terrainCachePipeline,
       bakedSurfacePipeline,
     ] = await Promise.all([
-      scenePipelines(shaders, variant),
+      scenePipelines(fullSceneShader, variant),
       device.createComputePipelineAsync({
         layout: "auto",
         compute: { module: fieldShader, entryPoint: "generate_environment_fields" },
@@ -1888,7 +1849,7 @@ const fullSceneReady = new Promise<void>((resolve) => requestAnimationFrame(() =
       }),
     };
     installScenePipelines(pipelines, fields);
-    sceneShaders = shaders;
+    sceneShader = fullSceneShader;
     sceneFields = fields;
     scenePipelinesVariant = variant;
     bakedSurfacePass = {
