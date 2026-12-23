@@ -11,7 +11,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use browser::DroneCamera;
+use browser::{DroneCamera, PlaceView, find_place};
 use game::{procedural_weather, rain_rate_mm_h};
 use rapier2d_f64::glamx::Vec2 as Vector;
 use simulation::{TICKS_PER_SECOND, WorldGeometry};
@@ -22,9 +22,6 @@ const OPEN_OCEAN_M: [f64; 2] = [-14_900.0, -5_330.0];
 const OPEN_OCEAN_WORLD_TIME_SECONDS: f64 = 37.0;
 /// Open ocean where gusts blow at that time.
 const GUSTY_OPEN_OCEAN_M: [f64; 2] = [-12_000.0, -21_000.0];
-/// Open ocean in heavy rain, about 58 mm/h at the centre, at this time.
-const RAINY_OPEN_OCEAN_M: [f64; 2] = [-17_750.0, -27_300.0];
-const RAINY_OPEN_OCEAN_WORLD_TIME_SECONDS: f64 = 100_837.0;
 /// Water's refractive index, written out here so the oracle shares no code
 /// with the shader.
 const WATER_REFRACTIVE_INDEX: f64 = 1.34;
@@ -353,14 +350,25 @@ fn gusts_roughen_the_glint() {
 /// follows it at the game's rain rate under each pixel.
 #[test]
 fn rain_roughens_the_glint() {
+    let start = PlaceView {
+        center_m: Vector::new(-17_750.0, -27_300.0),
+        height_m: 240.0,
+        world_time_seconds: 100_837.0,
+    };
+    let rainy = find_place(
+        0x5eed,
+        start,
+        &"depth=20.. rain=40.. air=2.5..".parse().unwrap(),
+    )
+    .expect("the open ocean should have heavy rain");
     let view = GlintView {
         width: 960,
         height: 600,
         view_height_m: 240.0,
         camera_height_m: f64::from(DroneCamera::PRODUCTION_HEIGHT_M),
         sun_degrees: 89.6,
-        camera_m: RAINY_OPEN_OCEAN_M,
-        world_time_seconds: RAINY_OPEN_OCEAN_WORLD_TIME_SECONDS,
+        camera_m: rainy.center_m.as_dvec2().to_array(),
+        world_time_seconds: rainy.world_time_seconds,
     };
     let pixels = view.capture("high");
     let sun = view.sun_direction();
@@ -472,14 +480,25 @@ fn grid_water_takes_the_gusts_direct_evaluation_takes() {
 /// glint near saturation than Cox and Munk's slopes would give.
 #[test]
 fn steep_wave_modes_leave_short_waves_roughening_the_glint() {
+    let start = PlaceView {
+        center_m: Vector::new(30_667.0, 8_444.0),
+        height_m: 240.0,
+        world_time_seconds: 63_037.0,
+    };
+    let windy = find_place(
+        0x5eed,
+        start,
+        &"depth=20.. wind=15..18 rain=0".parse().unwrap(),
+    )
+    .expect("the open ocean should have strong wind");
     let view = GlintView {
         width: 960,
         height: 600,
         view_height_m: 240.0,
         camera_height_m: f64::from(DroneCamera::PRODUCTION_HEIGHT_M),
         sun_degrees: 60.0,
-        camera_m: [30_667.0, 8_444.0],
-        world_time_seconds: 63_037.0,
+        camera_m: windy.center_m.as_dvec2().to_array(),
+        world_time_seconds: windy.world_time_seconds,
     };
     let pixels = view.capture("high");
     let bright = srgb_channel_to_linear(250);

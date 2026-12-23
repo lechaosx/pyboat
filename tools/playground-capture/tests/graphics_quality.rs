@@ -4,6 +4,7 @@
 
 use std::{fs, io::BufReader, process::Command};
 
+use browser::{PlaceView, find_place};
 use game::{
     celestial_lighting, procedural_terrain_elevation_m, procedural_world_environment,
     world_celestial_conditions,
@@ -152,74 +153,38 @@ fn summer_ice_edge() -> View {
     }
 }
 
-/// Heavy daytime rain under a deck over deep water, scanning 500 m apart
-/// outward from the origin.
+/// Heavy daytime rain under a deck over deep water.
 fn storm() -> View {
-    let world_time_seconds = 63_637.0;
-    let tick = (world_time_seconds * TICKS_PER_SECOND as f64) as u64;
-    let camera_m = rings(500.0)
-        .find(|&position_m| {
-            procedural_terrain_elevation_m(world(), SEED, position_m) < -20.0
-                && celestial_lighting(world_celestial_conditions(
-                    world(),
-                    world_time_seconds,
-                    position_m,
-                ))
-                .sun_direction[2]
-                    > 0.3
-                && {
-                    let weather =
-                        procedural_world_environment(world(), SEED, tick, position_m).weather;
-                    weather.rain_intensity > 0.6 && weather.upper_cloudiness > 0.5
-                }
-        })
+    let start = PlaceView {
+        center_m: Vector::ZERO,
+        height_m: 240.0,
+        world_time_seconds: 63_637.0,
+    };
+    let conditions = "depth=20.. sun=17.. rain=4.. upper-cloud=0.5.."
+        .parse()
+        .unwrap();
+    let found = find_place(SEED, start, &conditions)
         .expect("the world should have a daytime storm over water");
     View {
-        camera_m: [camera_m.x, camera_m.y],
-        view_height_m: 240.0,
-        world_time_seconds,
+        camera_m: found.center_m.to_array(),
+        view_height_m: found.height_m,
+        world_time_seconds: found.world_time_seconds,
     }
 }
 
-/// The first view centre, scanning 500 m apart outward from the origin, that is
-/// daylit at 37 s and whose 240 m-high view has a shoreline that reefs and rocks
-/// break up: its middle row crosses the shoreline at least twelve times at 2 m
-/// spacing.
+/// A coast in daylight at 37 s that reefs and rocks break up.
 fn rugged_coast_m() -> Vector {
-    let half_width_m = 0.5 * 240.0 * 16.0 / 9.0;
-    let crossings = |center_m: Vector, step_m: f32| {
-        let count = (2.0 * half_width_m / step_m) as usize;
-        (0..=count)
-            .map(|index| {
-                let x_m = center_m.x - half_width_m + step_m * index as f32;
-                procedural_terrain_elevation_m(world(), SEED, Vector::new(x_m, center_m.y)) >= 0.0
-            })
-            .collect::<Vec<_>>()
-            .windows(2)
-            .filter(|pair| pair[0] != pair[1])
-            .count()
+    let start = PlaceView {
+        center_m: Vector::new(-11_500.0, -8_000.0),
+        height_m: 240.0,
+        world_time_seconds: 37.0,
     };
-    rings(500.0)
-        .find(|&center_m| {
-            celestial_lighting(world_celestial_conditions(world(), 37.0, center_m)).sun_direction[2]
-                > 0.5
-                && crossings(center_m, 36.0) > 0
-                && crossings(center_m, 2.0) >= 12
-        })
+    let coast_m = find_place(SEED, start, &"shores=12..".parse().unwrap())
         .expect("the world should have a rugged coast")
-}
-
-/// Grid points `spacing_m` apart in square rings around the origin, within
-/// 16 km.
-fn rings(spacing_m: f32) -> impl Iterator<Item = Vector> {
-    let ring_count = (16_000.0 / spacing_m) as i32;
-    (0..ring_count).flat_map(move |ring| {
-        (-ring..=ring).flat_map(move |y_index| {
-            (-ring..=ring)
-                .filter(move |x_index| x_index.abs() == ring || y_index.abs() == ring)
-                .map(move |x_index| spacing_m * Vector::new(x_index as f32, y_index as f32))
-        })
-    })
+        .center_m;
+    let sky = celestial_lighting(world_celestial_conditions(world(), 37.0, coast_m));
+    assert!(sky.sun_direction[2] > 0.5, "{coast_m} is not in daylight");
+    coast_m
 }
 
 fn world() -> WorldGeometry {

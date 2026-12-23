@@ -2,6 +2,7 @@
   {
     "id": "open-ocean",
     "exercises": "Deep daytime water at boat zoom: wave modes, short-wave tiles, cloud and landform shadow lookups over water",
+    "conditions": "depth=200.. sun=30.. wind=2..10 rain=0",
     "seed": "0x5eed",
     "cameraM": [-14900, -5330],
     "viewHeightM": 240,
@@ -38,33 +39,37 @@
   {
     "id": "boat-zoom",
     "exercises": "Daytime water at 10 m/s in the game's default 15 m view: wave modes and every short-wave tile layer at the finest footprint",
+    "conditions": "depth=20.. sun=30.. wind=9..11 rain=0",
     "seed": "0x5eed",
-    "cameraM": [-8250, -1250],
+    "cameraM": [-8750, -5750],
     "viewHeightM": 15,
-    "worldTimeSeconds": 14400
+    "worldTimeSeconds": 18000
   },
   {
     "id": "boat-shallows",
     "exercises": "A boat at rest over a 3 m deep bed in the game's default 15 m view, the Sun 38 degrees high: its shadow on the bed and in the water column",
+    "conditions": "depth=2..4 sun=30..45 rain=0 upper-cloud=..0.3",
     "seed": "0x5eed",
     "cameraM": [-7872, 960],
     "viewHeightM": 15,
     "worldTimeSeconds": 446400,
-    "boats": [[-7872, 960, 30]]
+    "boats": [[0, 0, 30]]
   },
   {
     "id": "boat-wake",
     "exercises": "A boat reaching at 4.5 m/s in a 13 m/s breeze in the game's default 15 m view under a high Sun: the wake pass and the white water it leaves",
+    "conditions": "depth=20.. sun=60.. wind=11..15 rain=0 upper-cloud=..0.3",
     "seed": "0x5eed",
     "cameraM": [-23200, -3750],
     "viewHeightM": 15,
     "worldTimeSeconds": 3913200,
-    "boats": [[-23200, -3750, 30]],
+    "boats": [[0, 0, 30]],
     "boatSpeedMS": 4.5
   },
   {
     "id": "kelp-coast",
     "exercises": "Floating kelp beside sandy shallows on a cool coast in the game's default 15 m view, the Sun 30 degrees high: the kelp layer, its sway reads and its shadow on the bed",
+    "conditions": "depth=5..15 sun=25..35",
     "seed": "0x5eed",
     "cameraM": [2066, -21355],
     "viewHeightM": 15,
@@ -81,6 +86,7 @@
   {
     "id": "reef-coast",
     "exercises": "Coast at boat zoom: reef, shoal and outer-reef noise, rocky shallows, beach and rock materials beside water",
+    "conditions": "land=0.2..0.8 shores=2.. sun=30..",
     "seed": "0x5eed",
     "cameraM": [-8500, 0],
     "viewHeightM": 240,
@@ -107,6 +113,7 @@
   {
     "id": "land-interior",
     "exercises": "Island interior: land detail and micro relief, rock and forest materials, cloud shadows over land",
+    "conditions": "land=1 sun=30.. upper-cloud=0.1..0.7",
     "seed": "0x5eed",
     "cameraM": [-8950, 800],
     "viewHeightM": 300,
@@ -133,6 +140,7 @@
   {
     "id": "polar-ice-edge",
     "exercises": "Northern summer ice edge: sea-ice plates and fractures, open polar water, a snow- and ice-covered island",
+    "conditions": "land=0.01..0.2 sun=10.. ice-area=0.2..0.8",
     "seed": "0x5eed",
     "cameraM": [7100, 29000],
     "viewHeightM": 2400,
@@ -150,14 +158,16 @@
   {
     "id": "storm-rain",
     "exercises": "Daytime storm over water: rain contacts resolved on the surface, thick canopy and rain lighting",
+    "conditions": "depth=20.. sun=30.. wind=10.. rain=4.. upper-cloud=0.8..",
     "seed": "0x5eed",
-    "cameraM": [13500, -14800],
+    "cameraM": [11000, -15300],
     "viewHeightM": 40,
-    "worldTimeSeconds": 63037
+    "worldTimeSeconds": 70237
   },
   {
     "id": "twilight-sun-moon",
     "exercises": "Low Sun with the Moon up over an island: both direct sources lit, cloud shadows from both, long landform shadows",
+    "conditions": "land=0.2..0.8 sun=2..8 moon=20.. moonlight=0.2..",
     "seed": "0x5eed",
     "cameraM": [-10000, 2000],
     "viewHeightM": 1500,
@@ -175,7 +185,8 @@
   },
   {
     "id": "moonlit-night",
-    "exercises": "Clear night under a high Moon at a coast: moonlight only, settled exposure near 4, low-light rod vision and night noise",
+    "exercises": "Night under a high Moon and thin cloud at a coast: moonlight only, settled exposure near 4, low-light rod vision and night noise",
+    "conditions": "land=0.2..0.8 sun=..-18 moon=45.. moonlight=0.2.. rain=0 upper-cloud-area=0",
     "seed": "0x5eed",
     "cameraM": [-10500, 2800],
     "viewHeightM": 400,
@@ -184,6 +195,7 @@
   {
     "id": "solar-eclipse",
     "exercises": "Partial solar eclipse over an island coast: eclipsed direct sunlight with the Moon beside the Sun",
+    "conditions": "land=0.1..0.6 sun=30.. eclipse=0.3..",
     "seed": "0x5eed",
     "cameraM": [-1000, -13600],
     "viewHeightM": 2400,
@@ -202,6 +214,7 @@
   {
     "id": "archipelago-overview",
     "exercises": "About 20 km view: many islands and coasts per frame, footprint-filtered detail, day/night terminator",
+    "conditions": "land=0.02..0.3 shores=4..",
     "seed": "0x5eed",
     "cameraM": [-4000, 0],
     "viewHeightM": 20000,
@@ -210,6 +223,7 @@
   {
     "id": "close-shore",
     "exercises": "About 60 m view of a rocky shore: every material octave resolved, rock and intertidal detail, shallow water",
+    "conditions": "land=0.2..0.8 shores=2.. sun=30..",
     "seed": "0x5eed",
     "cameraM": [-8420, 60],
     "viewHeightM": 60,
@@ -315,18 +329,18 @@
     "id": "storm-rain-scale-0.5",
     "exercises": "Storm upscaled from half scene resolution: storm darkening and rain contacts",
     "seed": "0x5eed",
-    "cameraM": [13500, -14800],
+    "cameraM": [11000, -15300],
     "viewHeightM": 40,
-    "worldTimeSeconds": 63037,
+    "worldTimeSeconds": 70237,
     "renderScale": 0.5
   },
   {
     "id": "storm-rain-low-scale-0.5",
     "exercises": "Daytime storm over water at the low tier from half scene resolution, the battery-friendly touch configuration",
     "seed": "0x5eed",
-    "cameraM": [13500, -14800],
+    "cameraM": [11000, -15300],
     "viewHeightM": 40,
-    "worldTimeSeconds": 63037,
+    "worldTimeSeconds": 70237,
     "renderScale": 0.5,
     "quality": "low"
   },
@@ -341,7 +355,7 @@
   },
   {
     "id": "moonlit-night-low-scale-0.5",
-    "exercises": "Clear night under a high Moon at a coast at the low tier from half scene resolution, the battery-friendly touch configuration",
+    "exercises": "Night under a high Moon and thin cloud at a coast at the low tier from half scene resolution, the battery-friendly touch configuration",
     "seed": "0x5eed",
     "cameraM": [-10500, 2800],
     "viewHeightM": 400,
@@ -371,6 +385,7 @@
   {
     "id": "cumulus-field",
     "exercises": "Fair-weather cumulus at boat zoom near noon: cumulus shadows over open water",
+    "conditions": "depth=20.. sun=55.. rain=0 low-cloud-area=0.1..0.9",
     "seed": "0x5eed",
     "cameraM": [10030, -16940],
     "viewHeightM": 240,
@@ -379,6 +394,7 @@
   {
     "id": "cumulus-overview",
     "exercises": "About 16 km view of unstable humid air near noon: cumulus and deck shadows",
+    "conditions": "sun=55.. low-cloud-area=0.1.. upper-cloud-area=0.1..",
     "seed": "0x5eed",
     "cameraM": [-20500, -16500],
     "viewHeightM": 16000,
@@ -387,6 +403,7 @@
   {
     "id": "frontal-canopy",
     "exercises": "About 6 km view under a frontal deck edge with the Sun near 10 degrees: long cloud shadow projections",
+    "conditions": "sun=5..15 upper-cloud-area=0.05..0.95",
     "seed": "0x5eed",
     "cameraM": [28500, -16500],
     "viewHeightM": 6000,
@@ -395,14 +412,16 @@
   {
     "id": "storm-edge",
     "exercises": "About 16 km view across the edge of a rain area near noon: storm deck, rain contacts and cumulus beside it",
+    "conditions": "sun=50.. rain-area=0.15..0.6 upper-cloud-area=0.2..0.8 low-cloud-area=0.1..",
     "seed": "0x5eed",
-    "cameraM": [-23500, -16500],
+    "cameraM": [-21500, -16500],
     "viewHeightM": 16000,
-    "worldTimeSeconds": 21637
+    "worldTimeSeconds": 28837
   },
   {
     "id": "gale-open-ocean",
     "exercises": "Deep daytime water in a strong gale at boat zoom: its wind sea, short waves and glint",
+    "conditions": "depth=200.. sun=30.. wind=20.. rain=0",
     "seed": "0x5eed",
     "cameraM": [37819, 10037],
     "viewHeightM": 240,
