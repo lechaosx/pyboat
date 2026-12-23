@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs,
     io::BufReader,
     process::Command,
@@ -3858,24 +3859,37 @@ fn the_game_tints_shallow_water_with_its_bottom() {
 }
 
 /// The bake holds the bed's composition as deep as water shows it, so baked
-/// water over beds deeper than any tide exposes keeps directly evaluated
-/// water's mean brightness: at the bench's reef coast, and at its polar ice
-/// edge, whose submerged beds keep their ground rather than the shore's land
-/// ice. The 5% bound lies well beyond the 1% the bake's filtering and the
-/// field grids leave at the reef coast, and well within the 18% its bed adds.
+/// water keeps directly evaluated water's brightness in every patch of the
+/// view: at the bench's reef coast, over the shallows of a beach where sand and
+/// rock share the bed, and at the bench's polar ice edge, whose submerged beds
+/// keep their ground rather than the shore's land ice. The wide views start at
+/// 4 m, below their coarse texels' mix across the shoreline. The 5% bound lies
+/// beyond the 3.4% the bake's filtering and the field grids leave, and well
+/// within the 47% by which a bed composed without its land-surface noise
+/// departs at the beach.
 /// Sea ice, whose colour is hidden, is left out.
 #[test]
 fn baked_water_shows_the_bed_direct_evaluation_shows() {
     let world = WorldGeometry::default();
     let (width, height) = (256, 144);
-    for (view_m, view_height_m, world_time_seconds) in [
-        (Vector::new(-8_500.0, 0.0), 240.0_f32, 37.0),
-        (Vector::new(7_100.0, 29_000.0), 2_400.0, 15_595_200.0),
+    let patch_pixels = 32;
+    for (seed, view_m, view_height_m, world_time_seconds, shallowest_m) in [
+        (SEED, Vector::new(-8_500.0, 0.0), 240.0_f32, 37.0, 4.0),
+        (1, Vector::new(8_030.0, -9_380.0), 40.0, 11_483_872.0, 0.5),
+        (
+            SEED,
+            Vector::new(7_100.0, 29_000.0),
+            2_400.0,
+            15_595_200.0,
+            4.0,
+        ),
     ] {
         let render = |label, diagnostic| {
             render_capture(
                 label,
                 &[
+                    "--seed",
+                    &seed.to_string(),
                     "--camera-x",
                     &view_m.x.to_string(),
                     "--camera-y",
@@ -3890,6 +3904,8 @@ fn baked_water_shows_the_bed_direct_evaluation_shows() {
                     "0",
                     "--solid-material-colors",
                     "1,1,1,0",
+                    "--caustics",
+                    "off",
                 ],
             )
         };
@@ -3904,37 +3920,37 @@ fn baked_water_shows_the_bed_direct_evaluation_shows() {
                     0.5 * height as f32 - row - 0.5,
                 );
                 let shown = |image: &[u8]| image[4 * index..4 * index + 3] != [0, 0, 0];
-                (4.0..30.0).contains(&procedural_water_depth_m(
+                (shallowest_m..30.0).contains(&procedural_water_depth_m(
                     world,
-                    SEED,
+                    seed,
                     world_time_seconds,
                     view_m + pixel_m * offset_m,
                 )) && shown(&baked)
                     && shown(&direct)
             })
             .collect();
-        let count = submerged.iter().filter(|&&selected| selected).count();
+        let mut patches = BTreeMap::new();
+        for (index, _) in submerged.iter().enumerate().filter(|&(_, &shown)| shown) {
+            let patch = (index % width / patch_pixels, index / width / patch_pixels);
+            let (count, sums) = patches.entry(patch).or_insert((0, [0.0; 2]));
+            *count += 1;
+            for (sum, image) in sums.iter_mut().zip([&baked, &direct]) {
+                *sum += linear_luminance(&image.as_chunks::<4>().0[index]);
+            }
+        }
+        patches.retain(|_, (count, _)| *count >= 100);
         assert!(
-            count >= 100,
-            "at {view_m:?} only {count} pixels lie 4 to 30 m deep"
+            !patches.is_empty(),
+            "at {view_m:?} no patch shows 100 pixels {shallowest_m} to 30 m deep"
         );
-        let mean_luminance = |image: &[u8]| {
-            image
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(&submerged)
-                .filter(|&(_, &selected)| selected)
-                .map(|(pixel, _)| linear_luminance(pixel))
-                .sum::<f32>()
-                / count as f32
-        };
-        let (baked, direct) = (mean_luminance(&baked), mean_luminance(&direct));
-        assert!(
-            (baked / direct - 1.0).abs() < 0.05,
-            "at {view_m:?}, over {count} pixels 4 to 30 m deep, baked water's mean luminance \
-             {baked}, direct {direct}",
-        );
+        for (patch, (count, [baked, direct])) in patches {
+            assert!(
+                (baked / direct - 1.0).abs() < 0.05,
+                "at {view_m:?}, over patch {patch:?}'s {count} pixels {shallowest_m} to 30 m deep, \
+                 baked water is {} times as bright as direct water",
+                baked / direct,
+            );
+        }
     }
 }
 

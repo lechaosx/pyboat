@@ -109,14 +109,17 @@ fn composed_scene_surface(
 ) -> SceneSurface {
     let is_land = terrain.elevation_m >= water_height_m;
     let bare_land = is_land && terrain.water_ice_amount == 0.0;
+    // The bed beneath water keeps its ground's composition.
+    let ground_shows = bare_land
+        || (!is_land && water_shows_bed(water_height_m - terrain.elevation_m, SEAWATER_OPTICS));
     var land_surface = 0.0;
-    if bare_land || EVALUATE_ALL_BRANCHES {
+    if ground_shows || EVALUATE_ALL_BRANCHES {
         land_surface = select(0.0, material_fractal_value(
             LAND_SURFACE_NOISE_FIELD,
             position_m,
             96.0,
             4u,
-        ), bare_land);
+        ), ground_shows);
     }
     let sea_ice = terrain.water_ice_amount > 0.0;
     let land_ice = !sea_ice && is_land && terrain.ice_amount >= 1.0;

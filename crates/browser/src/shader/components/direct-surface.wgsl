@@ -21,8 +21,8 @@ fn scene_surface_at(
 
 // Positions composed directly have no bake, from which the bed-light map
 // lands the Sun's beam, so their bed takes level water's light. Compromise:
-// boats' shadows, which the map carries, leave their bed too; only the lab
-// composes the whole view directly.
+// caustics and boats' shadows, which the map carries, leave their bed too; only
+// the lab composes the whole view directly.
 fn bed_light_drawn() -> bool {
     return false;
 }
