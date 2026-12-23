@@ -325,24 +325,38 @@ async fn server_runs_an_authoritative_match_and_removes_disconnected_boats() {
     assert_eq!(acknowledged.forward, Some(1.0));
     assert_eq!(acknowledged.turn, Some(0.25));
 
-    let (moved_tick, moved) = timeout(Duration::from_secs(1), async {
-        loop {
-            let (tick, boats, _) = next_snapshot(&first).await;
-            if tick >= acknowledged_tick + 30 {
-                break (
-                    tick,
-                    boats
-                        .into_iter()
-                        .find(|boat| boat.id == "player-1")
-                        .unwrap(),
-                );
+    let mut rudders = Vec::new();
+    for (sequence, turn) in [(8, 1.0), (9, -1.0)] {
+        let input = encode_client_message(&ClientMessage::Input {
+            sequence,
+            forward: 1.0,
+            turn,
+        })
+        .unwrap();
+        first.connection.send_datagram(input).unwrap();
+        let steered = timeout(Duration::from_secs(3), async {
+            let mut acknowledged_tick = None;
+            loop {
+                let (tick, boats, _) = next_snapshot(&first).await;
+                let local = boats
+                    .into_iter()
+                    .find(|boat| boat.id == "player-1")
+                    .unwrap();
+                if local.acknowledged_input == Some(sequence)
+                    && tick >= *acknowledged_tick.get_or_insert(tick) + 60
+                {
+                    break local;
+                }
             }
-        }
-    })
-    .await
-    .unwrap();
-    assert!(moved_tick >= acknowledged_tick + 30);
-    assert!(moved.x.is_finite() && moved.y.is_finite());
+        })
+        .await
+        .unwrap();
+        rudders.push(steered.rudder);
+    }
+    assert!(
+        rudders[0].min(rudders[1]) < -0.1 && rudders[0].max(rudders[1]) > 0.1,
+        "steering left, then right turned the rudder to {rudders:?}"
+    );
 
     let (second, _) = connect(&server).await;
     timeout(Duration::from_secs(1), async {
