@@ -119,33 +119,34 @@ fn multiplayer_client_emits_clamped_sequenced_input_at_fixed_ticks() {
 #[test]
 fn multiplayer_client_sends_viewport_only_when_connected_and_changed() {
     let mut client = MultiplayerClient::new();
+    client.select_spectator(Some("player-2".into()));
+    assert_eq!(client.update_viewport(), None);
 
-    assert_eq!(client.update_viewport(15.0), None);
     client.accept(ServerMessage::Welcome {
         player_id: "player-1".to_owned(),
         match_seed: 42,
         world_geometry: WorldGeometry::default(),
     });
     assert_eq!(
-        client.update_viewport(15.0),
+        client.update_viewport(),
         Some(ClientMessage::Viewport {
             sequence: 1,
-            radius: 15.0,
-            spectator_target: None,
+            spectator_target: Some("player-2".into()),
         })
     );
-    assert_eq!(client.update_viewport(15.0), None);
+    assert_eq!(client.update_viewport(), None);
+    client.select_spectator(None);
     assert_eq!(
-        client.update_viewport(18.0),
+        client.update_viewport(),
         Some(ClientMessage::Viewport {
             sequence: 2,
-            radius: 18.0,
             spectator_target: None,
         })
     );
 
+    client.select_spectator(Some("player-2".into()));
     client.disconnect();
-    assert_eq!(client.update_viewport(20.0), None);
+    assert_eq!(client.update_viewport(), None);
 }
 
 #[test]
@@ -280,7 +281,6 @@ fn wrecks_that_founder_in_view_sink_for_the_players_who_saw_them_afloat() {
             match_seed: 42,
             world_geometry: WorldGeometry::default(),
         });
-        client.update_viewport(30.0);
         client
     };
     let wreck = |id, x| BoatSnapshot {
@@ -384,7 +384,6 @@ fn a_wreck_that_founders_as_the_view_changes_sinks() {
         };
         client.accept(snapshot(1, None, vec![wreck], &["watched"]));
         client.select_spectator(Some("watched".into()));
-        client.update_viewport(30.0);
         client.accept(next);
         client.take_inputs(0.5);
         assert!(
