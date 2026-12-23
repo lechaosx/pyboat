@@ -1,6 +1,6 @@
 use browser::{MultiplayerClient, boat_scene};
 use game::{dinghy_parameters, procedural_match_environment, sailor_targets};
-use protocol::{BoatSnapshot, ClientMessage, ServerMessage};
+use protocol::{BoatSnapshot, ClientMessage, PlayerSummary, ServerMessage};
 use rapier2d_f64::glamx::Vec2 as Vector;
 use rapier2d_f64::prelude::Vector as PhysicsVector;
 use simulation::{
@@ -321,6 +321,56 @@ fn wrecks_that_founder_in_view_sink_for_the_players_who_saw_them_afloat() {
     let mut late = joined();
     late.accept(snapshot(3, vec![boat("player-1", 0.0)]));
     assert!(foundering(&late).is_empty());
+}
+
+#[test]
+fn a_wreck_that_founders_as_the_view_changes_sinks() {
+    let snapshot = |tick, own: Option<&str>, boats, players: &[&str]| ServerMessage::Snapshot {
+        tick,
+        controlled_boat_id: own.map(Into::into),
+        focus_m: [0.0, 2.0],
+        players: Some(
+            players
+                .iter()
+                .map(|id| PlayerSummary {
+                    id: (*id).into(),
+                    nickname: "Sailor".into(),
+                })
+                .collect(),
+        ),
+        boats,
+        removed_player_ids: Vec::new(),
+        impacts: Vec::new(),
+    };
+    for (change, next) in [
+        (
+            "the player joins",
+            snapshot(2, Some("own"), vec![boat("own", 0.0)], &["watched", "own"]),
+        ),
+        ("the watched player leaves", snapshot(2, None, vec![], &[])),
+    ] {
+        let mut client = MultiplayerClient::new();
+        client.accept(ServerMessage::Welcome {
+            player_id: "session".to_owned(),
+            match_seed: 42,
+            world_geometry: WorldGeometry::default(),
+        });
+        let wreck = BoatSnapshot {
+            wreck: true,
+            ..boat("wreck", 10.0)
+        };
+        client.accept(snapshot(1, None, vec![wreck], &["watched"]));
+        client.select_spectator(Some("watched".into()));
+        client.update_viewport(30.0);
+        client.accept(next);
+        client.take_inputs(0.5);
+        assert!(
+            client.scenes().iter().any(|scene| {
+                scene.id.as_deref() == Some("wreck") && scene.foundering_seconds == 0.5
+            }),
+            "{change}"
+        );
+    }
 }
 
 #[test]
