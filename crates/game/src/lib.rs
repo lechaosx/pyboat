@@ -3420,9 +3420,21 @@ pub fn procedural_terrain_elevation_m(
     procedural_terrain_surface_causes(world_geometry, match_seed, position_m).elevation_m
 }
 
+/// How far neither rock nor reef takes the ground near the waterline from
+/// sand, which the shaders' `terrain.coastal_sediment_amount` mirrors.
+pub fn procedural_coastal_sediment_amount(
+    world_geometry: WorldGeometry,
+    match_seed: u64,
+    position_m: Vector,
+) -> f32 {
+    procedural_terrain_surface_causes(world_geometry, match_seed, position_m)
+        .coastal_sediment_amount
+}
+
 #[derive(Clone, Copy)]
 struct TerrainSurfaceCauses {
     elevation_m: f32,
+    coastal_sediment_amount: f32,
     maritime_temperature_anomaly_c: f32,
 }
 
@@ -3503,6 +3515,7 @@ fn procedural_terrain_surface_causes(
         } else {
             (0.0, 0.0)
         };
+    let coastal_sediment_amount = ((1.0 - coastal_rock_amount) * (1.0 - reef_ruggedness)) as f32;
     let base_depth_m = -base_elevation_m;
     let ocean_floor_depth_m = 3_000.0 + 3_000.0 * trench_depth;
     let positive_base_depth_m = base_depth_m.max(0.0);
@@ -3568,6 +3581,7 @@ fn procedural_terrain_surface_causes(
     if seabed_mask == 0.0 && rock_mask == 0.0 && outer_reef_mask == 0.0 {
         return TerrainSurfaceCauses {
             elevation_m: terrain_elevation_m as f32,
+            coastal_sediment_amount,
             maritime_temperature_anomaly_c,
         };
     }
@@ -3634,6 +3648,7 @@ fn procedural_terrain_surface_causes(
                 * coastal_rock_relief_amount
                 * (0.12 + 1.68 * reef_ruggedness)
                 * shaped_outer_reef) as f32,
+        coastal_sediment_amount,
         maritime_temperature_anomaly_c,
     }
 }
