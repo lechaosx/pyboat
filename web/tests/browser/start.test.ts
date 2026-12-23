@@ -174,3 +174,49 @@ test("nobody is put to sea while they are in another window", async (t) => {
   await answer(page, "ready");
   assert.deepEqual(await calls(page), []);
 });
+
+/** Lets the page see a gamepad with its A button and left stick as given. */
+const gamepad = (page: Page, pressed: boolean, axes: number[]): Promise<void> => page.evaluate(async ([pressed, axes]) => {
+  const pad = { connected: true, axes, buttons: [{ pressed }] } as unknown as Gamepad;
+  navigator.getGamepads = () => [pad];
+  window.dispatchEvent(new Event("gamepadconnected"));
+  for (let frame = 0; frame < 3; frame += 1) await new Promise(requestAnimationFrame);
+}, [pressed, axes] as const);
+
+test("the steering hint fits the input in use and leaves for good once that has steered", async (t) => {
+  const page = await openPage(t);
+  const hint = page.locator("#steering-hint");
+  const sail = async () => {
+    await startEngine(page);
+    await answer(page, "playing");
+  };
+  await sail();
+  assert.match(await hint.innerText(), /W, A, S and D/);
+  await page.keyboard.press("KeyX");
+  assert.ok(await hint.isVisible());
+  await page.keyboard.down("KeyW");
+  await hint.waitFor({ state: "hidden" });
+  await page.keyboard.up("KeyW");
+
+  await page.reload();
+  await sail();
+  assert.ok(await hint.isHidden());
+  await gamepad(page, true, [0, 0]);
+  assert.match(await hint.innerText(), /left stick/);
+  await gamepad(page, false, [0, -1]);
+  await hint.waitFor({ state: "hidden" });
+});
+
+test("the gamepad's A button presses Set sail once", async (t) => {
+  const page = await openPage(t);
+  await startEngine(page);
+  await answer(page, "ready");
+  await gamepad(page, true, [0, 0]);
+  assert.equal((await calls(page)).length, 1);
+  await answer(page, "playing");
+  await answer(page, "dead");
+  assert.deepEqual(await calls(page), []);
+  await gamepad(page, false, [0, 0]);
+  await gamepad(page, true, [0, 0]);
+  assert.equal((await calls(page)).length, 1);
+});

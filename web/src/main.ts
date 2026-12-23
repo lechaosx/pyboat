@@ -35,6 +35,7 @@ const watchNext = document.querySelector<HTMLButtonElement>("#watch-next")!;
 const captains = document.querySelector<HTMLElement>("#captains")!;
 const errorDetails = document.querySelector<HTMLDetailsElement>("#error-details")!;
 const errorMessage = document.querySelector<HTMLElement>("#error-message")!;
+const steeringHint = document.querySelector<HTMLElement>("#steering-hint")!;
 const scale = document.querySelector<HTMLElement>("#scale")!;
 const scaleLabel = document.querySelector<HTMLElement>("#scale-label")!;
 const scaleLine = document.querySelector<HTMLElement>("#scale-line")!;
@@ -89,6 +90,39 @@ window.addEventListener("pageshow", event => { if (event.persisted) location.rel
 function firstGamepad(): Gamepad | null {
   if (!document.hasFocus() || document.hidden) return null;
   return [...navigator.getGamepads()].find(gamepad => gamepad?.connected && gamepad.axes.length >= 2) ?? null;
+}
+/** The left stick's push, without its dead zone. */
+function stick(): [number, number] {
+  const gamepad = firstGamepad();
+  return gamepad ? withDeadZone(gamepad.axes, Number(stickDeadZone.value)) : [0, 0];
+}
+let gamepadConfirmed = false;
+function readGamepad(): void {
+  const confirms = firstGamepad()?.buttons[0]?.pressed ?? false;
+  if (confirms || stick().some(Boolean)) lastInput = "gamepad";
+  if (confirms && !gamepadConfirmed && !welcome.hidden) joinButton.click();
+  gamepadConfirmed = confirms;
+  requestAnimationFrame(readGamepad);
+}
+// Browsers reveal a gamepad when the player first presses something on it.
+window.addEventListener("gamepadconnected", () => requestAnimationFrame(readGamepad), { once: true });
+
+type Input = "keys" | "touch" | "gamepad";
+let lastInput: Input = matchMedia("(pointer: coarse)").matches ? "touch" : "keys";
+window.addEventListener("pointerdown", event => { lastInput = event.pointerType === "touch" ? "touch" : "keys"; });
+// Typing a name says nothing: a phone's keyboard presses keys too.
+window.addEventListener("keydown", event => { if (event.target !== nickname) lastInput = "keys"; });
+const steeredStorageKey = "steered-with";
+const steeredWith = new Set<string>();
+try { for (const input of localStorage.getItem(steeredStorageKey)?.split(" ") ?? []) steeredWith.add(input); } catch { /* The hint shows again. */ }
+/** Hints how to steer, until the player first does with the input in use. */
+function hintSteering(sailing: boolean, steering: boolean): void {
+  if (steering && !steeredWith.has(lastInput)) {
+    steeredWith.add(lastInput);
+    try { localStorage.setItem(steeredStorageKey, [...steeredWith].join(" ")); } catch { /* The hint shows again next visit. */ }
+  }
+  steeringHint.hidden = !sailing || steeredWith.has(lastInput);
+  for (const hint of steeringHint.children) (hint as HTMLElement).hidden = (hint as HTMLElement).dataset["input"] !== lastInput;
 }
 function showPanel(panel: "home" | "settings" | "play"): void {
   welcome.hidden = panel !== "home";
@@ -507,9 +541,10 @@ try {
     const elapsedSeconds = (timeMs - previousTimeMs) / 1000;
     previousTimeMs = timeMs;
     try {
-      const gamepad = inputEnabled() ? firstGamepad() : null;
-      const [worldX, worldY] = worldSteering(gamepad ? withDeadZone(gamepad.axes, Number(stickDeadZone.value)) : undefined, pointer?.vector ?? [0, 0]);
-      game.set_player_input(keys.axis("KeyW", "KeyS"), keys.axis("KeyA", "KeyD"), worldX, worldY);
+      const [worldX, worldY] = worldSteering(inputEnabled() ? stick() : undefined, pointer?.vector ?? [0, 0]);
+      const forward = keys.axis("KeyW", "KeyS"), turn = keys.axis("KeyA", "KeyD");
+      game.set_player_input(forward, turn, worldX, worldY);
+      hintSteering(inputEnabled(), [worldX, worldY, forward, turn].some(Boolean));
       game.frame(elapsedSeconds);
       updateSession();
       if (sailWhenReady && document.hasFocus() && (currentState === "ready" || currentState === "dead") && !welcome.hidden && document.activeElement !== nickname) submit();

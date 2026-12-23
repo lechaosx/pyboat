@@ -39,6 +39,11 @@
         <button id="graphics-open" class="quiet corner" type="button" aria-controls="settings">Settings</button>
       </div>
       <button id="menu-open" class="quiet corner" type="button" aria-controls="welcome" hidden>Menu</button>
+      <div id="steering-hint" class="steering-hint" role="status" hidden>
+        <div data-input="keys"><span class="caps" aria-hidden="true"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span><span>Steer with W, A, S and D, or hold the mouse button and drag where you want to go.</span></div>
+        <div data-input="touch"><svg viewBox="0 0 58 58" fill="none" stroke="currentColor" aria-hidden="true"><circle cx="24" cy="34" r="20" stroke-dasharray="4 4" opacity=".7" /><path d="M24 34 42 16" stroke-width="2" /><circle cx="43" cy="15" r="8" fill="#d5b47b" stroke="none" /></svg><span>Touch the sea and drag where you want to go.</span></div>
+        <div data-input="gamepad"><svg viewBox="0 0 58 58" fill="none" stroke="currentColor" aria-hidden="true"><circle cx="29" cy="29" r="22" opacity=".7" /><circle cx="35" cy="23" r="12" fill="#d5b47b" stroke="none" /></svg><span>Push the left stick where you want to go.</span></div>
+      </div>
       <section id="settings" class="settings" aria-labelledby="settings-title" hidden>
         <header><h2 id="settings-title">Settings</h2><button id="graphics-close" type="button" class="quiet">Done</button></header>
         <form id="graphics-form">
