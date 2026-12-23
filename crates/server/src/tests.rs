@@ -4,6 +4,9 @@ use std::{path::Path, time::Duration};
 use tokio::time::timeout;
 use wtransport::{ClientConfig, Connection, Endpoint, endpoint::endpoint_side::Client};
 
+/// Runs out only if what a test waits for never happens, even on a loaded machine.
+const PATIENCE: Duration = Duration::from_secs(30);
+
 fn client(identity: &Identity) -> Endpoint<Client> {
     Endpoint::client(
         ClientConfig::builder()
@@ -15,7 +18,7 @@ fn client(identity: &Identity) -> Endpoint<Client> {
 }
 
 async fn welcome(connection: &Connection) -> ServerMessage {
-    let mut stream = timeout(Duration::from_secs(2), connection.accept_uni())
+    let mut stream = timeout(PATIENCE, connection.accept_uni())
         .await
         .unwrap()
         .unwrap();
@@ -25,6 +28,20 @@ async fn welcome(connection: &Connection) -> ServerMessage {
         bytes.extend_from_slice(&buffer[..count]);
     }
     decode_server_message(&bytes).unwrap()
+}
+
+/// Connects once the server presents the certificate that `endpoint` trusts.
+async fn connect_to_installed(endpoint: &Endpoint<Client>, url: &str) -> Connection {
+    timeout(PATIENCE, async {
+        loop {
+            match endpoint.connect(url).await {
+                Ok(connection) => break connection,
+                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        }
+    })
+    .await
+    .expect("polling did not install the certificate")
 }
 
 async fn write_identity(identity: &Identity, certificate: &Path, key: &Path) {
@@ -110,7 +127,7 @@ async fn certificate_polling_preserves_connections_and_retries_invalid_replaceme
     let mut stream = first.open_uni().await.unwrap().await.unwrap();
     stream.write_all(&join).await.unwrap();
     stream.finish().await.unwrap();
-    let (before_tick, boat_id) = timeout(Duration::from_secs(2), async {
+    let (before_tick, boat_id) = timeout(PATIENCE, async {
         loop {
             let bytes = first.receive_datagram().await.unwrap();
             if let ServerMessage::Snapshot {
@@ -163,12 +180,8 @@ async fn certificate_polling_preserves_connections_and_retries_invalid_replaceme
         .await
         .unwrap();
     replace_preserving_metadata(&key, &renewed.private_key().to_secret_pem());
-    tokio::time::sleep(Duration::from_millis(100)).await;
     let new_endpoint = client(&renewed);
-    let replacement = timeout(Duration::from_secs(2), new_endpoint.connect(&url))
-        .await
-        .expect("polling did not install the renewed certificate")
-        .unwrap();
+    let replacement = connect_to_installed(&new_endpoint, &url).await;
     assert!(
         matches!(welcome(&replacement).await, ServerMessage::Welcome { match_seed: seed, .. } if seed == match_seed)
     );
@@ -178,16 +191,12 @@ async fn certificate_polling_preserves_connections_and_retries_invalid_replaceme
         &next_identity.certificate_chain().as_slice()[0].to_pem(),
     );
     replace_preserving_metadata(&key, &next_identity.private_key().to_secret_pem());
-    tokio::time::sleep(Duration::from_millis(100)).await;
     let next_endpoint = client(&next_identity);
-    let next = timeout(Duration::from_secs(2), next_endpoint.connect(&url))
-        .await
-        .unwrap()
-        .unwrap();
+    let next = connect_to_installed(&next_endpoint, &url).await;
     assert!(
         matches!(welcome(&next).await, ServerMessage::Welcome { match_seed: seed, .. } if seed == match_seed)
     );
-    timeout(Duration::from_secs(2), async {
+    timeout(PATIENCE, async {
         loop {
             let bytes = first.receive_datagram().await.unwrap();
             if let ServerMessage::Snapshot {
