@@ -7,17 +7,16 @@ const canvas = document.querySelector<HTMLCanvasElement>("#game")!;
 const status = document.querySelector<HTMLElement>("#status")!;
 const welcome = document.querySelector<HTMLElement>("#welcome")!;
 const welcomeTitle = document.querySelector<HTMLElement>("#welcome-title")!;
-const home = document.querySelector<HTMLElement>("#menu-home")!;
 const settings = document.querySelector<HTMLElement>("#settings")!;
 const graphicsOpen = document.querySelector<HTMLButtonElement>("#graphics-open")!;
 const graphicsClose = document.querySelector<HTMLButtonElement>("#graphics-close")!;
-const liveGraphicsOpen = document.querySelector<HTMLButtonElement>("#live-graphics-open")!;
 const menuButton = document.querySelector<HTMLButtonElement>("#menu-open")!;
 const joinForm = document.querySelector<HTMLFormElement>("#join-form")!;
 const nickname = document.querySelector<HTMLInputElement>("#nickname")!;
 const joinButton = document.querySelector<HTMLButtonElement>("#join")!;
-const leaveAction = document.querySelector<HTMLElement>("#leave-action")!;
+const captain = document.querySelector<HTMLElement>("#captain")!;
 const leaveButton = document.querySelector<HTMLButtonElement>("#leave")!;
+const copyLinkButton = document.querySelector<HTMLButtonElement>("#copy-link")!;
 const fps = document.querySelector<HTMLElement>("#fps")!;
 const graphicsForm = document.querySelector<HTMLFormElement>("#graphics-form")!;
 const graphicsNote = document.querySelector<HTMLElement>("#graphics-note")!;
@@ -25,13 +24,11 @@ const graphicsResolution = document.querySelector<HTMLElement>("#graphics-resolu
 const graphicsCustom = document.querySelector<HTMLOptionElement>("#graphics-quality option[value=custom]")!;
 // The fine settings that the Visual detail preset sets.
 const graphicsDetail = ["waves", "material", "caustics"];
-const liveFleet = document.querySelector<HTMLElement>("#live-fleet")!;
-const spectatorSection = document.querySelector<HTMLElement>("#spectators")!;
-const spectatorList = document.querySelector<HTMLElement>("#spectator-list")!;
-const livePlayerList = document.querySelector<HTMLElement>("#live-player-list")!;
-const loading = document.querySelector<HTMLDetailsElement>("#loading")!;
-const loadStage = document.querySelector<HTMLElement>("#load-stage")!;
-const loadLog = document.querySelector<HTMLElement>("#load-log")!;
+const watch = document.querySelector<HTMLElement>("#watch")!;
+const watched = document.querySelector<HTMLButtonElement>("#watched")!;
+const watchPrevious = document.querySelector<HTMLButtonElement>("#watch-previous")!;
+const watchNext = document.querySelector<HTMLButtonElement>("#watch-next")!;
+const captains = document.querySelector<HTMLElement>("#captains")!;
 const errorDetails = document.querySelector<HTMLDetailsElement>("#error-details")!;
 const errorMessage = document.querySelector<HTMLElement>("#error-message")!;
 const scale = document.querySelector<HTMLElement>("#scale")!;
@@ -74,16 +71,6 @@ function firstInteraction(event: Event): void {
   if (event.target instanceof Node && audio.element.contains(event.target)) return;
   void audio.start();
 }
-window.addEventListener("keydown", event => {
-  if (!welcome.hidden && event.code === "Tab") {
-    const controls = [...welcome.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), summary, a')].filter(control => control.getClientRects().length);
-    const first = controls[0], last = controls.at(-1);
-    if (!controls.some(control => control === document.activeElement) || document.activeElement === (event.shiftKey ? first : last)) {
-      (event.shiftKey ? last : first)?.focus();
-      event.preventDefault();
-    }
-  }
-});
 window.addEventListener("click", firstInteraction);
 window.addEventListener("keydown", firstInteraction);
 window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
@@ -91,53 +78,46 @@ function firstGamepad(): Gamepad | null {
   if (!document.hasFocus() || document.hidden) return null;
   return [...navigator.getGamepads()].find(gamepad => gamepad?.connected && gamepad.axes.length >= 2) ?? null;
 }
-function stage(label: string): void {
-  if (loadStage.textContent === label) return;
-  const item = document.createElement("li"); item.textContent = label;
-  loadLog.append(item);
-  loadStage.textContent = label;
-}
 function showPanel(panel: "home" | "settings" | "play"): void {
-  welcome.hidden = panel === "play";
-  home.hidden = panel !== "home";
+  welcome.hidden = panel !== "home";
   settings.hidden = panel !== "settings";
-  liveFleet.hidden = panel !== "play";
-  welcome.setAttribute("aria-labelledby", panel === "settings" ? "settings-title" : "welcome-title");
-  welcome.scrollTop = 0;
+  menuButton.hidden = panel !== "play";
 }
 function showFailure(title: string, message: string, detail: unknown): void {
   showPanel("home");
-  leaveAction.hidden = true;
-  welcomeTitle.textContent = title; status.textContent = message; status.hidden = false;
-  loading.hidden = true; spectatorSection.hidden = true;
+  captain.hidden = true; leaveButton.hidden = true; copyLinkButton.hidden = true; watch.hidden = true;
+  welcomeTitle.textContent = title; status.textContent = message;
   errorMessage.textContent = String(detail); errorDetails.hidden = false;
-  nickname.disabled = true; nickname.required = false;
-  joinButton.disabled = false; joinButton.textContent = "Reload game";
-  fps.hidden = true;
+  nickname.required = false;
+  joinButton.disabled = false; joinButton.textContent = "Reload";
   audio.setActive(false);
   document.querySelector<HTMLFieldSetElement>("#graphics-controls")!.disabled = true;
   joinButton.focus();
 }
-let settingsOpener = graphicsOpen;
 let prepareSettings = (): void => {};
-function openSettings(opener: HTMLButtonElement): void {
-  settingsOpener = opener;
-  prepareSettings();
-  graphicsClose.textContent = opener === liveGraphicsOpen ? "Done" : "Back";
-  showPanel("settings");
-  graphicsClose.focus();
-}
 function closeSettings(): void {
-  showPanel(settingsOpener === liveGraphicsOpen ? "play" : "home");
-  settingsOpener.focus();
+  showPanel("home");
+  graphicsOpen.focus();
 }
-graphicsOpen.addEventListener("click", () => openSettings(graphicsOpen));
-liveGraphicsOpen.addEventListener("click", () => openSettings(liveGraphicsOpen));
+graphicsOpen.addEventListener("click", () => {
+  prepareSettings();
+  showPanel("settings");
+  settings.scrollTop = 0;
+  graphicsClose.focus();
+});
 graphicsClose.addEventListener("click", closeSettings);
 window.addEventListener("keydown", event => {
   if (event.code !== "Escape" || settings.hidden) return;
   event.preventDefault();
   if (!event.repeat) closeSettings();
+});
+const copyLinkLabel = copyLinkButton.textContent;
+copyLinkButton.addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(location.href);
+    copyLinkButton.textContent = "Link copied";
+  } catch { copyLinkButton.textContent = "Copy it from the address bar"; }
+  setTimeout(() => { copyLinkButton.textContent = copyLinkLabel; }, 2000);
 });
 
 // Browsers hide both on a page that is neither https nor local.
@@ -157,10 +137,9 @@ window.addEventListener("error", event => stopIfCrashed(event.error));
 window.addEventListener("unhandledrejection", event => stopIfCrashed(event.reason));
 try {
   if (missing) throw new Error(`${missing} unavailable`);
-  stage("Downloading and starting the game engine");
   const { BrowserGame } = await import("browser");
-  const game = await BrowserGame.create(canvas, savedGraphics.toString(), async (label: string) => {
-    stage(label);
+  const game = await BrowserGame.create(canvas, savedGraphics.toString(), async () => {
+    status.textContent = "Drawing the sea…";
     await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
   });
   document.querySelector<HTMLFieldSetElement>("#graphics-controls")!.disabled = false;
@@ -175,7 +154,6 @@ try {
   let nextRosterMs = 0;
   let lastRoster = "";
   let selectedPlayer: string | undefined;
-  let shownPlayers: string[] = [];
 
   function endSession(): void {
     if (pageEnded) return;
@@ -186,12 +164,12 @@ try {
   window.addEventListener("pagehide", endSession, { once: true });
   if (import.meta.hot) import.meta.hot.dispose(endSession);
   function inputEnabled(): boolean {
-    return currentState === "playing" && welcome.hidden && document.hasFocus() && !document.hidden;
+    return currentState === "playing" && !menuButton.hidden && document.hasFocus() && !document.hidden;
   }
   function setMenu(open: boolean): void {
     clearInput();
     showPanel(open ? "home" : "play");
-    (open ? joinButton : menuButton).focus();
+    if (open) joinButton.focus();
   }
   prepareSettings = (): void => {
     if (renderingStopped) return;
@@ -256,6 +234,7 @@ try {
   function updateSession(): void {
     const next = game.session_state();
     if (next === currentState) return;
+    const typing = document.activeElement === nickname;
     const wasLeaving = currentState === "leaving";
     currentState = next;
     lastRoster = "";
@@ -264,52 +243,68 @@ try {
     const playing = currentState === "playing";
     const leaving = currentState === "leaving";
     const busy = !ready && !playing && !disconnected;
-    loading.hidden = !busy || leaving;
-    welcomeTitle.textContent = playing ? "At the helm" : currentState === "dead" ? "Ship lost" : disconnected ? game.needs_reload() ? "Different versions" : "Connection lost" : "Under sail";
-    status.textContent = playing ? "Your boat is still at sea." : leaving ? "Leaving your boat…" : currentState === "dead" ? "Your boat was destroyed. Join again when you’re ready." : disconnected ? game.status() : ready ? "" : currentState === "joining" ? "Launching your boat…" : currentState === "connecting" ? "Establishing a secure connection…" : "Waiting for the first view of the sea…";
-    status.hidden = currentState === "ready";
-    if (currentState === "connecting") stage("Connecting to the match");
-    else if (currentState === "loading") stage("Receiving the world and drawing the first frame");
-    nickname.disabled = playing || leaving || currentState === "joining" || disconnected;
-    nickname.required = !nickname.disabled;
-    joinButton.textContent = playing ? "Resume" : leaving ? "Leaving…" : disconnected ? game.needs_reload() ? "Reload game" : "Reconnect" : currentState === "dead" ? "Join again" : ready ? "Join" : currentState === "joining" ? "Launching…" : "Loading…";
+    canvas.classList.toggle("shown", !["connecting", "loading"].includes(currentState));
+    welcomeTitle.textContent = playing ? "At the helm" : currentState === "dead" ? "Your boat sank" : disconnected ? game.needs_reload() ? "Different versions" : "Connection lost" : "Under sail";
+    status.textContent = playing ? "The sea doesn’t pause. Your boat drifts until you’re back." : disconnected ? game.status() : busy && !leaving && currentState !== "joining" ? "Drawing the sea…" : "";
+    errorDetails.hidden = true;
+    captain.hidden = playing || disconnected;
+    nickname.disabled = leaving || currentState === "joining";
+    nickname.required = !captain.hidden;
+    joinButton.textContent = playing ? "Keep sailing" : leaving ? "Leaving…" : disconnected ? game.needs_reload() ? "Reload" : "Reconnect" : currentState === "dead" ? "Set sail again" : currentState === "joining" ? "Setting sail…" : "Set sail";
     joinButton.disabled = busy;
-    leaveAction.hidden = !playing || !game.supports_leaving_boat();
-    spectatorSection.hidden = playing || leaving || disconnected || spectatorList.childElementCount === 0;
+    leaveButton.hidden = !playing || !game.supports_leaving_boat();
+    updatePlayers();
     // A server that stopped for an update needs the page published with it.
     if (disconnected) updatePage();
     if (playing) setMenu(false);
-    else if (currentState === "dead" || disconnected) setMenu(true);
+    else if (currentState === "dead" || (disconnected && !typing)) setMenu(true);
     else {
       clearInput();
-      if (ready && wasLeaving && !home.hidden) joinButton.focus();
+      if (ready && !welcome.hidden && (wasLeaving || (document.activeElement === document.body && matchMedia("(pointer: fine)").matches))) joinButton.focus();
     }
+  }
+  function watchPlayer(id: string): void {
+    selectedPlayer = id;
+    game.spectate(id);
+    updatePlayers();
   }
   function updatePlayers(): void {
-    const own = game.controlled_boat_id();
     const players = game.players() as [string, string][];
-    if (selectedPlayer && !players.some(([id]) => id === selectedPlayer)) selectedPlayer = undefined;
-    const key = JSON.stringify([players, own, currentState, selectedPlayer]);
+    const choosing = currentState === "ready" || currentState === "dead";
+    if (!choosing || !players.some(([id]) => id === selectedPlayer)) selectedPlayer = undefined;
+    // The server shows the boat with the first id to those who chose none.
+    // After sinking the picture stays where the boat went down.
+    if (currentState === "ready" && !selectedPlayer && players.length) return watchPlayer(players.map(([id]) => id).sort()[0]!);
+    const key = JSON.stringify([players, currentState, selectedPlayer]);
     if (key === lastRoster) return;
     lastRoster = key;
-    const focused = [...spectatorList.children].indexOf(document.activeElement!);
-    const focusedId = shownPlayers[focused];
-    shownPlayers = players.map(([id]) => id);
-    spectatorList.replaceChildren(); livePlayerList.replaceChildren();
-    document.querySelector("#fleet-count")!.textContent = String(players.length);
-    for (const [id, name] of players) {
+    const playing = currentState === "playing";
+    watch.hidden = !(choosing || playing) || !players.length;
+    if (watch.hidden && captains.matches(":popover-open")) captains.hidePopover();
+    copyLinkButton.hidden = currentState !== "ready" || players.length > 0;
+    if (currentState === "ready") status.textContent = players.length ? "" : "Nobody else is out right now. The sea is yours.";
+    watchPrevious.hidden = watchNext.hidden = playing || players.length < (selectedPlayer ? 2 : 1);
+    const name = document.createElement("b");
+    name.textContent = players.find(([id]) => id === selectedPlayer)?.[1] ?? "";
+    watched.replaceChildren(...selectedPlayer ? ["Watching ", name, players.length > 1 ? `, one of ${players.length} at sea` : ", alone at sea"] : [`${players.length} at sea`]);
+    const focused = [...captains.children].indexOf(document.activeElement!);
+    captains.replaceChildren(...players.map(([id, name]) => {
       const button = document.createElement("button"); button.type = "button"; button.textContent = name;
+      button.disabled = playing;
       button.setAttribute("aria-pressed", String(id === selectedPlayer));
-      button.addEventListener("click", () => { selectedPlayer = id; game.spectate(id); lastRoster = ""; updatePlayers(); });
-      spectatorList.append(button);
-      if (id !== own) { const row = document.createElement("span"); row.textContent = name; livePlayerList.append(row); }
-    }
-    spectatorSection.hidden = currentState === "playing" || currentState === "leaving" || currentState === "disconnected" || !players.length;
-    if (focusedId === undefined) return;
-    // A captain who left passes the focus to the one now in that place.
-    const next = shownPlayers.includes(focusedId) ? shownPlayers.indexOf(focusedId) : Math.min(focused, players.length - 1);
-    ((spectatorList.children[next] as HTMLElement | undefined) ?? joinButton).focus({ preventScroll: true });
+      button.addEventListener("click", () => { captains.hidePopover(); watchPlayer(id); });
+      return button;
+    }));
+    // The rebuilt list keeps the focus in the same place.
+    if (focused >= 0) ((captains.children[Math.min(focused, players.length - 1)] as HTMLElement | undefined) ?? joinButton).focus({ preventScroll: true });
   }
+  function watchNeighbor(step: number): void {
+    const ids = (game.players() as [string, string][]).map(([id]) => id);
+    const next = selectedPlayer ? ids.indexOf(selectedPlayer) + step : step > 0 ? 0 : -1;
+    if (ids.length) watchPlayer(ids.at(next % ids.length)!);
+  }
+  watchPrevious.addEventListener("click", () => watchNeighbor(-1));
+  watchNext.addEventListener("click", () => watchNeighbor(1));
   joinForm.addEventListener("submit", event => {
     event.preventDefault();
     try {
@@ -326,7 +321,7 @@ try {
       updateSession();
     } catch (error) {
       if (error instanceof WebAssembly.RuntimeError) { stopGame(error); return; }
-      status.textContent = "That did not work. Please try again."; status.hidden = false; errorDetails.hidden = false; errorMessage.textContent = String(error);
+      status.textContent = "That did not work. Please try again."; errorDetails.hidden = false; errorMessage.textContent = String(error);
     }
   });
   leaveButton.addEventListener("click", () => {
@@ -336,7 +331,7 @@ try {
       updateSession();
     } catch (error) {
       if (error instanceof WebAssembly.RuntimeError) { stopGame(error); return; }
-      status.textContent = "That did not work. Please try again."; status.hidden = false; errorDetails.hidden = false; errorMessage.textContent = String(error);
+      status.textContent = "That did not work. Please try again."; errorDetails.hidden = false; errorMessage.textContent = String(error);
     }
   });
   nickname.addEventListener("input", () => nickname.setCustomValidity(""));
@@ -390,7 +385,7 @@ try {
   }
 
   window.addEventListener("keydown", (event) => {
-    if (event.code === "Escape" && currentState === "playing" && !event.defaultPrevented) {
+    if (event.code === "Escape" && currentState === "playing" && !event.defaultPrevented && !captains.matches(":popover-open")) {
       event.preventDefault();
       if (!event.repeat) setMenu(Boolean(welcome.hidden));
       return;
