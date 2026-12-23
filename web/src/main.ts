@@ -76,7 +76,7 @@ function firstInteraction(event: Event): void {
 }
 window.addEventListener("keydown", event => {
   if (!welcome.hidden && event.code === "Tab") {
-    const controls = [...welcome.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), summary')].filter(control => control.getClientRects().length);
+    const controls = [...welcome.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), summary, a')].filter(control => control.getClientRects().length);
     const first = controls[0], last = controls.at(-1);
     if (!controls.some(control => control === document.activeElement) || document.activeElement === (event.shiftKey ? first : last)) {
       (event.shiftKey ? last : first)?.focus();

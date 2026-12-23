@@ -1,8 +1,19 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import wasm from "vite-plugin-wasm";
 
+// Chats and social networks only show a link's picture when its address is
+// complete, and only a deployment knows its own. Without one there is no picture.
+const siteUrl = process.env["SITE_URL"];
+const linkPicture: Plugin = {
+  name: "link-picture",
+  transformIndexHtml: (_, { path }) => siteUrl && path === "/index.html" ? [
+    { tag: "meta", attrs: { property: "og:image", content: `${siteUrl.replace(/\/$/, "")}/preview.jpg` }, injectTo: "head" },
+    { tag: "meta", attrs: { name: "twitter:card", content: "summary_large_image" }, injectTo: "head" },
+  ] : [],
+};
+
 export default defineConfig({
-  plugins: [wasm()],
+  plugins: [wasm(), linkPicture],
   worker: { format: "es", plugins: () => [wasm()] },
   base: "./",
   build: {
