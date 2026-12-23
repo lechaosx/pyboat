@@ -2208,6 +2208,9 @@ struct WindBand {
 // total wind energy, which `STORM_SEASONAL_MODULATION` redistributes through
 // the year. The 256 m band supplies gust timing and does not contribute to
 // resolved pressure. Keep the mirrored WGSL values synchronized.
+// Compromise: polar highs and lows are too strong, because wind keeps its
+// midlatitude strength there and the transfer hands variance back to the
+// climate band, whose broader systems need more pressure for the same wind.
 const WIND_BANDS: [WindBand; 4] = [
     WindBand {
         wavelength_m: 0.0,
