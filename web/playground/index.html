@@ -36,6 +36,7 @@
           <div id="scale-line"><span></span><span></span><span></span><span></span></div>
           <div class="scale-labels"><span>0</span><span id="scale-label">200 m</span></div>
         </div>
+        <div id="toast" class="box" role="status" hidden><span id="toast-text"></span><button id="toast-close" type="button">Close</button></div>
       </div>
 
       <aside id="panel" class="box" aria-label="Controls">
@@ -122,7 +123,6 @@
         <div id="compare-results"></div>
       </aside>
       <nav id="tabs" aria-label="Controls"><button type="button" value="scene">Scene</button><button type="button" value="sail">Sail</button><button type="button" value="look">Look</button><button type="button" value="more">More</button></nav>
-      <div id="toast" class="box" role="status" hidden><span id="toast-text"></span><button id="toast-close" type="button">Close</button></div>
     </main>
     <script>
       const status = document.querySelector("#status");

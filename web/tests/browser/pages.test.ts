@@ -141,6 +141,10 @@ describe("the built pages", { concurrency: true }, () => {
       await page.waitForFunction(() => window.gpuDevice);
     }));
 
-  test("the playground draws its full scene", () =>
-    openPage("/playground/", (page) => page.locator("#preview[aria-busy=false]").waitFor()));
+  test("the playground draws its full scene, then the map its address names", () =>
+    openPage("/playground/?diagnostic=wind_surface", async (page) => {
+      await page.locator("#preview[aria-busy=false]").waitFor();
+      // Shown until the map is there.
+      await page.locator("#status").waitFor({ state: "hidden" });
+    }));
 });
