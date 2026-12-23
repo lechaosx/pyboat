@@ -9,7 +9,7 @@ export type Level = typeof levels[number];
 export const causticsLevels: readonly Caustics[] = ["off", "soft", "detailed"];
 export type Detail = { waves: Level; material: Level; caustics: Caustics };
 
-export const checks = ["none", "direct", "grids", "coverage"] as const;
+export const checks = ["none", "grids", "coverage"] as const;
 
 /** How the picture is drawn, whatever it shows. */
 export type Look = Detail & {
