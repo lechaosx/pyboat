@@ -79,6 +79,8 @@ const AIR_TEMPERATURE_500_HPA_NOISE_FIELD: u32 = 13;
 const WATER_VAPOR_NOISE_FIELD: u32 = 14;
 const OCEAN_CURRENT_NOISE_FIELD: u32 = 15;
 const PRESSURE_BAND_NOISE_FIELDS: [u32; 4] = [16, 17, 18, 19];
+const TERRAIN_VALLEY_NOISE_FIELD: u32 = 37;
+const TERRAIN_GULLY_NOISE_FIELD: u32 = 38;
 // The 500 hPa air's four-dimensional slice uses a field-specific gain to
 // preserve its independently calibrated temperature tails. The surface air
 // mass's anomaly and total water take their noise without a gain, normalised
@@ -243,6 +245,8 @@ const LAND_WIND_RECOVERY_DISTANCE_M: f32 = 256.0;
 const LAND_WIND_MAX_SPEED_REDUCTION: f32 = 0.7;
 const TERRAIN_CLUSTER_OCTAVE_COUNT: usize = 3;
 const TERRAIN_ISLAND_OCTAVE_COUNT: usize = 5;
+const TERRAIN_ISLAND_PERSISTENCE: f32 = 0.4;
+const TERRAIN_GULLY_OCTAVE_COUNT: usize = 3;
 const TERRAIN_SHOAL_OCTAVE_COUNT: usize = 3;
 const TERRAIN_LAND_RELIEF_OCTAVE_COUNT: usize = 6;
 const TERRAIN_LAND_MICRO_RELIEF_OCTAVE_COUNT: usize = 3;
@@ -253,7 +257,7 @@ const TERRAIN_ISLAND_CIRCLE_OCTAVE_COUNT: usize = 3;
 const TERRAIN_REGIONAL_CIRCLE_OCTAVE_COUNT: usize = 3;
 /// The land density, 0.78 cluster + 0.22 island noise, at sea level.
 /// scene-state.wgsl mirrors it.
-const SHORELINE_LAND_DENSITY: f64 = 0.30;
+const SHORELINE_LAND_DENSITY: f64 = 0.27;
 /// Vertical scale of the broad landform. scene-state.wgsl mirrors it.
 pub const TERRAIN_ELEVATION_SCALE: f64 = 3.0;
 const TIDE_OCTAVE_COUNT: usize = 3;
@@ -2692,18 +2696,55 @@ fn procedural_current_velocity_m_s(query: OceanQuery) -> Vector {
 /// off points and never into a beach. Land up or down the stream blocks it, so
 /// bays, lagoons and an island's two ends along the stream lie slack.
 /// Compromise: water is not conserved. A strait runs fast for being shallow,
-/// not narrow, no back-eddies turn behind points, and a bay wider than the
-/// distance the stream looks ahead keeps some stream.
+/// not narrow, one that bends within the distance the stream looks ahead lies
+/// slack, no back-eddies turn behind points, and a bay wider than that distance
+/// keeps some stream.
 fn stream_round_land(
     world_geometry: WorldGeometry,
     match_seed: u64,
     position_m: Vector,
     stream_m_s: Vector,
 ) -> Vector {
-    // The land density without its finest island octaves gives a smooth shore,
-    // whose distance follows from depth over slope.
-    let noise = |noise_field, wavelength_m, persistence| {
-        let sample = terrain_fractal_noise_sample(
+    // How far the land density passes the shoreline's, without its finest
+    // island octaves, which gives a smooth shore. Its distance follows from
+    // depth over slope.
+    let height = |position_m| {
+        let (elevation_m, elevation_scale) =
+            broad_landform(world_geometry, match_seed, position_m, true);
+        (elevation_m / (18.0 * elevation_scale)) as f32
+    };
+    let (height_here, rise_per_m) = smooth_land_slope(world_geometry, match_seed, position_m);
+    let slope_per_m = rise_per_m.length().max(1.0e-9);
+    let onshore = rise_per_m / slope_per_m;
+    let shore_distance_m = (-height_here).max(0.0) / slope_per_m;
+    let share = (1.0 + shore_distance_m / STREAM_ISLAND_RADIUS_M).powi(-2);
+    let mirrored_m_s = stream_m_s - 2.0 * stream_m_s.dot(onshore) * onshore;
+    let bent_m_s = stream_m_s + share * mirrored_m_s;
+
+    let step_m = STREAM_ISLAND_RADIUS_M * bent_m_s.normalize_or_zero();
+    let open_share = |step_m: Vector| {
+        let blocked = |steps: f32| {
+            smoothstep_range(
+                -STREAM_BLOCKING_LAND_DENSITY,
+                STREAM_BLOCKING_LAND_DENSITY,
+                f64::from(height(position_m + steps * step_m)),
+            ) as f32
+        };
+        1.0 - 0.5 * (blocked(1.0) + blocked(2.0))
+    };
+    bent_m_s * open_share(step_m) * open_share(-step_m)
+}
+
+/// The height of `stream_round_land` and its rise per metre. The noises' own
+/// slopes carry them over the step, so they are drawn once and only the valley
+/// formula runs again.
+fn smooth_land_slope(
+    world_geometry: WorldGeometry,
+    match_seed: u64,
+    position_m: Vector,
+) -> (f32, Vector) {
+    let noise = |noise_field, wavelength_m, persistence, circle_octave_count| {
+        terrain_fractal_noise_sample(
             world_geometry,
             match_seed,
             noise_field,
@@ -2712,53 +2753,51 @@ fn stream_round_land(
             wavelength_m,
             3,
             persistence,
-            3,
-        );
-        (
-            sample.value as f32,
-            Vector::new(
-                sample.gradient_x_per_m as f32,
-                sample.gradient_y_per_m as f32,
-            ),
+            circle_octave_count,
         )
     };
-    let cluster = noise(TERRAIN_CLUSTER_NOISE_FIELD, 8192.0, 0.5);
-    let island = noise(TERRAIN_ISLAND_NOISE_FIELD, 1536.0, 0.35);
-    let depth = (SHORELINE_LAND_DENSITY as f32 - 0.78 * cluster.0 - 0.22 * island.0).max(0.0);
-    let rise_per_m = 0.78 * cluster.1 + 0.22 * island.1;
-    let slope_per_m = rise_per_m.length().max(1.0e-9);
-    let onshore = rise_per_m / slope_per_m;
-    let shore_distance_m = depth / slope_per_m;
-    let share = (1.0 + shore_distance_m / STREAM_ISLAND_RADIUS_M).powi(-2);
-    let mirrored_m_s = stream_m_s - 2.0 * stream_m_s.dot(onshore) * onshore;
-    let bent_m_s = stream_m_s + share * mirrored_m_s;
-
-    let step_m = STREAM_ISLAND_RADIUS_M * bent_m_s.normalize_or_zero();
-    let open_share = |step_m: Vector| {
-        let blocked = |steps: f32| {
-            let noise = |noise_field, wavelength_m, persistence| {
-                f64::from(terrain_simplex_fractal_noise(
-                    world_geometry,
-                    match_seed,
-                    noise_field,
-                    position_m + steps * step_m,
-                    wavelength_m,
-                    3,
-                    persistence,
-                    3,
-                ))
-            };
-            let land_density = 0.78 * noise(TERRAIN_CLUSTER_NOISE_FIELD, 8192.0, 0.5)
-                + 0.22 * noise(TERRAIN_ISLAND_NOISE_FIELD, 1536.0, 0.35);
-            smoothstep_range(
-                -STREAM_BLOCKING_LAND_DENSITY,
-                STREAM_BLOCKING_LAND_DENSITY,
-                land_density - SHORELINE_LAND_DENSITY,
-            ) as f32
+    let cluster = noise(
+        TERRAIN_CLUSTER_NOISE_FIELD,
+        8192.0,
+        0.5,
+        TERRAIN_CLUSTER_CIRCLE_OCTAVE_COUNT,
+    );
+    let island = noise(
+        TERRAIN_ISLAND_NOISE_FIELD,
+        1536.0,
+        f64::from(TERRAIN_ISLAND_PERSISTENCE),
+        TERRAIN_ISLAND_CIRCLE_OCTAVE_COUNT,
+    );
+    let ruggedness = noise(
+        TERRAIN_RUGGEDNESS_NOISE_FIELD,
+        2048.0,
+        0.5,
+        TERRAIN_REGIONAL_CIRCLE_OCTAVE_COUNT,
+    );
+    let height = |step_m: Vector| {
+        let carried = |noise: &ScalarNoiseSample| {
+            noise.value
+                + f64::from(step_m.x) * noise.gradient_x_per_m
+                + f64::from(step_m.y) * noise.gradient_y_per_m
         };
-        1.0 - 0.5 * (blocked(1.0) + blocked(2.0))
+        let (unscaled_elevation_m, elevation_scale) =
+            uncut_landform(carried(&cluster), carried(&island));
+        drowned_valley_elevation_m(
+            world_geometry,
+            match_seed,
+            position_m + step_m,
+            unscaled_elevation_m,
+            elevation_scale,
+            || carried(&ruggedness),
+            || 0.0,
+        ) / (18.0 * elevation_scale)
     };
-    bent_m_s * open_share(step_m) * open_share(-step_m)
+    let height_here = height(Vector::ZERO);
+    let rise_per_m = Vector::new(
+        (height(Vector::X) - height_here) as f32,
+        (height(Vector::Y) - height_here) as f32,
+    );
+    (height_here as f32, rise_per_m)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3498,7 +3537,7 @@ fn procedural_terrain_surface_causes(
         position_m,
         1536.0,
         TERRAIN_ISLAND_OCTAVE_COUNT,
-        0.35,
+        TERRAIN_ISLAND_PERSISTENCE,
         TERRAIN_ISLAND_CIRCLE_OCTAVE_COUNT,
     ) as f64;
     let local_density = 0.78 * cluster + 0.22 * island;
@@ -3514,64 +3553,54 @@ fn procedural_terrain_surface_causes(
     let trench_depth = smoothstep_range(0.50, 0.74, -cluster);
     let elevation_scale =
         TERRAIN_ELEVATION_SCALE * (1.0 + 19.0 * island_ruggedness + 29.0 * trench_depth);
-    let base_elevation_m = unscaled_elevation_m * elevation_scale;
-    let (reef_ruggedness, coastal_rock_amount) =
-        if base_elevation_m > -32.0 && base_elevation_m < 4.0 {
-            (
-                smoothstep_range(
-                    -0.25,
-                    0.25,
-                    terrain_simplex_fractal_noise(
-                        world_geometry,
-                        match_seed,
-                        TERRAIN_RUGGEDNESS_NOISE_FIELD,
-                        position_m,
-                        2048.0,
-                        3,
-                        0.5,
-                        TERRAIN_REGIONAL_CIRCLE_OCTAVE_COUNT,
-                    ) as f64,
-                ),
-                smoothstep_range(
-                    -0.25,
-                    0.35,
-                    terrain_simplex_fractal_noise(
-                        world_geometry,
-                        match_seed,
-                        TERRAIN_COASTAL_SUBSTRATE_NOISE_FIELD,
-                        position_m,
-                        1536.0,
-                        3,
-                        0.5,
-                        TERRAIN_REGIONAL_CIRCLE_OCTAVE_COUNT,
-                    ) as f64,
-                ),
-            )
-        } else {
-            (0.0, 0.0)
-        };
-    let coastal_sediment_amount = ((1.0 - coastal_rock_amount) * (1.0 - reef_ruggedness)) as f32;
+    let uncut_elevation_m = unscaled_elevation_m * elevation_scale;
+    // Valleys only lower the ground, so coastal relief needs no more than this.
+    let ruggedness_noise = if uncut_elevation_m > -32.0 {
+        terrain_ruggedness_noise(world_geometry, match_seed, position_m)
+    } else {
+        0.0
+    };
+    let ruggedness = smoothstep_range(-0.25, 0.25, ruggedness_noise);
+    let base_elevation_m = drowned_valley_elevation_m(
+        world_geometry,
+        match_seed,
+        position_m,
+        unscaled_elevation_m,
+        elevation_scale,
+        || ruggedness_noise,
+        || terrain_gully_noise(world_geometry, match_seed, position_m),
+    );
+    let coastal_rock_amount = if base_elevation_m > -32.0 && base_elevation_m < 12.0 {
+        // A valley cut deep into the ground bares rock on its walls, too steep
+        // to hold sand, down to where sediment covers their feet.
+        let bare_wall = smoothstep_range(2.0, 10.0, uncut_elevation_m - base_elevation_m)
+            * smoothstep_range(-4.0, -2.0, base_elevation_m);
+        smoothstep_range(
+            -0.25,
+            0.35,
+            terrain_simplex_fractal_noise(
+                world_geometry,
+                match_seed,
+                TERRAIN_COASTAL_SUBSTRATE_NOISE_FIELD,
+                position_m,
+                1536.0,
+                3,
+                0.5,
+                TERRAIN_REGIONAL_CIRCLE_OCTAVE_COUNT,
+            ) as f64,
+        )
+        .max(bare_wall)
+    } else {
+        0.0
+    };
+    let coastal_sediment_amount = ((1.0 - coastal_rock_amount) * (1.0 - ruggedness)) as f32;
     let base_depth_m = -base_elevation_m;
     let ocean_floor_depth_m = 3_000.0 + 3_000.0 * trench_depth;
     let positive_base_depth_m = base_depth_m.max(0.0);
     let shaped_depth_m = base_depth_m + 0.015 * positive_base_depth_m.powi(4);
     let mut terrain_elevation_m = -shaped_depth_m.min(ocean_floor_depth_m);
-    let land_detail_mask = smoothstep_range(4.0, 12.0, base_elevation_m);
+    let land_detail_mask = smoothstep_range(1.0, 8.0, base_elevation_m);
     if land_detail_mask > 0.0 {
-        let land_ruggedness = smoothstep_range(
-            -0.25,
-            0.25,
-            terrain_simplex_fractal_noise(
-                world_geometry,
-                match_seed,
-                TERRAIN_RUGGEDNESS_NOISE_FIELD,
-                position_m,
-                2048.0,
-                3,
-                0.5,
-                TERRAIN_REGIONAL_CIRCLE_OCTAVE_COUNT,
-            ) as f64,
-        );
         let land_detail = terrain_simplex_fractal_noise(
             world_geometry,
             match_seed,
@@ -3583,11 +3612,11 @@ fn procedural_terrain_surface_causes(
             FINE_TERRAIN_CIRCLE_OCTAVE_COUNT,
         ) as f64;
         let ridged_detail = 1.0 - 2.0 * land_detail.abs();
-        let ridge_blend = smoothstep_range(0.35, 0.75, land_ruggedness);
+        let ridge_blend = smoothstep_range(0.35, 0.75, ruggedness);
         let shaped_land_detail = lerp(land_detail, ridged_detail, ridge_blend);
         terrain_elevation_m +=
-            5.0 * land_detail_mask * (0.08 + 0.92 * land_ruggedness) * shaped_land_detail;
-        let land_micro_relief_amount = smoothstep_range(0.40, 0.70, land_ruggedness);
+            5.0 * land_detail_mask * (0.08 + 0.92 * ruggedness) * shaped_land_detail;
+        let land_micro_relief_amount = smoothstep_range(0.40, 0.70, ruggedness);
         if land_micro_relief_amount > 0.0 {
             let land_micro_relief = terrain_simplex_fractal_noise(
                 world_geometry,
@@ -3609,8 +3638,9 @@ fn procedural_terrain_surface_causes(
     // water rather than a narrow band in the pre-slope density field.
     let seabed_mask = smoothstep_range(-4.0, -2.5, terrain_elevation_m)
         * (1.0 - smoothstep_range(-0.5, -0.1, terrain_elevation_m));
+    // On a steep wall, relief that ended within less height would end at a line.
     let rock_mask = smoothstep_range(-2.0, -0.8, terrain_elevation_m)
-        * (1.0 - smoothstep_range(1.2, 2.0, terrain_elevation_m));
+        * (1.0 - smoothstep_range(1.2, 5.0, terrain_elevation_m));
     let outer_reef_mask = smoothstep_range(-22.0, -18.0, terrain_elevation_m)
         * (1.0 - smoothstep_range(-5.0, -4.0, terrain_elevation_m));
     if seabed_mask == 0.0 && rock_mask == 0.0 && outer_reef_mask == 0.0 {
@@ -3666,7 +3696,7 @@ fn procedural_terrain_surface_causes(
         0.0
     };
     let ridged_reef = 1.0 - 2.0 * outer_reef.abs();
-    let reef_ridge_blend = smoothstep_range(0.25, 0.80, reef_ruggedness);
+    let reef_ridge_blend = smoothstep_range(0.25, 0.80, ruggedness);
     let shaped_outer_reef =
         lerp(outer_reef, ridged_reef, reef_ridge_blend) - 0.3 * reef_ridge_blend;
     TerrainSurfaceCauses {
@@ -3675,29 +3705,159 @@ fn procedural_terrain_surface_causes(
             + 1.6
                 * coastal_detail_mask
                 * coastal_rock_relief_amount
-                * (0.05 + 1.55 * reef_ruggedness)
+                * (0.05 + 1.55 * ruggedness)
                 * reef
             + 2.0 * rock_mask * coastal_rock_relief_amount * reef_peak
             + 1.8
                 * outer_reef_mask
                 * coastal_rock_relief_amount
-                * (0.12 + 1.68 * reef_ruggedness)
+                * (0.12 + 1.68 * ruggedness)
                 * shaped_outer_reef) as f32,
         coastal_sediment_amount,
         maritime_temperature_anomaly_c,
     }
 }
 
+/// The regional ruggedness of coasts and hills before its smoothstep.
+fn terrain_ruggedness_noise(
+    world_geometry: WorldGeometry,
+    match_seed: u64,
+    position_m: Vector,
+) -> f64 {
+    terrain_simplex_fractal_noise(
+        world_geometry,
+        match_seed,
+        TERRAIN_RUGGEDNESS_NOISE_FIELD,
+        position_m,
+        2048.0,
+        3,
+        0.5,
+        TERRAIN_REGIONAL_CIRCLE_OCTAVE_COUNT,
+    ) as f64
+}
+
+/// How far gullies push a valley's walls to and fro.
+fn terrain_gully_noise(world_geometry: WorldGeometry, match_seed: u64, position_m: Vector) -> f64 {
+    terrain_simplex_fractal_noise(
+        world_geometry,
+        match_seed,
+        TERRAIN_GULLY_NOISE_FIELD,
+        position_m,
+        128.0,
+        TERRAIN_GULLY_OCTAVE_COUNT,
+        0.6,
+        FINE_TERRAIN_CIRCLE_OCTAVE_COUNT,
+    ) as f64
+}
+
+/// The broad landform, `unscaled_elevation_m` times `elevation_scale`, with
+/// valleys that the sea has flooded: bays that narrow inland, straits where a
+/// valley crosses an island, and headlands and islands between them.
+///
+/// Rivers and ice cut along the grain of folded and faulted rock, so valleys
+/// run side by side, one to each kilometre or less. A sine round the world
+/// turns the grain from place to place, and the ruggedness noise bends it.
+/// Rivers differ in size, so each valley draws its own width, depth and place
+/// between its neighbours. Compromise: no water is routed, so a valley keeps
+/// its size along its whole length and does not branch, some hold lakes at sea
+/// level, and high ground, which would need gorges, stays whole.
+/// Keep synchronized with `drowned_valley_sample` in
+/// `crates/browser/src/shader/components/terrain.wgsl`.
+fn drowned_valley_elevation_m(
+    world_geometry: WorldGeometry,
+    match_seed: u64,
+    position_m: Vector,
+    unscaled_elevation_m: f64,
+    elevation_scale: f64,
+    ruggedness_noise: impl FnOnce() -> f64,
+    gullies: impl FnOnce() -> f64,
+) -> f64 {
+    let base_elevation_m = unscaled_elevation_m * elevation_scale;
+    let low_ground = 1.0 - smoothstep_range(2.2, 5.4, unscaled_elevation_m);
+    // Rivers cut to the ice ages' lower sea, and glaciers deeper still, for
+    // fjords. The bed's shaping makes these floors 14 m and 69 m deep.
+    let glaciated = smoothstep_range(
+        40.0,
+        55.0,
+        f64::from(field_latitude_degrees(world_geometry, position_m.y).abs()),
+    );
+    let height_above_floor_m = base_elevation_m + 5.0 + 3.0 * glaciated;
+    if low_ground == 0.0 || height_above_floor_m <= 0.0 {
+        return base_elevation_m;
+    }
+    let ruggedness_noise = ruggedness_noise();
+    let depth_m = lerp(0.36, 7.5, smoothstep_range(-0.25, 0.25, ruggedness_noise))
+        * elevation_scale
+        * low_ground
+        * valley_share(
+            world_geometry,
+            match_seed,
+            position_m,
+            ruggedness_noise,
+            gullies(),
+        )
+        * smoothstep_range(0.0, 3.0, height_above_floor_m);
+    // A smooth minimum, so a valley deep enough to reach the floor lies flat on it.
+    base_elevation_m
+        - depth_m
+            / (1.0 + (depth_m / height_above_floor_m).powi(4))
+                .sqrt()
+                .sqrt()
+}
+
+/// 1 along the middle of the largest valleys, 0 between valleys, with the
+/// `gullies` of `terrain_gully_noise`.
+fn valley_share(
+    world_geometry: WorldGeometry,
+    match_seed: u64,
+    position_m: Vector,
+    ruggedness_noise: f64,
+    gullies: f64,
+) -> f64 {
+    let turns_round_world = (world_geometry.width_m() / 1_000.0).round().max(1.0);
+    let longitude_turns = f64::from(position_m.x) / world_geometry.width_m();
+    let grain_turns = turns_round_world * longitude_turns
+        + 3.0
+            * libm::sin(
+                std::f64::consts::TAU * (longitude_turns + f64::from(position_m.y) / 21_333.0),
+            )
+        + 1.1 * ruggedness_noise;
+    let valley = grain_turns.round();
+    let valley_hash = hash32(
+        noise_key(match_seed, TERRAIN_VALLEY_NOISE_FIELD, 0)
+            ^ (valley.rem_euclid(turns_round_world) as u32)
+                .wrapping_mul(LATTICE_KEY_MULTIPLIERS[0]),
+    );
+    let size = f64::from(valley_hash & 0xffff) / 65_535.0;
+    let half_width = 0.41 * lerp(0.7, 1.0, size);
+    // Gullies reach no further than the turn, where the next valley begins.
+    let middle = (0.5 - 1.1 * half_width) * (f64::from(valley_hash >> 16) / 32_767.5 - 1.0);
+    let across = (grain_turns - valley - middle) / half_width + 0.1 * gullies;
+    lerp(0.7, 1.0, size) * (1.0 - across * across).max(0.0).powi(2)
+}
+
 /// `broad_landform_elevation_m` peaks at 18 m × (1 − `SHORELINE_LAND_DENSITY`) × 20 per unit of
 /// elevation scale. Keep synchronized with `highest_shadow_receiver_m` in
 /// `crates/browser/src/shader/components/terrain.wgsl`.
-pub const BROAD_LANDFORM_HIGHEST_M: f64 = 252.0 * TERRAIN_ELEVATION_SCALE;
+pub const BROAD_LANDFORM_HIGHEST_M: f64 =
+    360.0 * (1.0 - SHORELINE_LAND_DENSITY) * TERRAIN_ELEVATION_SCALE;
 
 pub fn broad_landform_elevation_m(
     world_geometry: WorldGeometry,
     match_seed: u64,
     position_m: Vector,
 ) -> f32 {
+    broad_landform(world_geometry, match_seed, position_m, false).0 as f32
+}
+
+/// The broad landform in metres, then its vertical scale there. Smooth
+/// shores leave out the island noise's finest octaves and the gullies.
+fn broad_landform(
+    world_geometry: WorldGeometry,
+    match_seed: u64,
+    position_m: Vector,
+    smooth_shores: bool,
+) -> (f64, f64) {
     // Keep this synchronized with `broad_landform_elevation_m` in
     // `crates/browser/src/shader/components/terrain.wgsl`.
     // Wind shelter and long shadows need island-scale blockers, not the complete
@@ -3718,16 +3878,41 @@ pub fn broad_landform_elevation_m(
         TERRAIN_ISLAND_NOISE_FIELD,
         position_m,
         1536.0,
-        TERRAIN_ISLAND_OCTAVE_COUNT,
-        0.35,
+        if smooth_shores {
+            3
+        } else {
+            TERRAIN_ISLAND_OCTAVE_COUNT
+        },
+        TERRAIN_ISLAND_PERSISTENCE,
         TERRAIN_ISLAND_CIRCLE_OCTAVE_COUNT,
     ) as f64;
+    let (unscaled_elevation_m, elevation_scale) = uncut_landform(cluster, island);
+    let elevation_m = drowned_valley_elevation_m(
+        world_geometry,
+        match_seed,
+        position_m,
+        unscaled_elevation_m,
+        elevation_scale,
+        || terrain_ruggedness_noise(world_geometry, match_seed, position_m),
+        || {
+            if smooth_shores {
+                0.0
+            } else {
+                terrain_gully_noise(world_geometry, match_seed, position_m)
+            }
+        },
+    );
+    (elevation_m, elevation_scale)
+}
+
+/// The landform before valleys cut it, unscaled, and its vertical scale.
+fn uncut_landform(cluster: f64, island: f64) -> (f64, f64) {
     let unscaled_elevation_m = 18.0 * (0.78 * cluster + 0.22 * island - SHORELINE_LAND_DENSITY);
     let island_ruggedness = smoothstep_range(0.32, 0.58, cluster);
     let trench_depth = smoothstep_range(0.50, 0.74, -cluster);
-    (unscaled_elevation_m
-        * TERRAIN_ELEVATION_SCALE
-        * (1.0 + 19.0 * island_ruggedness + 29.0 * trench_depth)) as f32
+    let elevation_scale =
+        TERRAIN_ELEVATION_SCALE * (1.0 + 19.0 * island_ruggedness + 29.0 * trench_depth);
+    (unscaled_elevation_m, elevation_scale)
 }
 
 pub fn procedural_solid_surface_elevation_m(

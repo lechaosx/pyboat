@@ -10,7 +10,7 @@ fn a_boat_floats_its_draft_below_the_tide_and_grounds_its_keel_on_dry_land() {
     let seed = 0x5eed;
     // Open water and a dry beach of the default world, at high and low water.
     let sea_m = Vector::new(-32_330.0, 9_730.0);
-    let beach_m = Vector::new(-31_746.0, 10_160.0);
+    let beach_m = Vector::new(-31_733.0, 9_973.0);
     let times = [10_800.0, 32_400.0];
     let water_m = times.map(|time| procedural_water_height_m(world, seed, time, sea_m));
     assert!((water_m[0] - water_m[1]).abs() > 0.2, "{water_m:?}");

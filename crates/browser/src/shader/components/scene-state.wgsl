@@ -131,7 +131,7 @@ var<uniform> scene: SceneUniforms;
 // Keep synchronized with `TERRAIN_ELEVATION_SCALE` in crates/game/src/lib.rs.
 const TERRAIN_ELEVATION_SCALE: f32 = 3.0;
 // The land density at sea level, as in crates/game/src/lib.rs.
-const SHORELINE_LAND_DENSITY: f32 = 0.30;
+const SHORELINE_LAND_DENSITY: f32 = 0.27;
 const TERRAIN_CLIFF_SLOPE: f32 = 0.08;
 override LANDFORM_SHADOW_REACH_M: f32 = 320.0;
 // Lab-only worst-case timing: evaluate work that conditions normally skip, then
@@ -223,6 +223,8 @@ const CUMULUS_NOISE_FIELD: u32 = 32u;
 const DECK_NOISE_FIELD: u32 = 33u;
 const CIRRUS_NOISE_FIELD: u32 = 34u;
 const SAND_RIPPLE_NOISE_FIELD: u32 = 35u;
+const TERRAIN_VALLEY_NOISE_FIELD: u32 = 37u;
+const TERRAIN_GULLY_NOISE_FIELD: u32 = 38u;
 // Keep this CC0 OpenSimplex2 gradient order synchronized with `game` so CPU and
 // WGSL hashes select the same direction for authoritative terrain.
 const SIMPLEX_GRADIENT_DIRECTIONS = array<vec2<f32>, 24>(

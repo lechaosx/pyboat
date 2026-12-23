@@ -13,7 +13,7 @@ const TERRAIN_BROAD_NOISE_FIELDS = array<u32, 4>(
 );
 const TERRAIN_BROAD_NOISE_WAVELENGTHS_M = array<f32, 4>(8192.0, 1536.0, 2048.0, 1536.0);
 const TERRAIN_BROAD_NOISE_OCTAVES = array<u32, 4>(3u, 5u, 3u, 3u);
-const TERRAIN_BROAD_NOISE_PERSISTENCE = array<f32, 4>(0.5, 0.35, 0.5, 0.5);
+const TERRAIN_BROAD_NOISE_PERSISTENCE = array<f32, 4>(0.5, 0.4, 0.5, 0.5);
 const TERRAIN_BROAD_NOISE_CIRCLE_OCTAVES = array<u32, 4>(
     TERRAIN_CLUSTER_CIRCLE_OCTAVE_COUNT,
     TERRAIN_ISLAND_CIRCLE_OCTAVE_COUNT,
@@ -255,53 +255,90 @@ fn procedural_bedrock_sample_from_circle(
     negative_cluster.value = -cluster.value;
     negative_cluster.gradient = -cluster.gradient;
     let trench_depth = terrain_smoothstep_sample(0.50, 0.74, negative_cluster);
-    let elevation_scale = TERRAIN_ELEVATION_SCALE
+    var elevation_scale: TerrainNoiseSample;
+    elevation_scale.value = TERRAIN_ELEVATION_SCALE
         * (1.0 + 19.0 * island_ruggedness.value + 29.0 * trench_depth.value);
-    var base: TerrainNoiseSample;
-    base.value = unscaled.value * elevation_scale;
-    base.gradient = unscaled.gradient * elevation_scale
-        + unscaled.value
-            * TERRAIN_ELEVATION_SCALE
-            * (19.0 * island_ruggedness.gradient + 29.0 * trench_depth.gradient);
+    elevation_scale.gradient = TERRAIN_ELEVATION_SCALE
+        * (19.0 * island_ruggedness.gradient + 29.0 * trench_depth.gradient);
+    // Valleys only lower the ground, so coastal relief needs no more than this.
+    let rugged = unscaled.value * elevation_scale.value > -32.0;
+    var ruggedness_noise: TerrainNoiseSample;
+    ruggedness_noise.value = 0.0;
+    ruggedness_noise.gradient = vec2<f32>(0.0);
+    if rugged || EVALUATE_ALL_BRANCHES {
+        ruggedness_noise = noise_sample_or_zero(
+            terrain_broad_noise(
+                TERRAIN_RUGGEDNESS_NOISE,
+                terrain_position_m,
+                terrain_circle_position,
+            ),
+            rugged,
+        );
+    }
+    let ruggedness = terrain_smoothstep_sample(-0.25, 0.25, ruggedness_noise);
+    var gullies = TerrainNoiseSample(0.0, vec2<f32>(0.0));
+    if cut_by_valleys(unscaled.value, elevation_scale.value) || EVALUATE_ALL_BRANCHES {
+        gullies = terrain_simplex_fractal_sample_from_circle(
+            TERRAIN_GULLY_NOISE_FIELD,
+            terrain_position_m,
+            terrain_circle_position,
+            128.0,
+            3u,
+            0.6,
+            FINE_TERRAIN_CIRCLE_OCTAVE_COUNT,
+        );
+    }
+    let base = drowned_valley_sample(
+        terrain_position_m,
+        unscaled,
+        elevation_scale,
+        ruggedness_noise,
+        gullies,
+    );
 
     var base_depth: TerrainNoiseSample;
     base_depth.value = -base.value;
     base_depth.gradient = -base.gradient;
-    var reef_ruggedness: TerrainNoiseSample;
-    reef_ruggedness.value = 0.0;
-    reef_ruggedness.gradient = vec2<f32>(0.0);
     var coastal_rock: TerrainNoiseSample;
     coastal_rock.value = 0.0;
     coastal_rock.gradient = vec2<f32>(0.0);
     let coastal_relief = landscape_visibility.x > 0.0
         && base.value > -32.0
-        && base.value < 4.0;
+        && base.value < 12.0;
     if coastal_relief || EVALUATE_ALL_BRANCHES {
-        let reef_ruggedness_noise = terrain_broad_noise(
-            TERRAIN_RUGGEDNESS_NOISE,
-            terrain_position_m,
-            terrain_circle_position,
-        );
-        reef_ruggedness = noise_sample_or_zero(
-            terrain_smoothstep_sample(-0.25, 0.25, reef_ruggedness_noise),
-            coastal_relief,
-        );
         let coastal_substrate = terrain_broad_noise(
             TERRAIN_COASTAL_SUBSTRATE_NOISE,
             terrain_position_m,
             terrain_circle_position,
         );
+        let substrate_rock = terrain_smoothstep_sample(-0.25, 0.35, coastal_substrate);
+        // A valley cut deep into the ground bares rock on its walls, too steep
+        // to hold sand, down to where sediment covers their feet.
+        var cut: TerrainNoiseSample;
+        cut.value = unscaled.value * elevation_scale.value - base.value;
+        cut.gradient = unscaled.gradient * elevation_scale.value
+            + unscaled.value * elevation_scale.gradient - base.gradient;
+        let cut_deep = terrain_smoothstep_sample(2.0, 10.0, cut);
+        let above_foot = terrain_smoothstep_sample(-4.0, -2.0, base);
+        var bare_wall: TerrainNoiseSample;
+        bare_wall.value = cut_deep.value * above_foot.value;
+        bare_wall.gradient = cut_deep.gradient * above_foot.value
+            + cut_deep.value * above_foot.gradient;
+        let walled = bare_wall.value > substrate_rock.value;
         coastal_rock = noise_sample_or_zero(
-            terrain_smoothstep_sample(-0.25, 0.35, coastal_substrate),
+            TerrainNoiseSample(
+                select(substrate_rock.value, bare_wall.value, walled),
+                select(substrate_rock.gradient, bare_wall.gradient, walled),
+            ),
             coastal_relief,
         );
     }
     var coastal_sediment: TerrainNoiseSample;
     coastal_sediment.value = (1.0 - coastal_rock.value)
-        * (1.0 - reef_ruggedness.value);
+        * (1.0 - ruggedness.value);
     coastal_sediment.gradient = -coastal_rock.gradient
-        * (1.0 - reef_ruggedness.value)
-        - reef_ruggedness.gradient * (1.0 - coastal_rock.value);
+        * (1.0 - ruggedness.value)
+        - ruggedness.gradient * (1.0 - coastal_rock.value);
     var ocean_floor_depth: TerrainNoiseSample;
     ocean_floor_depth.value = OCEAN_FLOOR_DEPTH_M + 3000.0 * trench_depth.value;
     ocean_floor_depth.gradient = 3000.0 * trench_depth.gradient;
@@ -337,19 +374,9 @@ fn procedural_bedrock_sample_from_circle(
     terrain.coastal_rock_amount = 0.0;
     terrain.coastal_outcrop_amount = 0.0;
     terrain.coastal_sediment_amount = 0.0;
-    let land_detail_mask = terrain_smoothstep_sample(4.0, 12.0, base);
+    let land_detail_mask = terrain_smoothstep_sample(1.0, 8.0, base);
     // Forced detail below adds exactly zero where its mask is zero.
     if land_detail_mask.value > 0.0 || EVALUATE_ALL_BRANCHES {
-        let land_ruggedness_noise = terrain_broad_noise(
-            TERRAIN_RUGGEDNESS_NOISE,
-            terrain_position_m,
-            terrain_circle_position,
-        );
-        let land_ruggedness = terrain_smoothstep_sample(
-            -0.25,
-            0.25,
-            land_ruggedness_noise,
-        );
         let land_detail_footprint = terrain_simplex_fractal_footprint_sample_from_circle(
             TERRAIN_LAND_RELIEF_NOISE_FIELD,
             terrain_position_m,
@@ -365,7 +392,7 @@ fn procedural_bedrock_sample_from_circle(
         ridged_detail.gradient = -2.0
             * select(-1.0, 1.0, land_detail.value >= 0.0)
             * land_detail.gradient;
-        let ridge_blend = terrain_smoothstep_sample(0.35, 0.75, land_ruggedness);
+        let ridge_blend = terrain_smoothstep_sample(0.35, 0.75, ruggedness);
         var shaped_land_detail: TerrainNoiseSample;
         shaped_land_detail.value = mix(
             land_detail.value,
@@ -377,12 +404,12 @@ fn procedural_bedrock_sample_from_circle(
             ridged_detail.gradient,
             ridge_blend.value,
         ) + ridge_blend.gradient * (ridged_detail.value - land_detail.value);
-        let land_detail_amount = 0.08 + 0.92 * land_ruggedness.value;
+        let land_detail_amount = 0.08 + 0.92 * ruggedness.value;
         terrain.elevation_m += 5.0 * land_detail_mask.value
             * land_detail_amount * shaped_land_detail.value * landscape_visibility.x;
         terrain.gradient += 5.0 * landscape_visibility.x * (
             land_detail_mask.gradient * land_detail_amount * shaped_land_detail.value
-                + land_ruggedness.gradient * 0.92
+                + ruggedness.gradient * 0.92
                     * land_detail_mask.value * shaped_land_detail.value
                 + shaped_land_detail.gradient
                     * land_detail_mask.value * land_detail_amount
@@ -400,7 +427,7 @@ fn procedural_bedrock_sample_from_circle(
         let land_micro_relief_amount = terrain_smoothstep_sample(
             0.40,
             0.70,
-            land_ruggedness,
+            ruggedness,
         );
         if land_micro_relief_amount.value > 0.0 || EVALUATE_ALL_BRANCHES {
             let micro_relief_footprint = terrain_simplex_fractal_footprint_sample_from_circle(
@@ -461,7 +488,7 @@ fn procedural_bedrock_sample_from_circle(
     let seabed_shore_gate_value = 1.0 - seabed_shore_rise.value;
     let seabed_mask_value = seabed_deep_gate.value * seabed_shore_gate_value;
     let rock_deep_gate = terrain_smoothstep_sample(-2.0, -0.8, shaped_bed);
-    let rock_shore_rise = terrain_smoothstep_sample(1.2, 2.0, shaped_bed);
+    let rock_shore_rise = terrain_smoothstep_sample(1.2, 5.0, shaped_bed);
     let rock_shore_gate_value = 1.0 - rock_shore_rise.value;
     let rock_mask_value = rock_deep_gate.value * rock_shore_gate_value;
     let outer_reef_deep_gate = terrain_smoothstep_sample(-22.0, -18.0, shaped_bed);
@@ -506,7 +533,7 @@ fn procedural_bedrock_sample_from_circle(
     let coastal_rock_amount = coastal_rock.value;
     let coastal_rock_relief = terrain_smoothstep_sample(0.42, 0.60, coastal_rock);
     let reef_detail_amount = coastal_rock_relief.value
-        * (0.05 + 1.55 * reef_ruggedness.value);
+        * (0.05 + 1.55 * ruggedness.value);
     var coastal_detail_mask_value = seabed_mask_value;
     var coastal_detail_mask_gradient = seabed_mask_gradient;
     if rock_mask_value > seabed_mask_value {
@@ -560,7 +587,7 @@ fn procedural_bedrock_sample_from_circle(
     let outer_reef_ridge_blend = terrain_smoothstep_sample(
         0.25,
         0.80,
-        reef_ruggedness,
+        ruggedness,
     );
     var shaped_outer_reef: TerrainNoiseSample;
     shaped_outer_reef.value = mix(
@@ -575,7 +602,7 @@ fn procedural_bedrock_sample_from_circle(
     ) + outer_reef_ridge_blend.gradient
         * (ridged_outer_reef.value - outer_reef.value - 0.3);
     let outer_reef_detail_amount = coastal_rock_relief.value
-        * (0.12 + 1.68 * reef_ruggedness.value);
+        * (0.12 + 1.68 * ruggedness.value);
     terrain.elevation_m += 0.25 * seabed_mask_value * shoal.value
         * landscape_visibility.x
         + 1.6 * coastal_detail_mask_value * reef_detail_amount * reef.value
@@ -590,9 +617,9 @@ fn procedural_bedrock_sample_from_circle(
     ) + 1.6 * landscape_visibility.x * (
         coastal_detail_mask_gradient * reef_detail_amount * reef.value
             + coastal_rock_relief.gradient
-                * (0.05 + 1.55 * reef_ruggedness.value)
+                * (0.05 + 1.55 * ruggedness.value)
                 * coastal_detail_mask_value * reef.value
-            + reef_ruggedness.gradient * 1.55
+            + ruggedness.gradient * 1.55
                 * coastal_rock_relief.value * coastal_detail_mask_value * reef.value
             + reef.gradient * coastal_detail_mask_value * reef_detail_amount
     ) + landscape_visibility.x * 2.0 * (
@@ -603,9 +630,9 @@ fn procedural_bedrock_sample_from_circle(
         outer_reef_mask_gradient
             * outer_reef_detail_amount * shaped_outer_reef.value
             + coastal_rock_relief.gradient
-                * (0.12 + 1.68 * reef_ruggedness.value)
+                * (0.12 + 1.68 * ruggedness.value)
                 * outer_reef_mask_value * shaped_outer_reef.value
-            + reef_ruggedness.gradient * 1.68
+            + ruggedness.gradient * 1.68
                 * coastal_rock_relief.value
                 * outer_reef_mask_value * shaped_outer_reef.value
             + shaped_outer_reef.gradient
@@ -637,7 +664,7 @@ fn procedural_bedrock_sample_from_circle(
     terrain.coastal_sediment_amount = select(0.0, landscape_visibility.x
         * visible_coastal_mask_value
         * (1.0 - coastal_rock_amount)
-        * (1.0 - reef_ruggedness.value), coastal_detail);
+        * (1.0 - ruggedness.value), coastal_detail);
     return terrain;
 }
 
@@ -697,6 +724,12 @@ fn procedural_terrain_sample(position_m: vec2<f32>) -> TerrainSample {
 fn broad_landform_elevation_m(position_m: vec2<f32>) -> f32 {
     // Long terrain shadows follow island-scale relief; coastal detail remains
     // locally lit instead of multiplying the full terrain cost at every sample.
+    return broad_landform(position_m, false).x;
+}
+
+// The broad landform in metres, then its vertical scale there. Smooth
+// shores leave out the island noise's finest octaves and the gullies.
+fn broad_landform(position_m: vec2<f32>, smooth_shores: bool) -> vec2<f32> {
     let terrain_position_m = position_m;
     let terrain_circle_position = periodic_noise_circle_position(terrain_position_m);
     let cluster = terrain_simplex_fractal_value_from_circle(
@@ -713,16 +746,177 @@ fn broad_landform_elevation_m(position_m: vec2<f32>) -> f32 {
         terrain_position_m,
         terrain_circle_position,
         1536.0,
-        TERRAIN_BROAD_NOISE_OCTAVES[TERRAIN_ISLAND_NOISE],
-        0.35,
+        select(TERRAIN_BROAD_NOISE_OCTAVES[TERRAIN_ISLAND_NOISE], 3u, smooth_shores),
+        TERRAIN_BROAD_NOISE_PERSISTENCE[TERRAIN_ISLAND_NOISE],
         TERRAIN_ISLAND_CIRCLE_OCTAVE_COUNT,
     );
-    let unscaled_elevation_m = 18.0 * (0.78 * cluster + 0.22 * island - SHORELINE_LAND_DENSITY);
-    let island_ruggedness = smoothstep(0.32, 0.58, cluster);
-    let trench_depth = smoothstep(0.50, 0.74, -cluster);
-    let elevation_scale = TERRAIN_ELEVATION_SCALE
-        * (1.0 + 19.0 * island_ruggedness + 29.0 * trench_depth);
-    return unscaled_elevation_m * elevation_scale;
+    let uncut = uncut_landform_sample(
+        TerrainNoiseSample(cluster, vec2<f32>(0.0)),
+        TerrainNoiseSample(island, vec2<f32>(0.0)),
+    );
+    var ruggedness_noise: TerrainNoiseSample;
+    ruggedness_noise.value = 0.0;
+    ruggedness_noise.gradient = vec2<f32>(0.0);
+    var gullies = TerrainNoiseSample(0.0, vec2<f32>(0.0));
+    if cut_by_valleys(uncut.unscaled.value, uncut.elevation_scale.value) || EVALUATE_ALL_BRANCHES {
+        ruggedness_noise.value = terrain_simplex_fractal_value_from_circle(
+            TERRAIN_RUGGEDNESS_NOISE_FIELD,
+            terrain_position_m,
+            terrain_circle_position,
+            2048.0,
+            3u,
+            0.5,
+            TERRAIN_REGIONAL_CIRCLE_OCTAVE_COUNT,
+        );
+        if !smooth_shores {
+            gullies.value = terrain_simplex_fractal_value_from_circle(
+                TERRAIN_GULLY_NOISE_FIELD,
+                terrain_position_m,
+                terrain_circle_position,
+                128.0,
+                3u,
+                0.6,
+                FINE_TERRAIN_CIRCLE_OCTAVE_COUNT,
+            );
+        }
+    }
+    let landform = drowned_valley_sample(
+        terrain_position_m,
+        uncut.unscaled,
+        uncut.elevation_scale,
+        ruggedness_noise,
+        gullies,
+    );
+    return vec2<f32>(landform.value, uncut.elevation_scale.value);
+}
+
+// The landform before valleys cut it, unscaled, and its vertical scale.
+struct UncutLandform {
+    unscaled: TerrainNoiseSample,
+    elevation_scale: TerrainNoiseSample,
+};
+
+fn uncut_landform_sample(cluster: TerrainNoiseSample, island: TerrainNoiseSample) -> UncutLandform {
+    let island_ruggedness = terrain_smoothstep_sample(0.32, 0.58, cluster);
+    let trench_depth = terrain_smoothstep_sample(
+        0.50,
+        0.74,
+        TerrainNoiseSample(-cluster.value, -cluster.gradient),
+    );
+    return UncutLandform(
+        TerrainNoiseSample(
+            18.0 * (0.78 * cluster.value + 0.22 * island.value - SHORELINE_LAND_DENSITY),
+            18.0 * (0.78 * cluster.gradient + 0.22 * island.gradient),
+        ),
+        TerrainNoiseSample(
+            TERRAIN_ELEVATION_SCALE
+                * (1.0 + 19.0 * island_ruggedness.value + 29.0 * trench_depth.value),
+            TERRAIN_ELEVATION_SCALE
+                * (19.0 * island_ruggedness.gradient + 29.0 * trench_depth.gradient),
+        ),
+    );
+}
+
+// Whether the ground is low enough, and above the floors, for
+// `drowned_valley_sample` to cut it.
+fn cut_by_valleys(unscaled_elevation_m: f32, elevation_scale: f32) -> bool {
+    return unscaled_elevation_m < 5.4 && unscaled_elevation_m * elevation_scale > -8.0;
+}
+
+// Keep synchronized with `drowned_valley_elevation_m` in
+// `crates/game/src/lib.rs`, which explains the model.
+fn drowned_valley_sample(
+    position_m: vec2<f32>,
+    unscaled: TerrainNoiseSample,
+    elevation_scale: TerrainNoiseSample,
+    ruggedness_noise: TerrainNoiseSample,
+    gullies: TerrainNoiseSample,
+) -> TerrainNoiseSample {
+    var base: TerrainNoiseSample;
+    base.value = unscaled.value * elevation_scale.value;
+    base.gradient = unscaled.gradient * elevation_scale.value
+        + unscaled.value * elevation_scale.gradient;
+    let high_ground = terrain_smoothstep_sample(2.2, 5.4, unscaled);
+    let latitude_degrees = surface_latitude_degrees_at(position_m);
+    var poleward: TerrainNoiseSample;
+    poleward.value = abs(latitude_degrees);
+    poleward.gradient = vec2<f32>(
+        0.0,
+        sign(latitude_degrees) * degrees(surface_latitude_gradient_rad_per_m_at(position_m)),
+    );
+    let glaciated = terrain_smoothstep_sample(40.0, 55.0, poleward);
+    var height_above_floor: TerrainNoiseSample;
+    height_above_floor.value = base.value + 5.0 + 3.0 * glaciated.value;
+    height_above_floor.gradient = base.gradient + 3.0 * glaciated.gradient;
+    let drowned = high_ground.value < 1.0 && height_above_floor.value > 0.0;
+    if !drowned && !EVALUATE_ALL_BRANCHES {
+        return base;
+    }
+    let share_of_valley = valley_share_sample(position_m, ruggedness_noise, gullies);
+    let ruggedness = terrain_smoothstep_sample(-0.25, 0.25, ruggedness_noise);
+    let relief = mix(0.36, 7.5, ruggedness.value);
+    let low_ground = 1.0 - high_ground.value;
+    let above_floor = terrain_smoothstep_sample(0.0, 3.0, height_above_floor);
+    // The product's gradient, a factor at a time.
+    var depth_m = relief * elevation_scale.value;
+    var depth_gradient = (7.5 - 0.36) * ruggedness.gradient * elevation_scale.value
+        + relief * elevation_scale.gradient;
+    depth_gradient = depth_gradient * low_ground - depth_m * high_ground.gradient;
+    depth_m *= low_ground;
+    depth_gradient = depth_gradient * share_of_valley.value + depth_m * share_of_valley.gradient;
+    depth_m *= share_of_valley.value;
+    depth_gradient = depth_gradient * above_floor.value + depth_m * above_floor.gradient;
+    depth_m *= above_floor.value;
+    let share = depth_m / max(height_above_floor.value, 1e-6);
+    let share_squared = share * share;
+    let inverse_limit = inverseSqrt(sqrt(1.0 + share_squared * share_squared));
+    let inverse_limit_squared = inverse_limit * inverse_limit;
+    let limited_slope = inverse_limit * inverse_limit_squared * inverse_limit_squared;
+    var valley: TerrainNoiseSample;
+    valley.value = base.value - depth_m * inverse_limit;
+    valley.gradient = base.gradient - limited_slope
+        * (depth_gradient + share * share_squared * share_squared * height_above_floor.gradient);
+    return TerrainNoiseSample(
+        select(base.value, valley.value, drowned),
+        select(base.gradient, valley.gradient, drowned),
+    );
+}
+
+// Keep synchronized with `valley_share` in `crates/game/src/lib.rs`, which
+// explains the model.
+fn valley_share_sample(
+    position_m: vec2<f32>,
+    ruggedness_noise: TerrainNoiseSample,
+    gullies: TerrainNoiseSample,
+) -> TerrainNoiseSample {
+    let turns_round_world = max(round(scene.world_size_m.x / 1000.0), 1.0);
+    let longitude_turns = position_m.x * scene.inverse_world_size_m.x;
+    let bend = TAU * (longitude_turns + position_m.y / 21333.0);
+    let grain_turns = turns_round_world * longitude_turns
+        + 3.0 * sin(bend)
+        + 1.1 * ruggedness_noise.value;
+    let grain_turns_gradient = vec2<f32>(
+        turns_round_world * scene.inverse_world_size_m.x,
+        0.0,
+    ) + 3.0 * TAU * cos(bend) * vec2<f32>(scene.inverse_world_size_m.x, 1.0 / 21333.0)
+        + 1.1 * ruggedness_noise.gradient;
+    let valley = round(grain_turns);
+    let valley_of_world = valley - turns_round_world * floor(valley / turns_round_world);
+    let valley_hash = hash32(
+        noise_key(TERRAIN_VALLEY_NOISE_FIELD, 0u)
+            ^ (u32(valley_of_world) * LATTICE_KEY_MULTIPLIERS[0]),
+    );
+    let size = f32(valley_hash & 0xffffu) / 65535.0;
+    let half_width = 0.41 * mix(0.7, 1.0, size);
+    let middle = (0.5 - 1.1 * half_width) * (f32(valley_hash >> 16u) / 32767.5 - 1.0);
+    let across = (grain_turns - valley - middle) / half_width + 0.1 * gullies.value;
+    let across_gradient = grain_turns_gradient / half_width + 0.1 * gullies.gradient;
+    let inside = max(1.0 - across * across, 0.0);
+    let depth_share = mix(0.7, 1.0, size);
+    return TerrainNoiseSample(
+        depth_share * inside * inside,
+        -4.0 * depth_share * inside * across * across_gradient,
+    );
 }
 
 // Land relief's share of the sky's light, then each beam's light on the
@@ -1528,16 +1722,15 @@ fn landform_shadow_strength() -> f32 {
 // The highest surface a shadow can fall on. Keep synchronized with
 // `highest_receiver_m` in field_grids.rs.
 fn highest_shadow_receiver_m() -> f32 {
-    return 252.0 * TERRAIN_ELEVATION_SCALE + 6.0;
+    return 360.0 * (1.0 - SHORELINE_LAND_DENSITY) * TERRAIN_ELEVATION_SCALE + 6.0;
 }
 
 // Stored where no landform shadow can fall: the light is overhead, unseen by
 // any receiver, or landform shadows are off.
 const LANDFORM_UNSHADOWED_HEIGHT_M: f32 = -10000.0;
 // Every landform penumbra spans at least the landform grid's bilinear height
-// error, 0.4 m at the 99th percentile and 0.7 m at most over rugged land
-// (`LANDFORM_FIELD_SPACING_M` in field_grids.rs), so that error softens shadow
-// edges rather than stepping them.
+// error over most rugged land (`LANDFORM_FIELD_SPACING_M` in field_grids.rs),
+// so that error softens shadow edges rather than stepping them.
 const LANDFORM_PENUMBRA_MINIMUM_M: f32 = 0.6;
 // Steps start this far apart and widen to this share of their distance.
 // Production reaches take about 30 steps under a high light and about 80 at
