@@ -802,6 +802,8 @@ struct DerivedOutput {
     /// The colour of the light the view's centre is adapted to, at unit
     /// luminance, for scene compositions.
     adapting_white: Option<[f32; 3]>,
+    /// Mean light the view returns, relative to a view of 20% grey.
+    view_reflectance: Option<f32>,
     /// Stops of scene light the adapting field holds, row by row from the top.
     adapting_field_stops: Option<Vec<f32>>,
     /// The adapting field's white, as `adapting_white`, row by row from the top.
@@ -1524,7 +1526,8 @@ fn parse_diagnostic(value: &str) -> Result<ShaderSelection, String> {
         // under a quarter Moon, in scene light.
         name if name.starts_with("vision_") => {
             let (output, gain, color, signal, phase) = match name {
-                "vision_noise_day" => (22.0, 1.0, [0.0; 3], 1e-9, 0.0),
+                // The darkest shade above black that an 8-bit screen shows.
+                "vision_noise_day" => (22.0, 1.0, [0.0; 3], 3e-4, 0.0),
                 "vision_noise_dark" => (22.0, 1e7, [0.0; 3], 1e-9, 0.0),
                 "vision_noise_bright" => (22.0, 1e7, [0.0; 3], 1e-7, 0.0),
                 "vision_noise_later" => (22.0, 1e7, [0.0; 3], 1e-9, 0.5),
@@ -1602,6 +1605,19 @@ fn parse_diagnostic(value: &str) -> Result<ShaderSelection, String> {
                 ("LIGHTING_MODEL_VISION_BLUE", 0.13),
             ],
         ),
+        name if name.starts_with("lighting_dimming_") => {
+            let reflectance: f64 = name["lighting_dimming_".len()..]
+                .parse()
+                .map_err(|_| format!("unknown diagnostic: {name}"))?;
+            diagnostic(
+                value,
+                "lighting_model_regressions",
+                &[
+                    ("LIGHTING_MODEL_REGRESSION_OUTPUT", 37.0),
+                    ("LIGHTING_MODEL_SIGNAL", reflectance),
+                ],
+            )
+        }
         name if name.starts_with("lighting_shadow_darkness_") => {
             let (light_height, cloud_depth) = name["lighting_shadow_darkness_".len()..]
                 .split_once('_')
@@ -2572,23 +2588,21 @@ async fn render(options: &Options) -> Result<(), String> {
         },
         |name| format!("fragment_{name}"),
     );
+    let scene_color = if whole_view_vision {
+        wgpu::TextureFormat::Rgba16Float
+    } else {
+        wgpu::TextureFormat::Rgba8UnormSrgb
+    };
     let pipeline = scene_pipeline(
         &fragment_entry,
         &[
-            Some(
-                if whole_view_vision {
-                    wgpu::TextureFormat::Rgba16Float
-                } else {
-                    wgpu::TextureFormat::Rgba8UnormSrgb
-                }
-                .into(),
-            ),
-            production.then(|| SURFACE_HEIGHT_FORMAT.into()),
-            whole_view_vision.then(|| wgpu::TextureFormat::Rg16Float.into()),
+            Some(scene_color.into()),
+            scene_composition.then(|| SURFACE_HEIGHT_FORMAT.into()),
+            scene_composition.then(|| browser::VISION_LUMINANCE_FORMAT.into()),
         ],
     );
     let adaptation = scene_composition.then(|| CaptureAdaptation {
-        pipeline: scene_pipeline(
+        illumination_pipeline: scene_pipeline(
             if production {
                 "fragment_illumination"
             } else {
@@ -2596,7 +2610,7 @@ async fn render(options: &Options) -> Result<(), String> {
             },
             &[Some(AdaptingField::illumination_target())],
         ),
-        field: AdaptingField::new(&device, &scene_layout),
+        field: AdaptingField::new(&device, &scene_layout, scene_color),
     });
     let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("fullscreen terrain vertices"),
@@ -2813,14 +2827,24 @@ fn render_world(
         let bind_group = bind_group(device, scene_layout, &buffer, "scene uniforms bind group");
         Ok::<_, String>((buffer, bind_group))
     };
-    let draw_illumination = |pass: &mut wgpu::RenderPass<'_>,
+    let encode_adaptation = |encoder: &mut wgpu::CommandEncoder,
                              adaptation: &CaptureAdaptation,
+                             uniforms: &wgpu::BindGroup,
                              scene: &wgpu::BindGroup| {
-        pass.set_pipeline(&adaptation.pipeline);
-        pass.set_bind_group(0, scene, &[]);
-        pass.set_bind_group(1, playground_bind_group, &[]);
-        pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-        pass.draw(0..6, 0..1);
+        let draw = |pass: &mut wgpu::RenderPass<'_>, pipeline, instances| {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, scene, &[]);
+            pass.set_bind_group(1, playground_bind_group, &[]);
+            pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+            pass.draw(0..6, instances);
+        };
+        adaptation.field.encode(
+            encoder,
+            uniforms,
+            None,
+            |pass| draw(pass, &adaptation.illumination_pipeline, 0..1),
+            |pass| draw(pass, pipeline, AdaptingField::PICTURE_INSTANCE),
+        );
     };
     // Earlier views run one frame each, adapting the eye when asked; the
     // requested view then runs until its surface is baked.
@@ -2905,11 +2929,7 @@ fn render_world(
                 &bindings.bed_light_input,
                 false,
             );
-            adaptation
-                .field
-                .encode(&mut encoder, &bind_group, None, |pass| {
-                    draw_illumination(pass, adaptation, &bindings.scene)
-                });
+            encode_adaptation(&mut encoder, adaptation, &bind_group, &bindings.scene);
         }
         queue.submit([encoder.finish()]);
     }
@@ -3067,11 +3087,12 @@ fn render_world(
         }
     };
     if let Some(adaptation) = adaptation {
-        adaptation
-            .field
-            .encode(&mut encoder, &scene_bind_group, None, |pass| {
-                draw_illumination(pass, adaptation, &fragment_scene_bind_group)
-            });
+        encode_adaptation(
+            &mut encoder,
+            adaptation,
+            &scene_bind_group,
+            &fragment_scene_bind_group,
+        );
     }
     match adaptation {
         Some(adaptation) if options.fixed_adaptation => {
@@ -3127,9 +3148,26 @@ fn render_world(
             })
         },
     );
-    let production = options.diagnostic.id == "scene_production";
     let surface_height = surface_height_texture(device, (options.width, options.height))
         .create_view(&Default::default());
+    // Without the eye's whole-view pass, the scene's luminance goes unread.
+    let luminance = vision.as_ref().map_or_else(
+        || {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("unread scene luminance"),
+                    size: texture.size(),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: browser::VISION_LUMINANCE_FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        },
+        |vision| vision.luminance_view.clone(),
+    );
     {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("playground capture pass"),
@@ -3143,7 +3181,7 @@ fn render_world(
                         store: wgpu::StoreOp::Store,
                     },
                 }),
-                production.then_some(wgpu::RenderPassColorAttachment {
+                adaptation.map(|_| wgpu::RenderPassColorAttachment {
                     view: &surface_height,
                     depth_slice: None,
                     resolve_target: None,
@@ -3152,17 +3190,15 @@ fn render_world(
                         store: wgpu::StoreOp::Store,
                     },
                 }),
-                vision
-                    .as_ref()
-                    .map(|vision| wgpu::RenderPassColorAttachment {
-                        view: &vision.luminance_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    }),
+                adaptation.map(|_| wgpu::RenderPassColorAttachment {
+                    view: &luminance,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                }),
             ],
             depth_stencil_attachment: None,
             timestamp_writes: None,
@@ -3259,14 +3295,15 @@ fn render_world(
 /// What a scene composition adapts with: its illumination pipeline and the
 /// field.
 struct CaptureAdaptation {
-    pipeline: wgpu::RenderPipeline,
+    illumination_pipeline: wgpu::RenderPipeline,
     field: AdaptingField,
 }
 
 const ADAPTING_FIELD_ROW_BYTES: u32 = 1024;
 
-/// The adapting field's texels, row by row from the top: stops of scene light,
-/// then the light's colour at unit luminance.
+/// The adapting field's texels, row by row from the top: in each row's
+/// left half the view's reflectance, then the light's colour at unit luminance;
+/// in its right half the eye's state.
 type AdaptingFieldTexels = Vec<[f32; 4]>;
 
 /// Low-wind then upper-wind cloud offsets that a view held at the camera since
@@ -3722,8 +3759,11 @@ fn capture_report(
     let eye_adaptation_state = adapting_field
         .is_some()
         .then(|| std::array::from_fn(|channel| central_mean(channel, true).unwrap()));
-    let adapting_light = eye_adaptation_state
-        .map(|state: [f32; 4]| state[1] / (0.2 * game::ZENITH_DAYLIGHT_LUX / std::f32::consts::PI));
+    let light = |cone_background: f32| {
+        cone_background / (0.2 * game::ZENITH_DAYLIGHT_LUX / std::f32::consts::PI)
+    };
+    let adapting_light = eye_adaptation_state.map(|state: [f32; 4]| light(state[1]));
+    let view_reflectance = central_mean(0, false);
     let adapting_white = adapting_field
         .is_some()
         .then(|| [1, 2, 3].map(|channel| central_mean(channel, false).unwrap()));
@@ -3732,8 +3772,8 @@ fn capture_report(
             .as_chunks::<{ 2 * ADAPTING_FIELD_TEXELS as usize }>()
             .0
             .iter()
-            .flat_map(|row| &row[..ADAPTING_FIELD_TEXELS as usize])
-            .map(|texel| texel[0])
+            .flat_map(|row| &row[ADAPTING_FIELD_TEXELS as usize..])
+            .map(|state| light(state[1]).log2())
             .collect()
     });
     let adapting_field_white = adapting_field.as_ref().map(|field| {
@@ -3800,6 +3840,7 @@ fn capture_report(
             clear_sky_ambient_intensity: celestial.ambient_intensity,
             adapting_light,
             adapting_white,
+            view_reflectance,
             adapting_field_stops,
             adapting_field_white,
             eye_adaptation_state,

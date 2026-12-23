@@ -1,8 +1,8 @@
 // The eye adapts to the light falling on the scene, pooled over its adapting
-// field, and sees each surface's reflectance against it, so albedo edges such
-// as coasts and snow beside water leave no halos. A compromise of the eye
-// layer: real adaptation also responds to bright surfaces, such as the glare
-// of snow, which this ignores.
+// field, times one reflectance for the whole view: the view's mean luminance
+// against its mean light. Compromise: real adaptation follows bright and dark
+// surfaces locally, but one value leaves no halos at albedo edges such as
+// coasts and snow beside water.
 
 // Texels along each axis of the illumination sampled over the view and of the
 // adapting field blurred from it; adapting_field.rs mirrors them. The field's
@@ -73,5 +73,5 @@ fn field_adaptation(css_position_px: vec2<f32>) -> EyeAdaptation {
         mix(field_texel(vec2<u32>(origin.x, next.y), true), field_texel(next, true), blend.x),
         blend.y,
     );
-    return EyeAdaptation(field.gba, state);
+    return EyeAdaptation(field.gba, field.r, state);
 }

@@ -1,5 +1,6 @@
 //! The eye adapts to the light falling on the view, pooled over its adapting
-//! field, and HDR output only adds headroom above the SDR tone curve.
+//! field, and to how much of it the view returns, and HDR output only adds
+//! headroom above the SDR tone curve.
 
 use std::{fs, io::BufReader, process::Command};
 
@@ -321,13 +322,14 @@ fn a_view_under_a_deck_adapts_to_its_light_and_stays_darker() {
     );
 }
 
-/// Adaptation follows the light falling on the view, not what its surfaces
-/// reflect: hiding every land and ice colour leaves the rest of a coastal
-/// view, and the light it is adapted to in brightness and colour, unchanged.
-/// Water's body, whose bed and the sediment stirred from it take the land's
-/// colours, stays hidden.
+/// The light the eye adapts to, in brightness and colour, is the light falling
+/// on the view, whatever its surfaces reflect. Their reflectance only counts
+/// as one value for the whole view: with every land and ice colour hidden the
+/// view is darker, and the rest of it shows brighter everywhere. Water's body,
+/// whose bed and the sediment stirred from it take the land's colours, stays
+/// hidden.
 #[test]
-fn surface_colors_leave_adaptation_unchanged() {
+fn surface_colors_adapt_the_view_as_a_whole_and_leave_its_light_alone() {
     let arguments = with(
         view(
             "scene",
@@ -351,8 +353,8 @@ fn surface_colors_leave_adaptation_unchanged() {
         ),
     );
     assert_eq!(
-        colored.derived["settledExposureMultiplier"],
-        hidden.derived["settledExposureMultiplier"],
+        adapting_field_stops(&colored),
+        adapting_field_stops(&hidden)
     );
     assert_eq!(
         adapting_field_whites(&colored),
@@ -369,12 +371,55 @@ fn surface_colors_leave_adaptation_unchanged() {
         if hidden[..3] == [0, 0, 0] {
             hidden_pixels += 1;
         } else {
-            assert_eq!(colored, hidden);
+            assert!(
+                luminance(hidden) >= luminance(colored),
+                "{hidden:?} below {colored:?}"
+            );
         }
     }
-    // Land covers a large share of the view, so its colour would move any
-    // adaptation to reflected light.
+    // Land covers a large share of the view.
     assert!(hidden_pixels > 320 * 200 / 4, "{hidden_pixels}");
+}
+
+/// Dusk lies between day and night: as the light falls from a zenith Sun's to
+/// a moonless sky's, no surface ever shows brighter, over open sea as in a
+/// grey view. Over open sea a surface darker than white shows brighter by day
+/// than in a grey view, a white one the same, and by starlight neither gains.
+#[test]
+fn surfaces_dim_with_the_light_and_a_dark_view_brightens_them_only_by_day() {
+    const WIDTH: usize = 256;
+    let ramp = |reflectance: &str| {
+        let shown = luminances(
+            &capture(
+                &format!("dimming-{reflectance}"),
+                &[
+                    "--diagnostic",
+                    &format!("lighting_dimming_{reflectance}"),
+                    "--width",
+                    &WIDTH.to_string(),
+                    "--height",
+                    "2",
+                ],
+            )
+            .rgba,
+        );
+        for row in shown.as_chunks::<WIDTH>().0 {
+            for (column, pair) in row.windows(2).enumerate() {
+                assert!(
+                    pair[1] <= pair[0],
+                    "{reflectance} brightens after column {column}: {pair:?}",
+                );
+            }
+        }
+        let (grey_view, sea_view) = shown.split_at(WIDTH);
+        [0, WIDTH - 1].map(|column| sea_view[column] / grey_view[column])
+    };
+    let [grey_by_day, grey_by_night] = ramp("0.2");
+    assert!(grey_by_day > 1.5, "{grey_by_day}");
+    assert!((grey_by_night - 1.0).abs() < 0.02, "{grey_by_night}");
+    let [white_by_day, white_by_night] = ramp("1");
+    assert!((white_by_day - 1.0).abs() < 0.02, "{white_by_day}");
+    assert!((white_by_night - 1.0).abs() < 0.02, "{white_by_night}");
 }
 
 /// Cumulus shadows are small beside the adapting field, so their cores keep

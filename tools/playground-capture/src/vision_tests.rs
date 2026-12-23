@@ -203,7 +203,7 @@ fn visible_luminance_range_and_odd_pooling_phase() {
         pollster::block_on(super::hardware_device(wgpu::Features::empty())).unwrap();
     let vision = browser::VisionPass::new(&device, wgpu::TextureFormat::Rgba8Unorm);
     let uniform_layout = super::uniform_layout(&device, "range uniforms");
-    let field = browser::AdaptingField::new(&device, &uniform_layout);
+    let field = browser::AdaptingField::new(&device, &uniform_layout, browser::VISION_COLOR_FORMAT);
     let options = super::default_options();
     let cache = super::capture_terrain_cache_frame(&options, &mut browser::TerrainCache::default())
         .unwrap();
@@ -424,7 +424,11 @@ fn reduced_acuity_keeps_a_small_light_centered_as_it_moves() {
     let size = (128, 128);
     let vision = browser::VisionPass::new(&device, wgpu::TextureFormat::Rgba8Unorm);
     let targets = vision.targets(&device, size, size);
-    let field = browser::AdaptingField::new(&device, &super::uniform_layout(&device, "eye probe"));
+    let field = browser::AdaptingField::new(
+        &device,
+        &super::uniform_layout(&device, "eye probe"),
+        browser::VISION_COLOR_FORMAT,
+    );
     let mut scene = super::SceneUniforms::zeroed();
     scene.camera_and_view_m = [0., 0., 15., 15.];
     scene.css_view_height_px = 128.;
@@ -562,7 +566,7 @@ fn scaled_linear_vision_preserves_dc_and_hdr_mixtures() {
         browser::VISION_COLOR_FORMAT,
     );
     let layout = super::uniform_layout(&device, "linear vision fixture");
-    let field = browser::AdaptingField::new(&device, &layout);
+    let field = browser::AdaptingField::new(&device, &layout, browser::VISION_COLOR_FORMAT);
     let options = super::default_options();
     let cache = super::capture_terrain_cache_frame(&options, &mut browser::TerrainCache::default())
         .unwrap();
@@ -741,7 +745,9 @@ fn scaled_linear_vision_preserves_dc_and_hdr_mixtures() {
             if !mixed {
                 for pixel in &pixels {
                     for (actual, expected) in pixel.iter().zip([0.1, 0.2, 0.3]) {
-                        assert!((actual - expected).abs() < 0.002, "DC {pixel:?}");
+                        // The rods, not quite saturated by day, brighten this
+                        // blue by about 1%.
+                        assert!((actual / expected - 1.0).abs() < 0.015, "DC {pixel:?}");
                     }
                 }
             }
@@ -770,7 +776,11 @@ fn sdr_output_resolves_levels_between_codes_and_keeps_black_and_white() {
     let size = (64, 64);
     let vision = browser::VisionPass::new(&device, wgpu::TextureFormat::Rgba8Unorm);
     let targets = vision.targets(&device, size, size);
-    let field = browser::AdaptingField::new(&device, &super::uniform_layout(&device, "sdr levels"));
+    let field = browser::AdaptingField::new(
+        &device,
+        &super::uniform_layout(&device, "sdr levels"),
+        browser::VISION_COLOR_FORMAT,
+    );
     let mut scene = super::SceneUniforms::zeroed();
     scene.css_view_height_px = 64.;
     scene.exposure_and_output[1] = 1.;

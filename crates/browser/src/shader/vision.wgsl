@@ -132,7 +132,7 @@ fn sample_rate_color(uv:vec2<f32>,rate:f32)->vec3<f32> {
  let adaptation=field_adaptation(css);
  // The monochrome grain uses a neutral, photopic-equivalent photon budget;
  // the spectral approximation affects noise, not the rod/cone color response.
- let receptor_response=eye_response(vec2<f32>(current_luminance),eye_sigmas(adaptation.state.xy),adaptation.state.zw);
+ let receptor_response=eye_response(vec2<f32>(current_luminance),eye_sigmas(viewed_background(adaptation)),receptor_amplitudes(adaptation.state));
  var rod_fraction=0.0;
  if receptor_response.x+receptor_response.y>0.0 {rod_fraction=receptor_response.x/(receptor_response.x+receptor_response.y);}
  let amplitude=vision_noise_amplitude(rod_fraction,current_luminance/SCENE_LUMINANCE_CD_M2);

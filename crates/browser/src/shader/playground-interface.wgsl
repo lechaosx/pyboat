@@ -40,7 +40,7 @@ fn initialize_playground_base(input: VertexOutput) -> VertexOutput {
     // Compromise: the footprint narrows with the hit's height but ignores its
     // slope, which spreads a pixel over more ground, so steep land is
     // filtered as if level.
-    visual_pixel_footprint_m = scene.world_phases_and_pixel_footprint_m.w * hit_scale;
+    visual_pixel_footprint_m = input.pixel_footprint_m * hit_scale;
     tuning = playground_scene_tuning();
     landscape_visibility = playground.landscape_visibility;
     material_micro_octaves = scene.material_micro_octaves;

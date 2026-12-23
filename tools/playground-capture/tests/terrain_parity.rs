@@ -152,7 +152,12 @@ fn night_vision_transitions_from_color_to_rod_sensitivity() {
         assert_eq!(gray, render(&format!("vision_gray_{vision}")));
     }
     let white = render("vision_white_cones");
-    assert_eq!(white, render("vision_white_rods"));
+    // Hunt's rods keep about 6% of their amplitude by day. That moves white's
+    // contrast with grey by a step, and as rods hardly see red, a pure red
+    // shows up to 15% darker by day than cones alone would show it. They also
+    // leave a primary's other channels up to 8.07 steps above zero, which a
+    // graphics driver may round to 9.
+    assert!(white[0].abs_diff(render("vision_white_rods")[0]) <= 1);
     // At this mesopic level, bleached rods respond nearer saturation than the
     // daylight observer does at the matched response (Pattanaik et al. 2000,
     // Eq.2-6), so white shows less contrast with grey than in daylight.
@@ -168,16 +173,16 @@ fn night_vision_transitions_from_color_to_rod_sensitivity() {
         "{white_mesopic:?} against {gray:?}"
     );
     let red = render("vision_red_cones");
-    assert_eq!(&red[1..3], &[0, 0]);
+    assert!(red[1..3].iter().all(|channel| *channel <= 9), "{red:?}");
     assert!(
         (srgb_channel_to_linear(red[0]) - VISION_REGRESSION_GREY).abs()
-            < 0.01 * VISION_REGRESSION_GREY
+            < 0.15 * VISION_REGRESSION_GREY
     );
     let blue = render("vision_blue_cones");
-    assert_eq!(&blue[..2], &[0, 0]);
+    assert!(blue[..2].iter().all(|channel| *channel <= 9), "{blue:?}");
     assert!(
         (srgb_channel_to_linear(blue[2]) - VISION_REGRESSION_GREY).abs()
-            < 0.01 * VISION_REGRESSION_GREY
+            < 0.04 * VISION_REGRESSION_GREY
     );
     for material in ["red", "blue"] {
         let cones = render(&format!("vision_{material}_cones"));
@@ -1596,7 +1601,8 @@ fn moonless_clear_sky_light_keeps_the_intensity_exposure_follows() {
 /// The Moon is far too faint to show beside the Sun, so its gate composes
 /// under a night sky and the Sun's under a day sky. Both views lie where the
 /// authoritative canopy, which the rendered one matches, is partial at their
-/// clocks, nearest the equator.
+/// clocks, nearest the equator. One fixed eye sees every picture, since it
+/// would brighten a view that fewer lights leave darker.
 #[test]
 fn scene_light_contribution_gates_compose_independently() {
     let world = WorldGeometry::default();
@@ -1663,6 +1669,7 @@ fn scene_light_contribution_gates_compose_at(
         &[
             ("--light-contributions", "0,0,0,0"),
             ("--cloud-shadows", "0"),
+            ("--fixed-adaptation", ""),
         ],
     );
     assert!(
@@ -1689,6 +1696,7 @@ fn scene_light_contribution_gates_compose_at(
         let controls = [
             ("--light-contributions", gate_value.as_str()),
             ("--cloud-shadows", "0"),
+            ("--fixed-adaptation", ""),
         ];
         let image = render_controlled_image_at(
             world,
@@ -1718,6 +1726,7 @@ fn scene_light_contribution_gates_compose_at(
         &[
             ("--light-contributions", "1,1,1,1"),
             ("--cloud-shadows", "0"),
+            ("--fixed-adaptation", ""),
         ],
     );
     let mean_error = all

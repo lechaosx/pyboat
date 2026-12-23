@@ -1161,10 +1161,10 @@ fn final_scene_color(
     return vec4<f32>(fragment_color, 1.0);
 }
 
-// The light reaching the surface at a rendered position, in scene light:
-// what the eye adapts to, in brightness and in colour. It leaves out the
-// surface's reflectance, glint included, and stays downstream of the lab's
-// light and cloud shadow gates, as exposure does.
+// The light reaching the surface at a rendered position, in scene light. The
+// eye's white and its rods adapt to it, its cones to it times the view's
+// reflectance. It leaves out the surface's reflectance, glint included, and
+// stays downstream of the lab's light and cloud shadow gates, as exposure does.
 fn scene_illumination(
     position_m: vec2<f32>,
     atmosphere: SurfaceAtmosphereSample,

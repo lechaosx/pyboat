@@ -56,10 +56,16 @@ impl EyeState {
     }
 
     fn response(self, luminance: f32) -> f32 {
-        let [rod, cone, rod_pigment, cone_pigment] = self.0;
+        let [rod, cone, _, cone_pigment] = self.0;
         let response =
-            |sigma: f32, pigment| pigment / (1.0 + (sigma / luminance).powf(RESPONSE_EXPONENT));
-        response(rod_sigma(rod), rod_pigment) + response(cone_sigma(cone), cone_pigment)
+            |sigma: f32, amplitude| amplitude / (1.0 + (sigma / luminance).powf(RESPONSE_EXPONENT));
+        response(rod_sigma(rod), self.rod_amplitude()) + response(cone_sigma(cone), cone_pigment)
+    }
+
+    /// Mirrors display.wgsl's `receptor_amplitudes`.
+    fn rod_amplitude(self) -> f32 {
+        let [rod, _, rod_pigment, _] = self.0;
+        0.5 / (1.0 + 0.3 * (5.0 * rod).powf(0.3)) + 0.5 * rod_pigment
     }
 }
 
@@ -86,13 +92,15 @@ fn daylight_inverse(response: f32) -> f32 {
     if response <= 0.0 {
         return 0.0;
     }
-    let [rod, cone, rod_pigment, cone_pigment] = EyeState::settled(1.0).0;
+    let state = EyeState::settled(1.0);
+    let [rod, cone, _, cone_pigment] = state.0;
+    let rod_amplitude = state.rod_amplitude();
     let rod = rod_sigma(rod).powf(RESPONSE_EXPONENT);
     let cone = cone_sigma(cone).powf(RESPONSE_EXPONENT);
     // With x=L^n the sum of the two Eq.2 responses is quadratic in x.
     // Select the positive root without subtracting nearly equal numbers.
-    let a = rod_pigment + cone_pigment - response;
-    let b = rod_pigment * cone + cone_pigment * rod - response * (rod + cone);
+    let a = rod_amplitude + cone_pigment - response;
+    let b = rod_amplitude * cone + cone_pigment * rod - response * (rod + cone);
     let c = response * rod * cone;
     let discriminant = (b * b + 4.0 * a * c).sqrt();
     let x = if b >= 0.0 {
@@ -137,7 +145,7 @@ mod tests {
         // observer at 20% of the calibrated zenith daylight luminance.
         let light = 4.65e-5 / (0.2 * game::ZENITH_DAYLIGHT_LUX / std::f32::consts::PI);
         let gray = 0.2 * light * exposure_target(light);
-        assert!((gray - 0.015_267_765).abs() < 1e-7, "{gray}");
+        assert!((gray - 0.013_250_503).abs() < 1e-7, "{gray}");
     }
 
     #[test]
@@ -148,9 +156,10 @@ mod tests {
 
     #[test]
     fn settled_neutral_brightness_matches_the_published_response_at_night_levels() {
-        // Independent double-precision Eq.2–8 reference, inverted through
+        // Independent double-precision reference: Eq.2–8 with the first term
+        // of Hunt's rod amplitude added as in `rod_amplitude`, inverted through
         // the zero-black daylight observer, before the display shoulder.
-        for (background, expected) in [(0.0153, 0.027_503_162), (0.00438, 0.028_675_423)] {
+        for (background, expected) in [(0.0153, 0.027_828_314), (0.00438, 0.025_477_377)] {
             let illumination = background / DAYLIGHT_BACKGROUND_CD_M2;
             let gray = 0.2 * illumination * exposure_target(illumination);
             assert!((gray - expected).abs() < 1e-7, "{background}: {gray}");

@@ -9,6 +9,7 @@ import {
   PlaygroundTerrainCache,
   adapting_field_blur_shader_source,
   adapting_field_texels,
+  view_picture_instance,
   baked_surface_shader_source,
   environment_field_shader_source,
   environment_field_texture_size,
@@ -251,6 +252,7 @@ const panel = new Panel({
 });
 let boatPass: BoatPass | undefined;
 let boatSurface: GPUTexture | undefined;
+let unreadLuminance: GPUTexture | undefined;
 let boatSurfaceView: GPUTextureView | undefined;
 
 type ViewPoint = [x: number, y: number];
@@ -506,7 +508,7 @@ function createPlaygroundPipeline(
         entryPoint === "fragment_playground_scene"
           || entryPoint === "fragment_playground_startup"
           || entryPoint === "fragment"
-      ) ? "rgba16float" : sdrViewFormat) }, ...(writesSurface ? [{ format: "r16float" as GPUTextureFormat }] : []), ...(vision ? [{ format: "rg16float" as GPUTextureFormat }] : [])],
+      ) ? "rgba16float" : sdrViewFormat) }, ...(writesSurface ? [{ format: "r16float" as GPUTextureFormat }, { format: "rg16float" as GPUTextureFormat }] : [])],
     },
     primitive: { topology: "triangle-list" },
   }).then((pipeline) => {
@@ -606,6 +608,16 @@ const illuminationView = device.createTexture({
   format: "rgba32float",
   usage: 0x10 | 0x04,
 }).createView();
+// The targets of the picture that the scene's own pipeline draws at the
+// illumination's texels: its colour in either format, height and luminance.
+const pictureView = (format: GPUTextureFormat, usage = 0x10) => device.createTexture({
+  size: [illuminationTexels!, illuminationTexels!],
+  format,
+  usage,
+}).createView();
+const pictureColorViews = { vision: pictureView("rgba16float"), display: pictureView(hdrSupported ? "rgba16float" : sdrViewFormat) };
+const pictureSurfaceView = pictureView("r16float");
+const pictureLuminanceView = pictureView("rg16float", 0x10 | 0x04);
 const adaptingField = device.createTexture({
   size: [2 * adaptingFieldTexels!, adaptingFieldTexels!],
   format: "rgba32float",
@@ -639,6 +651,7 @@ const adaptingFieldBindGroups = [
     entries: [
       { binding: 0, resource: illuminationView },
       { binding: 1, resource: previousAdaptingField.createView() },
+      { binding: 2, resource: pictureLuminanceView },
     ],
   }),
 ];
@@ -1422,20 +1435,29 @@ function renderFrame(): Promise<void> {
   }
   const illumination = renderResources.illumination;
   if (illumination) {
-    const illuminationPass = encoder.beginRenderPass({
-      colorAttachments: [{
-        view: illuminationView,
-        clearValue: { r: 1, g: 1, b: 1, a: 1 },
-        loadOp: "clear",
-        storeOp: "store",
-      }],
-    });
-    illuminationPass.setPipeline(illumination);
-    illuminationPass.setBindGroup(0, renderResources.sceneBindGroup);
-    illuminationPass.setBindGroup(1, renderResources.playgroundBindGroup!);
-    illuminationPass.setVertexBuffer(0, vertexBuffer);
-    illuminationPass.draw(6);
-    illuminationPass.end();
+    for (const [pipeline, views, instance] of [
+      [illumination, [illuminationView], 0],
+      [
+        renderResources.pipeline,
+        [wholeViewVision ? pictureColorViews.vision : pictureColorViews.display, pictureSurfaceView, pictureLuminanceView],
+        view_picture_instance(),
+      ],
+    ] as const) {
+      const pass = encoder.beginRenderPass({
+        colorAttachments: views.map((view) => ({
+          view,
+          clearValue: { r: 1, g: 1, b: 1, a: 1 },
+          loadOp: "clear",
+          storeOp: "store",
+        })),
+      });
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, renderResources.sceneBindGroup);
+      pass.setBindGroup(1, renderResources.playgroundBindGroup!);
+      pass.setVertexBuffer(0, vertexBuffer);
+      pass.draw(6, 1, 0, instance);
+      pass.end();
+    }
     const fieldPass = encoder.beginRenderPass({
       colorAttachments: [{ view: adaptingFieldView, loadOp: "clear", storeOp: "store" }],
     });
@@ -1456,6 +1478,15 @@ function renderFrame(): Promise<void> {
     boatSurface = device.createTexture({ size: [sceneSize[0]!, sceneSize[1]!], format: "r16float", usage: 0x10 | 0x04 });
     boatSurfaceView = boatSurface.createView();
   }
+  const writesSurface = surfaceHeightPipelines.has(renderResources.pipeline);
+  // Without the eye's whole-view pass, the scene's luminance goes unread.
+  if (vision || !writesSurface || unreadLuminance?.width !== sceneSize[0] || unreadLuminance?.height !== sceneSize[1]) {
+    unreadLuminance?.destroy();
+    unreadLuminance = undefined;
+  }
+  if (writesSurface && !vision) {
+    unreadLuminance ??= device.createTexture({ size: [sceneSize[0]!, sceneSize[1]!], format: "rg16float", usage: 0x10 });
+  }
   const colorView = upscale?.sceneView ?? vision?.colorView ?? canvasTexture.createView({ format: canvasHdr ? "rgba16float" : sdrViewFormat });
   const renderPassDescriptor: GPURenderPassDescriptor = {
     colorAttachments: [{
@@ -1463,7 +1494,10 @@ function renderFrame(): Promise<void> {
       clearValue: { r: 0.02, g: 0.08, b: 0.1, a: 1 },
       loadOp: "clear",
       storeOp: "store",
-    }, ...(surfaceHeightPipelines.has(renderResources.pipeline) ? [{ view: boatSurfaceView!, clearValue: { r: -65504, g: 0, b: 0, a: 0 }, loadOp: "clear" as GPULoadOp, storeOp: "store" as GPUStoreOp }] : []), ...(vision ? [{ view: vision.sceneLuminanceView, loadOp: "clear" as GPULoadOp, storeOp: "store" as GPUStoreOp }] : [])],
+    }, ...(writesSurface ? [
+      { view: boatSurfaceView!, clearValue: { r: -65504, g: 0, b: 0, a: 0 }, loadOp: "clear" as GPULoadOp, storeOp: "store" as GPUStoreOp },
+      { view: vision?.sceneLuminanceView ?? unreadLuminance!.createView(), loadOp: "clear" as GPULoadOp, storeOp: "store" as GPUStoreOp },
+    ] : [])],
   };
   if (timestampReadback) {
     renderPassDescriptor.timestampWrites = {
@@ -1498,7 +1532,7 @@ function renderFrame(): Promise<void> {
     }
   }
   if (upscale) vision?.upscaleLuminance(encoder);
-  if (drivingBoat.driver && state.diagnostic === "scene" && surfaceHeightPipelines.has(renderResources.pipeline)) {
+  if (drivingBoat.driver && state.diagnostic === "scene" && writesSurface) {
     boatPass ??= new BoatPass(device, sceneBuffer, adaptingFieldView, environmentFieldView, occluderFieldView, occluderFieldSampler);
     const target = vision?.colorView ?? canvasTexture.createView({ format: canvasHdr ? "rgba16float" : sdrViewFormat });
     boatPass.encode(encoder, target, vision ? "rgba16float" : canvasHdr ? "rgba16float" : sdrViewFormat, vision?.luminanceView, boatSurfaceView!, [previewCanvas.width, previewCanvas.height], { x: state.cameraX, y: state.cameraY, height: viewHeightM(), cameraHeight: state.cameraHeightM, outputWidth: previewCanvas.width, outputHeight: previewCanvas.height, sceneHeight: sceneSize[1]!, time: state.worldTimeSeconds });
