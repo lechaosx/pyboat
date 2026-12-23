@@ -67,18 +67,14 @@ Gameplay starts when the owner is happy with graphics and physics.
 
 ### Smaller
 
-- **Wrecks sink visibly** over one or two seconds instead of vanishing.
 - **The tide follows the drawn Moon.** `tide_height_m` adds the Moon's phase to
   the Sun's hour angle, while the drawn Moon uses its own position in the sky.
-- **Dead run in strong wind.** A boat could not hold its course straight
-  downwind at 15 m/s and was off by 38°. Recheck, as the helm has changed since.
 - **Lightning glows at its cloud's own base**, not 2 km up everywhere.
 - **Sea gloss and wetness follow the water's height.** Not very important; at
   the end.
 - **Denser detail on raised land**, which now gets the detail of land at sea
   level (see Land detail below).
 - **Gusts cut the glint into sharp patches.** Recheck; may be fixed.
-- **Ground wetness reads the rain of the cloud deck itself.**
 - **Light under cumulus joins the diffuse light**, with a check that overcast
   dims the ground as much as measured.
 - **Cloud shadow edges are pixelated** in views of 3 km and wider. Decks and
@@ -209,8 +205,6 @@ Each step starts only when the one before proved to be fun.
 
 ### Look
 
-- **New shadow look:** the owner compares it once with the lab's legacy look.
-  Then the legacy switch goes.
 - **Switching detail levels:** whether the jump between stored ground levels
   needs blending. Judged in motion.
 - **Smooth edges:** whether shorelines and the edge of sea ice get smoothing.
