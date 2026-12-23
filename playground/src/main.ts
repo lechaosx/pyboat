@@ -66,6 +66,7 @@ import {
 } from "./drone-camera";
 import { levels, lookOf, sceneFromQuery, sceneQuery, type Detail, type DetailPresets, type Scene } from "./link";
 import { Panel, type State } from "./panel";
+import { knownScenes } from "./scenes";
 import { readingsAt } from "./readings";
 import { startRenderLoop } from "./render-loop";
 import {
@@ -186,7 +187,16 @@ function currentScene(): Scene {
     ...(boat && { boat }),
   };
 }
-const defaultScene = currentScene();
+const dinghy = knownScenes.find(({ id }) => id === "boat-shallows")!;
+const defaultScene: Scene = {
+  ...currentScene(),
+  seed: dinghy.seed,
+  x: dinghy.x,
+  y: dinghy.y,
+  view: dinghy.view,
+  time: dinghy.time,
+  boat: { ...drivingBoat.steering, course: dinghy.course! },
+};
 
 type Place = Pick<Scene, "seed" | "x" | "y" | "view" | "time"> & { height?: number };
 function goTo({ seed, x, y, view, time, height = production_camera_height_m() }: Place, sail?: Parameters<DrivingBoat["sail"]>[0]): void {
