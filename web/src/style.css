@@ -1,3 +1,11 @@
+/* Libre Caslon Text Italic, SIL Open Font License 1.1, cut down to Latin
+   letters. Its license ships as libre-caslon-text-license.txt. */
+@font-face {
+  font-family: Names;
+  font-style: italic;
+  font-display: swap;
+  src: url("./libre-caslon-text-italic.woff2") format("woff2");
+}
 :root {
   color-scheme: dark;
   color: #eee9df;
@@ -6,7 +14,9 @@
   font-synthesis: none;
   --brass: #d5b47b;
   --muted: #a8b5bf;
-  --line: #b4c1ce26;
+  --soft: #d3dade;
+  --line: #b4c1ce40;
+  --names: Names, Georgia, serif;
 }
 * {
   box-sizing: border-box;
@@ -28,6 +38,11 @@ canvas {
   width: 100%;
   height: 100%;
   touch-action: none;
+  opacity: 0;
+}
+canvas.shown {
+  opacity: 1;
+  transition: opacity 1.4s ease-out;
 }
 [hidden] {
   display: none !important;
@@ -55,13 +70,6 @@ button:disabled {
   opacity: .45;
   cursor: default;
 }
-.welcome .source {
-  margin-top: 1.4rem;
-  font-size: .75rem;
-}
-.source a {
-  color: var(--muted);
-}
 a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible {
   outline: 2px solid var(--brass);
   outline-offset: 3px;
@@ -75,65 +83,87 @@ input:disabled {
 .welcome {
   position: fixed;
   z-index: 1;
-  top: 50dvh;
-  left: max(1.25rem, calc((100vw - 68rem) / 2));
-  transform: translateY(-50%);
-  width: min(23rem, calc(100vw - 2.5rem));
-  max-height: calc(100dvh - 2.5rem);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 1.8rem;
-  border: 1px solid #c3b59340;
-  border-top: 2px solid var(--brass);
-  border-radius: .8rem;
-  background: #101e2af2;
-  box-shadow: 0 20px 80px #0007;
-  backdrop-filter: blur(18px);
-  scrollbar-color: #5b6a72 #101e2a;
-  scrollbar-width: thin;
-}
-.welcome:has(#settings:not([hidden])) {
-  width: min(32rem, calc(100vw - 2.5rem));
-  scroll-padding-top: 6rem;
-}
-.welcome h1, .welcome h2, .welcome p {
-  margin: 0;
-}
-.dialog-header {
+  inset: 0;
   display: flex;
-  gap: .75rem;
-  align-items: center;
   justify-content: space-between;
+  gap: 1rem;
+  --side: clamp(1.2rem, 4vw, 4rem);
+  --foot: clamp(1.2rem, 5vh, 3rem);
+  /* Keeps the title clear of the corner button when tall content scrolls. */
+  padding: 4.2rem var(--side) var(--foot);
+  overflow: hidden auto;
 }
-.dialog-header h1, .dialog-header h2 {
-  font: clamp(1.7rem, 5.5vw, 2.3rem) Georgia, serif;
-  letter-spacing: -.03em;
+.start, .watch {
+  position: relative;
 }
-#status {
-  margin-top: .8rem;
-  color: var(--muted);
-  font-size: .8rem;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
+/* Darkens the picture from the corner and fades out well past the text, however
+   much there is of it. */
+.start::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  bottom: calc(-1 * var(--foot));
+  left: calc(-1 * var(--side));
+  width: calc(190% + 2 * var(--side));
+  height: calc(210% + 2 * var(--foot));
+  background: radial-gradient(farthest-side at 0 100%, #061019eb, #061019dc 32%, #061019c2 50%, #06101987 66%, #06101940 81%, #06101914 92%, #06101900);
+  pointer-events: none;
+}
+/* Unlike an alignment to the end, the margin lets tall content scroll. */
+.start, .watch {
+  margin-top: auto;
+}
+.start h1, .settings h2 {
+  margin: 0;
+  font: italic 3.4rem/1.05 var(--names);
+  letter-spacing: -.01em;
+  text-wrap: balance;
+}
+.start h1, .start p {
+  text-shadow: 0 0 2px #061019a6, 0 1px 7px #061019, 0 0 1.2rem #061019;
+}
+.start p {
+  max-width: 26rem;
+  margin: .7rem 0 0;
+  color: var(--soft);
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+.start p:empty {
+  display: none;
 }
 #join-form {
-  display: grid;
-  gap: .6rem;
-  margin-top: 1.1rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .9rem;
+  margin-top: 1.3rem;
 }
-#leave-action {
-  margin-top: .3rem;
+#join {
+  min-height: 3.4rem;
+  padding: 0 1.7rem;
+  font-size: 1.15rem;
 }
-#join-form label, #graphics-form label {
-  font-size: .75rem;
-  color: #c6d0d6;
+#captain {
+  display: flex;
+  align-items: baseline;
+  gap: .5rem;
+  color: var(--soft);
 }
-#nickname {
-  width: 100%;
-  background: #0a1824;
+#captain input {
+  field-sizing: content;
+  min-width: 6ch;
+  max-width: 16rem;
+  min-height: 0;
+  padding: .45rem 0 .3rem;
+  border: 0;
+  border-bottom: 1px dashed #eee9df99;
+  border-radius: 0;
+  background: none;
+  color: #fff;
+  font: italic 1.35rem var(--names);
 }
 button.primary {
-  margin-top: .3rem;
   color: #162430;
   font-weight: 700;
   border-color: var(--brass);
@@ -143,63 +173,109 @@ button.primary:hover:not(:disabled) {
   background: #e6c898;
 }
 .quiet {
-  background: transparent;
-  color: #c3ccd2;
-  font-size: .8rem;
+  background: #08141eb3;
+  font-size: .9rem;
 }
-.icon-button {
-  display: inline-flex;
-  gap: .4rem;
-  align-items: center;
-  justify-content: center;
-  min-width: 2.8rem;
-  padding: .45rem .6rem;
-}
-.gear {
-  color: var(--brass);
-  font-size: 1.2rem;
-  line-height: 1;
-}
-#loading {
-  margin-top: .7rem;
-  font-size: .75rem;
-  color: var(--muted);
-}
-#loading summary {
-  color: var(--brass);
-  cursor: pointer;
-  line-height: 1.5;
-}
-#load-log {
-  list-style: none;
-  margin: .65rem 0 0;
-  padding: 0 0 0 .85rem;
-  border-left: 1px solid var(--line);
-  display: grid;
-  gap: .45rem;
-  font-size: .66rem;
-}
-#load-log li:last-child {
-  color: #eee9df;
+.corner {
+  position: fixed;
+  z-index: 1;
+  top: .7rem;
+  right: .8rem;
 }
 #error-details {
-  margin-top: .6rem;
-  font-size: .7rem;
-  color: #e8ad9b;
+  margin-top: .9rem;
+  color: var(--soft);
+  font-size: .85rem;
 }
 #error-message {
-  padding-top: .6rem;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.settings-header {
-  position: sticky;
-  top: -1.8rem;
-  z-index: 1;
-  margin: -1.8rem -1.8rem 1.5rem;
-  padding: 1.1rem 1.8rem;
-  border-bottom: 1px solid var(--line);
+.watch {
+  display: flex;
+  align-items: center;
+  border-radius: .45rem;
+  background: #08141eb3;
+}
+.watch > button {
+  border-color: transparent;
+  background: none;
+  color: var(--soft);
+}
+.watch > button:hover {
+  background: #ffffff1f;
+}
+.watch svg {
+  display: block;
+  width: .7rem;
+}
+#watched {
+  min-width: 0;
+}
+/* Other players choose their names: no name may widen the row, or turn the words
+   around it with characters that change the direction of writing. */
+#watched b {
+  overflow-wrap: anywhere;
+  unicode-bidi: isolate;
+  color: #fff;
+  font: italic 1.2rem var(--names);
+}
+.captains {
+  inset: auto clamp(1.2rem, 4vw, 4rem) calc(clamp(1.2rem, 5vh, 3rem) + 3.5rem) auto;
+  min-width: 15rem;
+  margin: 0;
+  max-height: min(20rem, 50vh);
+  padding: .4rem;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: .6rem;
   background: #101e2a;
+}
+.captains button {
+  display: block;
+  width: 100%;
+  border-color: transparent;
+  background: none;
+  color: #eee9df;
+  font: italic 1.1rem var(--names);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.captains button:disabled {
+  opacity: 1;
+}
+.captains button[aria-pressed="true"] {
+  color: var(--brass);
+}
+.settings {
+  position: fixed;
+  z-index: 1;
+  inset: 0 0 0 auto;
+  width: min(27rem, 100%);
+  padding: 0 1.6rem 1.6rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-top: 6rem;
+  scrollbar-color: #5b6a72 #101e2a;
+  scrollbar-width: thin;
+  background: #101e2af7;
+}
+.settings p {
+  margin: 0;
+}
+.settings header {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 -1.6rem 1.2rem;
+  padding: 1rem 1.6rem;
+  background: #101e2a;
+}
+.settings h2 {
+  font-size: 2rem;
 }
 #graphics-controls {
   border: 0;
@@ -227,12 +303,11 @@ fieldset:disabled {
 }
 .setting-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 11rem);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 9.5rem);
   gap: 1rem;
   align-items: center;
 }
 #graphics-form label, #gamepad-settings label {
-  color: #eee9df;
   font-size: .9rem;
   font-weight: 500;
 }
@@ -325,69 +400,13 @@ small, .hint {
   font-size: .78rem;
   line-height: 1.5;
 }
-.fleet {
-  margin-top: 1.4rem;
-  border-top: 1px solid var(--line);
-  padding-top: 1rem;
-}
-.fleet h2 {
-  font-size: .68rem;
-  text-transform: uppercase;
-  letter-spacing: .12em;
-}
-#fleet-count {
-  color: var(--brass);
-  margin-left: .4rem;
-}
-.fleet .hint {
-  margin-top: .35rem;
-}
-.player-list {
-  display: grid;
-  gap: .35rem;
-  margin-top: .7rem;
-  max-height: 9rem;
-  overflow: auto;
-}
-.player-list button {
-  font-size: .75rem;
-  text-align: left;
-  min-height: 2.5rem;
-  overflow-wrap: anywhere;
-}
-.player-list button[aria-pressed="true"] {
-  border-color: var(--brass);
-  color: var(--brass);
-}
-.live-fleet {
-  position: absolute;
-  top: .6rem;
-  right: .6rem;
-  max-width: min(12rem, 40vw);
-  text-align: right;
-}
-.live-actions {
-  display: flex;
-  gap: .35rem;
-  justify-content: flex-end;
-}
-.live-actions button {
-  background: #101e2ad9;
-}
-#live-player-list {
-  display: grid;
-  gap: .3rem;
-  margin-top: .5rem;
-  max-height: 25dvh;
-  overflow: auto;
-  font-size: .65rem;
-  text-shadow: 0 1px 3px #000;
-  color: #e9e3d5cc;
-}
-#live-player-list span {
-  text-overflow: ellipsis;
-  overflow: hidden;
-  white-space: nowrap;
+.source {
+  display: block;
+  width: fit-content;
+  margin: 1.1rem 0 0 auto;
+  padding: .6rem 0;
+  color: var(--muted);
+  font-size: .78rem;
 }
 .fps {
   position: fixed;
@@ -398,7 +417,7 @@ small, .hint {
   font: 10px ui-monospace, monospace;
   pointer-events: none;
 }
-.welcome:has(#settings:not([hidden])) ~ :is(.fps, .scale-bar) {
+.welcome:not([hidden]) ~ :is(.fps, .scale-bar) {
   visibility: hidden;
 }
 .scale-bar {
@@ -451,30 +470,47 @@ small, .hint {
   border-radius: 50%;
   background: #173b45;
 }
-@media (max-width: 540px) {
-  .welcome, .welcome:has(#settings:not([hidden])) {
-    left: 1rem;
-    width: calc(100vw - 2rem);
-    max-height: calc(100dvh - 2rem);
-    padding: 1.4rem;
-  }
-  .settings-header {
-    top: -1.4rem;
-    margin: -1.4rem -1.4rem 1.25rem;
-    padding: .8rem 1.4rem;
-  }
-  .setting-row {
-    grid-template-columns: 1fr;
-    gap: .7rem;
-  }
-  .settings-actions {
-    align-items: flex-start;
+@media (max-width: 40rem) {
+  .welcome {
     flex-direction: column;
-    gap: .9rem;
+    justify-content: normal;
+    gap: .5rem;
+    background: linear-gradient(to top, #061019f0, #061019c4 17rem, #06101900 27rem);
+  }
+  .start::before {
+    content: none;
+  }
+  .start h1 {
+    font-size: 2.6rem;
+  }
+  #join-form {
+    flex-flow: column;
+    align-items: stretch;
+    gap: .5rem;
+    margin-top: 1rem;
+  }
+  #captain {
+    justify-content: center;
+  }
+  .watch {
+    justify-content: space-between;
+    margin-top: 0;
+  }
+  .captains {
+    left: 1.2rem;
+    width: auto;
+  }
+}
+@media (max-height: 30rem) {
+  .start h1 {
+    font-size: 2.2rem;
+  }
+  #join-form {
+    margin-top: .7rem;
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  button {
+  button, canvas.shown {
     transition: none;
   }
 }

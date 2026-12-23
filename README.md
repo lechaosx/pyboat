@@ -51,13 +51,13 @@ and hosting.
 | Gamepad left stick | Sail in the direction you push |
 | Touch or left mouse drag | The same; the wheel shows the rudder |
 
-Keep the generated nickname or choose your own, then Join. Until then you can
-follow any player. Escape or the corner button opens the menu during play, where
-you can leave the boat; it stays at sea as a wreck for a few minutes and then
-sinks. If you sink or lose the connection, the menu says why and lets you join
-again, or reload the page if its version differs from the server's.
+Keep the generated name or choose your own, then Set sail. Until then you can
+watch any player. Escape or Menu opens the menu during play, where you can leave
+the boat; it stays at sea as a wreck for a few minutes and then sinks. If you sink
+or lose the connection, the page says why and lets you sail again, or reload it if
+its version differs from the server's.
 
-The gear opens Settings, before joining and during play. Presets set the visual
+Settings open before joining and from the menu during play. Presets set the visual
 detail, and each part of it can be changed on its own. Touch screens start with
 lower detail, a frame-rate cap and a resolution that adapts. Displays with HDR
 show brighter highlights where the browser supports it. A stick dead zone keeps a

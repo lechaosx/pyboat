@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#101e2a" />
+    <meta name="theme-color" content="#08141e" />
     <title>Under sail</title>
     <meta name="description" content="Sail with others on one living sea. It runs in the browser, with nothing to install." />
     <meta property="og:title" content="Under sail" />
@@ -14,94 +14,88 @@
   <body>
     <main>
       <canvas id="game" aria-label="Multiplayer sailing boats on the water"></canvas>
-      <section id="welcome" class="welcome" role="dialog" aria-modal="true" aria-labelledby="welcome-title">
-        <div id="menu-home">
-          <header class="dialog-header">
-            <h1 id="welcome-title">Under sail</h1>
-            <button id="graphics-open" class="quiet icon-button" type="button" aria-controls="settings"><span class="gear" aria-hidden="true">⚙︎</span>Settings</button>
-          </header>
-          <p id="status" role="status">Preparing to download the game…</p>
-          <details id="loading" open><summary id="load-stage">Loading the engine</summary><ol id="load-log"></ol></details>
-          <details id="error-details" hidden><summary>Technical details</summary><p id="error-message"></p></details>
+      <div id="welcome" class="welcome">
+        <section class="start" aria-labelledby="welcome-title">
+          <h1 id="welcome-title">Under sail</h1>
+          <p id="status" role="status">Downloading the game…</p>
           <form id="join-form">
-            <label for="nickname">Captain’s name</label>
-            <input id="nickname" name="nickname" type="text" maxlength="96" autocomplete="nickname" required />
-            <button id="join" class="primary" type="submit" disabled>Loading…</button>
-            <div id="leave-action" hidden>
-              <button id="leave" class="quiet" type="button">Leave boat</button>
-            </div>
+            <button id="join" class="primary" type="submit" disabled>Set sail</button>
+            <label id="captain">as <input id="nickname" name="nickname" type="text" maxlength="96" autocomplete="nickname" spellcheck="false" aria-label="Your captain’s name" required /></label>
+            <button id="leave" class="quiet" type="button" hidden>Leave boat</button>
+            <button id="copy-link" class="quiet" type="button" hidden>Copy link for a friend</button>
           </form>
-          <section id="spectators" class="fleet" hidden><h2>At sea <span id="fleet-count"></span></h2><p class="hint">Choose a captain to follow</p><div id="spectator-list" class="player-list"></div></section>
-          <!-- The AGPL gives players the source of the version they play: whoever hosts a changed one links to theirs here. -->
-          <p class="source"><a href="https://github.com/lechaosx/pyboat" target="_blank" rel="noopener">Source code</a></p>
-        </div>
-        <div id="settings" hidden>
-          <header class="dialog-header settings-header"><h2 id="settings-title">Settings</h2><button id="graphics-close" type="button" class="quiet">Back</button></header>
-          <form id="graphics-form">
-            <fieldset id="graphics-controls" disabled>
-              <legend>Graphics</legend>
-              <div class="setting-row">
-                <div><label for="graphics-quality">Visual detail</label><p class="hint" id="graphics-quality-hint">Balance detail and battery life.</p></div>
-                <select id="graphics-quality" name="quality" aria-describedby="graphics-quality-hint"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="custom" disabled hidden>Custom</option></select>
-              </div>
-              <details class="setting-options">
-                <summary>Detail options</summary>
-                <div class="setting-fields">
-                  <div class="setting-row">
-                    <div><label for="graphics-waves">Wave detail</label><p class="hint" id="graphics-waves-hint">How many lengths of short waves the water shows.</p></div>
-                    <select id="graphics-waves" name="waves" aria-describedby="graphics-waves-hint"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select>
-                  </div>
-                  <div class="setting-row">
-                    <div><label for="graphics-material">Material detail</label><p class="hint" id="graphics-material-hint">Fine texture of ground and seabed.</p></div>
-                    <select id="graphics-material" name="material" aria-describedby="graphics-material-hint"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select>
-                  </div>
-                  <div class="setting-row">
-                    <div><label for="graphics-caustics">Caustics</label><p class="hint" id="graphics-caustics-hint">Sunlight the waves focus on shallow beds, the beds' wobble beneath the waves, and the kelp that shades them.</p></div>
-                    <select id="graphics-caustics" name="caustics" aria-describedby="graphics-caustics-hint"><option value="off">Off</option><option value="soft">Soft</option><option value="detailed">Detailed</option></select>
-                  </div>
-                </div>
-              </details>
-              <div class="setting-row">
-                <div><label for="graphics-fps">Frame rate limit</label><p class="hint" id="graphics-fps-hint">Higher rates use more power.</p></div>
-                <select id="graphics-fps" name="fps" aria-describedby="graphics-fps-hint"><option value="30">30 FPS</option><option value="60">60 FPS</option><option value="120">120 FPS</option><option value="0">Unlimited</option></select>
-              </div>
-              <details class="setting-options">
-                <summary>Resolution options</summary>
-                <div class="setting-fields">
-                  <div class="setting-row">
-                    <div><label for="graphics-scale">Scene resolution target</label><p class="hint" id="graphics-scale-hint">The default uses roughly one scene pixel per window pixel. Percentages use the game’s output resolution.</p></div>
-                    <select id="graphics-scale" name="renderScale" aria-describedby="graphics-scale-hint"><option value="">Window-size default</option><option value="0.5">50% of output</option><option value="0.75">75% of output</option><option value="1">100% of output</option></select>
-                  </div>
-                  <div class="setting-row">
-                    <div><label for="graphics-ratio">Display pixel density limit</label><p class="hint" id="graphics-ratio-hint">Caps output pixels per window pixel. Higher limits can sharpen the image on high-density displays.</p></div>
-                    <input id="graphics-ratio" name="pixelRatio" type="number" min="1" step="any" required aria-describedby="graphics-ratio-hint" />
-                  </div>
-                  <label class="checkbox"><input name="autoResolution" type="checkbox" aria-labelledby="graphics-adapt-label" aria-describedby="graphics-adapt-hint" /><span><span id="graphics-adapt-label">Lower scene resolution when slow</span><span id="graphics-adapt-hint" class="hint">Lets the scene render below its target to improve frame rate.</span></span></label>
-                  <p id="graphics-resolution" class="hint"></p>
-                </div>
-              </details>
-              <div class="settings-actions"><p id="graphics-note" class="hint" role="status">Changes apply immediately and save on this device.</p><button id="graphics-reset" class="quiet" type="button">Reset graphics</button></div>
-            </fieldset>
-          </form>
-          <section id="gamepad-settings">
-            <h3>Gamepad</h3>
+          <details id="error-details" hidden><summary>Technical details</summary><p id="error-message"></p></details>
+        </section>
+        <section id="watch" class="watch" aria-label="Boats at sea" hidden>
+          <button id="watch-previous" type="button" aria-label="Previous boat"><svg viewBox="0 0 10 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 1 2 8l6 7" /></svg></button>
+          <button id="watched" type="button" popovertarget="captains"></button>
+          <button id="watch-next" type="button" aria-label="Next boat"><svg viewBox="0 0 10 16" fill="none" stroke="currentColor" stroke-width="2"><path d="m2 1 6 7-6 7" /></svg></button>
+          <div id="captains" class="captains" popover></div>
+        </section>
+        <button id="graphics-open" class="quiet corner" type="button" aria-controls="settings">Settings</button>
+      </div>
+      <button id="menu-open" class="quiet corner" type="button" aria-controls="welcome" hidden>Menu</button>
+      <section id="settings" class="settings" aria-labelledby="settings-title" hidden>
+        <header><h2 id="settings-title">Settings</h2><button id="graphics-close" type="button" class="quiet">Done</button></header>
+        <form id="graphics-form">
+          <fieldset id="graphics-controls" disabled>
+            <legend>Graphics</legend>
             <div class="setting-row">
-              <div><label for="stick-dead-zone">Stick dead zone</label><p class="hint" id="stick-dead-zone-hint">How far the stick moves before it steers. Raise it if the boat turns by itself.</p></div>
-              <!-- The default lies between Unity's 12.5% and the 24% XInput suggests for Xbox sticks. -->
-              <select id="stick-dead-zone" aria-describedby="stick-dead-zone-hint"><option value="0">Off</option><option value="0.05">5%</option><option value="0.1">10%</option><option value="0.15" selected>15%</option><option value="0.2">20%</option><option value="0.25">25%</option><option value="0.3">30%</option></select>
+              <div><label for="graphics-quality">Visual detail</label><p class="hint" id="graphics-quality-hint">Balance detail and battery life.</p></div>
+              <select id="graphics-quality" name="quality" aria-describedby="graphics-quality-hint"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="custom" disabled hidden>Custom</option></select>
             </div>
-          </section>
-          <div id="sound-settings"></div>
-        </div>
+            <details class="setting-options">
+              <summary>Detail options</summary>
+              <div class="setting-fields">
+                <div class="setting-row">
+                  <div><label for="graphics-waves">Wave detail</label><p class="hint" id="graphics-waves-hint">How many lengths of short waves the water shows.</p></div>
+                  <select id="graphics-waves" name="waves" aria-describedby="graphics-waves-hint"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select>
+                </div>
+                <div class="setting-row">
+                  <div><label for="graphics-material">Material detail</label><p class="hint" id="graphics-material-hint">Fine texture of ground and seabed.</p></div>
+                  <select id="graphics-material" name="material" aria-describedby="graphics-material-hint"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select>
+                </div>
+                <div class="setting-row">
+                  <div><label for="graphics-caustics">Caustics</label><p class="hint" id="graphics-caustics-hint">Sunlight the waves focus on shallow beds, the beds' wobble beneath the waves, and the kelp that shades them.</p></div>
+                  <select id="graphics-caustics" name="caustics" aria-describedby="graphics-caustics-hint"><option value="off">Off</option><option value="soft">Soft</option><option value="detailed">Detailed</option></select>
+                </div>
+              </div>
+            </details>
+            <div class="setting-row">
+              <div><label for="graphics-fps">Frame rate limit</label><p class="hint" id="graphics-fps-hint">Higher rates use more power.</p></div>
+              <select id="graphics-fps" name="fps" aria-describedby="graphics-fps-hint"><option value="30">30 FPS</option><option value="60">60 FPS</option><option value="120">120 FPS</option><option value="0">Unlimited</option></select>
+            </div>
+            <details class="setting-options">
+              <summary>Resolution options</summary>
+              <div class="setting-fields">
+                <div class="setting-row">
+                  <div><label for="graphics-scale">Scene resolution target</label><p class="hint" id="graphics-scale-hint">The default uses roughly one scene pixel per window pixel. Percentages use the game’s output resolution.</p></div>
+                  <select id="graphics-scale" name="renderScale" aria-describedby="graphics-scale-hint"><option value="">Window-size default</option><option value="0.5">50% of output</option><option value="0.75">75% of output</option><option value="1">100% of output</option></select>
+                </div>
+                <div class="setting-row">
+                  <div><label for="graphics-ratio">Display pixel density limit</label><p class="hint" id="graphics-ratio-hint">Caps output pixels per window pixel. Higher limits can sharpen the image on high-density displays.</p></div>
+                  <input id="graphics-ratio" name="pixelRatio" type="number" min="1" step="any" required aria-describedby="graphics-ratio-hint" />
+                </div>
+                <label class="checkbox"><input name="autoResolution" type="checkbox" aria-labelledby="graphics-adapt-label" aria-describedby="graphics-adapt-hint" /><span><span id="graphics-adapt-label">Lower scene resolution when slow</span><span id="graphics-adapt-hint" class="hint">Lets the scene render below its target to improve frame rate.</span></span></label>
+                <p id="graphics-resolution" class="hint"></p>
+              </div>
+            </details>
+            <div class="settings-actions"><p id="graphics-note" class="hint" role="status">Changes apply immediately and save on this device.</p><button id="graphics-reset" class="quiet" type="button">Reset graphics</button></div>
+          </fieldset>
+        </form>
+        <section id="gamepad-settings">
+          <h3>Gamepad</h3>
+          <div class="setting-row">
+            <div><label for="stick-dead-zone">Stick dead zone</label><p class="hint" id="stick-dead-zone-hint">How far the stick moves before it steers. Raise it if the boat turns by itself.</p></div>
+            <!-- The default lies between Unity's 12.5% and the 24% XInput suggests for Xbox sticks. -->
+            <select id="stick-dead-zone" aria-describedby="stick-dead-zone-hint"><option value="0">Off</option><option value="0.05">5%</option><option value="0.1">10%</option><option value="0.15" selected>15%</option><option value="0.2">20%</option><option value="0.25">25%</option><option value="0.3">30%</option></select>
+          </div>
+        </section>
+        <div id="sound-settings"></div>
+        <!-- The AGPL gives players the source of the version they play: whoever hosts a changed one links to theirs here. -->
+        <a class="source" href="https://github.com/lechaosx/pyboat" target="_blank" rel="noopener">Source code</a>
       </section>
       <span id="fps" class="fps" hidden></span>
-      <aside id="live-fleet" class="live-fleet" aria-label="Players at sea" hidden>
-        <div class="live-actions">
-          <button id="menu-open" class="quiet icon-button" type="button" aria-controls="welcome">Menu</button>
-          <button id="live-graphics-open" class="quiet icon-button" type="button" aria-label="Settings" title="Settings" aria-controls="welcome"><span class="gear" aria-hidden="true">⚙︎</span></button>
-        </div>
-        <div id="live-player-list"></div>
-      </aside>
       <div id="scale" class="scale-bar" aria-label="Map scale" hidden>
         <div id="scale-line"><span></span><span></span><span></span><span></span></div>
         <div class="scale-labels"><span>0</span><span id="scale-label"></span></div>

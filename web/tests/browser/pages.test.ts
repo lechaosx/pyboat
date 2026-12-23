@@ -80,7 +80,7 @@ async function openPage(path: string, ready: (page: Page) => Promise<void>): Pro
     try {
       await Promise.race([broken, drawn()]);
     } catch (error) {
-      const progress = await page.locator("#status, #load-stage, #error-message").allTextContents()
+      const progress = await page.locator("#status, #error-message").allTextContents()
         .catch(() => ["(the page no longer answers)"]);
       console.error([
         `${path.split("?")[0]} had got to: ${progress.filter(Boolean).join(" / ")}`,
@@ -95,7 +95,7 @@ async function openPage(path: string, ready: (page: Page) => Promise<void>): Pro
 }
 
 describe("the built pages", { concurrency: true }, () => {
-  test("the game offers Join against a local server", async (t) => {
+  test("the game offers to set sail against a local server", async (t) => {
     const server = spawn("cargo", ["run", "--locked", "-p", "server", "--", "127.0.0.1:0"], {
       cwd: join(web, ".."),
       stdio: ["ignore", "pipe", "inherit"],
@@ -116,7 +116,7 @@ describe("the built pages", { concurrency: true }, () => {
         // Enabled as well when the game gave up, to reload or reconnect.
         const button = page.locator("#join:enabled");
         await button.waitFor();
-        assert.equal(await button.textContent(), "Join");
+        assert.equal(await button.textContent(), "Set sail");
       },
     );
   });
