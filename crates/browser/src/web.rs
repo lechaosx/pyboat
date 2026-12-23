@@ -234,6 +234,13 @@ pub fn adapting_field_texels() -> Vec<u32> {
     vec![crate::ILLUMINATION_TEXELS, crate::ADAPTING_FIELD_TEXELS]
 }
 
+/// The quad instance that draws the view's picture for the adapting field.
+#[cfg(feature = "playground")]
+#[wasm_bindgen]
+pub fn view_picture_instance() -> u32 {
+    AdaptingField::PICTURE_INSTANCE.start
+}
+
 #[cfg(feature = "playground")]
 use crate::{PLAYGROUND_STARTUP_SHADER, sample_world_geometry};
 #[cfg(feature = "playground")]
@@ -2170,7 +2177,8 @@ impl Renderer {
             &uniform_buffer,
             &terrain_cache_pass.noise_view,
         );
-        let adapting_field = AdaptingField::new(&device, &bind_group_layout);
+        let adapting_field =
+            AdaptingField::new(&device, &bind_group_layout, crate::VISION_COLOR_FORMAT);
         let terrain_depth = TerrainDepth::new(
             &device,
             scene_render_size(width, height, graphics.render_scale),
@@ -2639,13 +2647,19 @@ impl Renderer {
             );
         }
         if valid_world {
-            self.adapting_field
-                .encode(&mut encoder, &self.bind_group, None, |pass| {
-                    pass.set_pipeline(&self.illumination_pipeline);
-                    pass.set_bind_group(0, &self.scene_bind_group, &[]);
-                    pass.set_vertex_buffer(0, self.terrain_quad.slice(..));
-                    pass.draw(0..terrain_vertex_count, 0..1);
-                });
+            let draw = |pass: &mut wgpu::RenderPass<'_>, pipeline, instances| {
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &self.scene_bind_group, &[]);
+                pass.set_vertex_buffer(0, self.terrain_quad.slice(..));
+                pass.draw(0..terrain_vertex_count, instances);
+            };
+            self.adapting_field.encode(
+                &mut encoder,
+                &self.bind_group,
+                None,
+                |pass| draw(pass, &self.illumination_pipeline, 0..1),
+                |pass| draw(pass, &self.pipeline, AdaptingField::PICTURE_INSTANCE),
+            );
         }
         if let Some(targets) = self.upscale_targets.take_if(|targets| {
             !upscaled || (targets.scene_size, targets.output_size) != (scene_size, output_size)

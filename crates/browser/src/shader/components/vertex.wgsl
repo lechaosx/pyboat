@@ -11,10 +11,15 @@ struct VertexOutput {
     @location(2) @interpolate(flat) is_terrain: f32,
     // Position in CSS pixels from the top left, independent of render resolution.
     @location(3) css_position_px: vec2<f32>,
+    // The metres a pixel spans at sea level.
+    @location(4) @interpolate(flat) pixel_footprint_m: f32,
 };
 
+// The quad's second instance draws the picture the adapting field takes the
+// view's luminance from. Its footprint is that picture's texel, by its longer
+// side, so that waves, glint and ground finer than that count by their average.
 @vertex
-fn vertex(input: VertexInput) -> VertexOutput {
+fn vertex(input: VertexInput, @builtin(instance_index) instance: u32) -> VertexOutput {
     var output: VertexOutput;
     output.position = vec4<f32>(input.position, 0.0, 1.0);
     output.color = input.color;
@@ -26,5 +31,10 @@ fn vertex(input: VertexInput) -> VertexOutput {
         css_view_height_px * scene.camera_and_view_m.z / scene.camera_and_view_m.w,
         css_view_height_px,
     );
+    output.pixel_footprint_m = scene.world_phases_and_pixel_footprint_m.w;
+    if instance == 1u {
+        output.pixel_footprint_m =
+            max(scene.camera_and_view_m.z, scene.camera_and_view_m.w) / f32(ILLUMINATION_TEXELS);
+    }
     return output;
 }

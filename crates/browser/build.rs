@@ -293,6 +293,7 @@ fn main() {
         "src/shader/components/scene-state.wgsl",
         "src/shader/components/vertex.wgsl",
         "src/shader/components/display.wgsl",
+        "src/shader/components/adapting-field.wgsl",
         "src/shader/playground-startup-entry.wgsl",
     ]);
     write_shader(

@@ -2,22 +2,17 @@ struct SceneFragment {
     @location(0) color: vec4<f32>,
     // What boats hide behind: `drawn_surface_height_m`.
     @location(1) surface_height_m: f32,
-};
-
-struct VisionSceneFragment {
-    @location(0) color: vec4<f32>,
-    @location(1) surface_height_m: f32,
     @location(2) auxiliary: vec4<f32>,
 };
 
 @fragment
-fn fragment_vision(input: VertexOutput) -> VisionSceneFragment {
+fn fragment_vision(input: VertexOutput) -> SceneFragment {
     let surface = initialize_production_surface(input);
     let color = final_scene_color(surface.input, surface.atmosphere, surface.circle_position);
     // Read after the scene, so the adapting field's taps are not held in
     // registers through it.
     let adaptation = field_adaptation(input.css_position_px);
-    return VisionSceneFragment(
+    return SceneFragment(
         vec4<f32>(tone_map_scene_color(color.rgb, adaptation, input.css_position_px), color.a),
         drawn_surface_height_m,
         vision_auxiliary(color.rgb, color.a),
@@ -32,6 +27,7 @@ fn fragment(input: VertexOutput) -> SceneFragment {
     return SceneFragment(
         vec4<f32>(encode_display_color(tone_map_scene_color(color.rgb, adaptation, input.css_position_px)), color.a),
         drawn_surface_height_m,
+        vision_auxiliary(color.rgb, color.a),
     );
 }
 
@@ -65,7 +61,7 @@ fn initialize_production_surface(input: VertexOutput) -> ProductionSurfaceInput 
     // Compromise: the footprint narrows with the hit's height but ignores its
     // slope, which spreads a pixel over more ground, so steep land is
     // filtered as if level.
-    visual_pixel_footprint_m = scene.world_phases_and_pixel_footprint_m.w * hit_scale;
+    visual_pixel_footprint_m = input.pixel_footprint_m * hit_scale;
     tuning = production_tuning();
     landscape_visibility = vec4<f32>(1.0);
     material_micro_octaves = scene.material_micro_octaves;

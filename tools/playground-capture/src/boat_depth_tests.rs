@@ -69,7 +69,8 @@ impl Fixture {
             contents: bytemuck::bytes_of(&uniforms),
             usage: wgpu::BufferUsages::UNIFORM,
         });
-        let adaptation_field = AdaptingField::new(&device, &uniform_layout);
+        let adaptation_field =
+            AdaptingField::new(&device, &uniform_layout, browser::VISION_COLOR_FORMAT);
         let terrain = TerrainDepth::new(&device, size);
         let bed_light =
             browser::BedLightMap::new(&device, &fields.bed_light, size, browser::Caustics::Off);

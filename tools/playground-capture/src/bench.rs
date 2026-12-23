@@ -519,7 +519,7 @@ impl ModeRenderer {
                 "fragment_illumination",
                 &[Some(AdaptingField::illumination_target())],
             ),
-            adapting_field: AdaptingField::new(device, scene_layout),
+            adapting_field: AdaptingField::new(device, scene_layout, VISION_COLOR_FORMAT),
             wave_tiles: WaveTiles::new(device, scene_layout),
             surfaces: RefCell::new((
                 String::new(),
@@ -697,14 +697,20 @@ impl ModeRenderer {
                 .as_deref()
                 .is_some_and(|boats| boats.sprites.shadows.coverage_used()),
         );
-        self.adapting_field
-            .encode(encoder, bindings.scene, None, |pass| {
-                pass.set_pipeline(&self.illumination_pipeline);
-                pass.set_bind_group(0, &bindings.fields.scene, &[]);
-                pass.set_bind_group(1, bindings.unused, &[]);
-                pass.set_vertex_buffer(0, bindings.vertices.slice(..));
-                pass.draw(0..6, 0..1);
-            });
+        let draw = |pass: &mut wgpu::RenderPass<'_>, pipeline, instances| {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &bindings.fields.scene, &[]);
+            pass.set_bind_group(1, bindings.unused, &[]);
+            pass.set_vertex_buffer(0, bindings.vertices.slice(..));
+            pass.draw(0..6, instances);
+        };
+        self.adapting_field.encode(
+            encoder,
+            bindings.scene,
+            None,
+            |pass| draw(pass, &self.illumination_pipeline, 0..1),
+            |pass| draw(pass, &self.pipeline, AdaptingField::PICTURE_INSTANCE),
+        );
         let scene_size = bindings
             .upscale
             .map_or(output_size, |upscale| upscale.scene_size);

@@ -3,22 +3,27 @@ use wgpu::util::DeviceExt;
 
 use crate::ADAPTING_FIELD_BLUR_SHADER;
 use crate::exposure::EyeState;
+use crate::{SURFACE_HEIGHT_FORMAT, VISION_LUMINANCE_FORMAT};
 
 /// Texels along each axis of the illumination sampled over the view and of
 /// the adapting field blurred from it; adapting-field.wgsl mirrors them.
 pub const ILLUMINATION_TEXELS: u32 = 32;
 pub const ADAPTING_FIELD_TEXELS: u32 = 32;
 
-/// The field's left half stores cone-background stops and adapting white;
+/// The field's left half stores the view's reflectance and adapting white;
 /// its right half stores rod/cone neural luminances and available pigments.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 
 /// The eye's adapting field over the view: the scene's illumination, rendered
 /// by a caller's illumination pipeline, then pooled over the field's extent
-/// and adapted to over the seconds the scene uniforms give. The scene reads
-/// `view` at binding 7 of its first group.
+/// and adapted to over the seconds the scene uniforms give. The scene's own
+/// pipeline draws the luminance the view returns, in a picture of the same
+/// texels, because a second pipeline holding the scene's shader would lengthen
+/// startup by seconds. The scene reads `view` at binding 7 of its first group.
 pub struct AdaptingField {
     pub illumination_view: wgpu::TextureView,
+    /// The scene pipeline's targets: colour, surface height and luminance.
+    picture_views: [wgpu::TextureView; 3],
     pub view: wgpu::TextureView,
     blur_pipeline: wgpu::RenderPipeline,
     blur_input: wgpu::BindGroup,
@@ -28,9 +33,18 @@ pub struct AdaptingField {
 }
 
 impl AdaptingField {
-    /// `uniform_layout` holds the scene uniforms alone at binding 0.
-    pub fn new(device: &wgpu::Device, uniform_layout: &wgpu::BindGroupLayout) -> Self {
-        let texture = |label, width, height, usage| {
+    /// The quad instance with which a scene pipeline draws the view's picture;
+    /// vertex.wgsl widens its footprint.
+    pub const PICTURE_INSTANCE: std::ops::Range<u32> = 1..2;
+
+    /// `uniform_layout` holds the scene uniforms alone at binding 0;
+    /// `scene_color` is the scene pipeline's first target.
+    pub fn new(
+        device: &wgpu::Device,
+        uniform_layout: &wgpu::BindGroupLayout,
+        scene_color: wgpu::TextureFormat,
+    ) -> Self {
+        let texture = |label, width, height, format, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d {
@@ -41,7 +55,7 @@ impl AdaptingField {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: FORMAT,
+                format,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | usage,
                 view_formats: &[],
             })
@@ -50,12 +64,25 @@ impl AdaptingField {
             "Scene illumination",
             ILLUMINATION_TEXELS,
             ILLUMINATION_TEXELS,
+            FORMAT,
             wgpu::TextureUsages::RENDER_ATTACHMENT,
         );
+        let picture_views =
+            [scene_color, SURFACE_HEIGHT_FORMAT, VISION_LUMINANCE_FORMAT].map(|format| {
+                texture(
+                    "View picture",
+                    ILLUMINATION_TEXELS,
+                    ILLUMINATION_TEXELS,
+                    format,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT,
+                )
+                .create_view(&wgpu::TextureViewDescriptor::default())
+            });
         let field = texture(
             "Adapting field",
             2 * ADAPTING_FIELD_TEXELS,
             ADAPTING_FIELD_TEXELS,
+            FORMAT,
             wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::COPY_DST,
@@ -64,6 +91,7 @@ impl AdaptingField {
             "Previous adapting field",
             2 * ADAPTING_FIELD_TEXELS,
             ADAPTING_FIELD_TEXELS,
+            FORMAT,
             wgpu::TextureUsages::COPY_DST,
         );
         let illumination_view = illumination.create_view(&wgpu::TextureViewDescriptor::default());
@@ -79,7 +107,7 @@ impl AdaptingField {
         };
         let input_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Adapting field input layout"),
-            entries: &[input_entry(0), input_entry(1)],
+            entries: &[input_entry(0), input_entry(1), input_entry(2)],
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Adapting field shader"),
@@ -126,9 +154,14 @@ impl AdaptingField {
                             &previous_field.create_view(&wgpu::TextureViewDescriptor::default()),
                         ),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&picture_views[2]),
+                    },
                 ],
             }),
             illumination_view,
+            picture_views,
             view: field.create_view(&wgpu::TextureViewDescriptor::default()),
             blur_pipeline,
             field,
@@ -146,9 +179,11 @@ impl AdaptingField {
         &self.field
     }
 
-    /// Renders the illumination that `draw` records, then blurs it into the
-    /// field's target and adapts the field toward it. Before anything is drawn
-    /// the illumination holds daylight in the display's white.
+    /// Renders the illumination that `draw_illumination` records and the view's
+    /// picture that `draw_picture` records with the scene pipeline and
+    /// `PICTURE_INSTANCE`, then blurs the illumination into the field's target
+    /// and adapts the field toward it. Before anything is drawn the
+    /// illumination holds daylight in the display's white.
     /// Timestamps, when given as a query set and a beginning index, mark the
     /// start of the first pass.
     pub fn encode(
@@ -156,7 +191,8 @@ impl AdaptingField {
         encoder: &mut wgpu::CommandEncoder,
         uniforms: &wgpu::BindGroup,
         timestamps: Option<(&wgpu::QuerySet, u32)>,
-        draw: impl FnOnce(&mut wgpu::RenderPass<'_>),
+        draw_illumination: impl FnOnce(&mut wgpu::RenderPass<'_>),
+        draw_picture: impl FnOnce(&mut wgpu::RenderPass<'_>),
     ) {
         let attachment = |view| {
             Some(wgpu::RenderPassColorAttachment {
@@ -189,8 +225,16 @@ impl AdaptingField {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            draw(&mut pass);
+            draw_illumination(&mut pass);
         }
+        draw_picture(&mut encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("View picture pass"),
+            color_attachments: &self.picture_views.each_ref().map(attachment),
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        }));
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Adapting field pass"),
             color_attachments: &[attachment(&self.view)],
@@ -211,15 +255,10 @@ impl AdaptingField {
         );
     }
 
-    /// Adapts the whole view to `light`, in scene light, of the colour `white`
-    /// at unit luminance, in place of the field `encode` pools.
+    /// Adapts the whole view to a 20% grey under `light`, in scene light, of the
+    /// colour `white` at unit luminance, in place of the field `encode` pools.
     pub fn encode_uniform(&self, encoder: &mut wgpu::CommandEncoder, light: f32, white: [f32; 3]) {
-        let field = [
-            light.max(game::NIGHT_SKY_LIGHT).log2(),
-            white[0],
-            white[1],
-            white[2],
-        ];
+        let field = [1.0, white[0], white[1], white[2]];
         let mut state = EyeState::settled(light).0;
         let rod_white = (0.8451 * white[1] + 0.1459 * white[2]) / 0.991;
         state[0] *= rod_white;

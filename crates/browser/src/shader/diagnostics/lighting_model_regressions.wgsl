@@ -108,6 +108,20 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
             level * LIGHTING_MODEL_ADAPTING_LIGHT * color, adaptation, input.css_position_px,
         ), 1.0);
     }
+    if LIGHTING_MODEL_REGRESSION_OUTPUT == 37u {
+        // A neutral surface of reflectance LIGHTING_MODEL_SIGNAL as the
+        // settled eye sees it, its light falling left to right from a zenith
+        // Sun's to a moonless sky's: in a view of 20% grey above, and in one
+        // as dark as open sea, returning 1%, below.
+        let css_view = scene.css_view_height_px
+            * vec2<f32>(scene.camera_and_view_m.z / scene.camera_and_view_m.w, 1.0);
+        let light = pow(NIGHT_SKY_LIGHT, input.css_position_px.x / css_view.x);
+        var adaptation = steady_adaptation(light, vec3<f32>(1.0));
+        adaptation.view_reflectance = select(1.0, 0.05, input.css_position_px.y > 0.5 * css_view.y);
+        return vec4<f32>(tone_map_exposed_color(eye_color_response(
+            vec3<f32>(LIGHTING_MODEL_SIGNAL * light), adaptation,
+        ).rgb), 1.0);
+    }
     if LIGHTING_MODEL_REGRESSION_OUTPUT == 24u {
         return diagnostic_shadow_darkness(LIGHTING_MODEL_LIGHT_HEIGHT, LIGHTING_MODEL_CLOUD_DEPTH);
     }

@@ -23,7 +23,10 @@ override VISION_INTERMEDIATE: bool = false;
 
 struct EyeAdaptation {
     white: vec3<f32>,
-    // Neural rod/cone backgrounds (cd/m²), available rod/cone pigment.
+    // Mean light the view returns, relative to a view of 20% grey.
+    view_reflectance: f32,
+    // Neural rod/cone backgrounds of a 20% grey in the light falling on the
+    // scene (cd/m²), available rod/cone pigment.
     state: vec4<f32>,
 };
 
@@ -34,7 +37,32 @@ fn settled_eye_state(light: f32, white: vec3<f32>) -> vec4<f32> {
 }
 
 fn steady_adaptation(light: f32, white: vec3<f32>) -> EyeAdaptation {
-    return EyeAdaptation(white, settled_eye_state(light, white));
+    return EyeAdaptation(white, 1.0, settled_eye_state(light, white));
+}
+
+// Backgrounds the receptors adapt to. The cones take the mean luminance of
+// the view, as CIECAM16 (CIE 248:2022) sets the adapting luminance to a
+// white's times the background's reflectance; cone sigma grows with its 2/3
+// power, so a dark view shows brighter without reaching a grey one.
+// Compromise: the rods, which adapt to what they see as well, keep to the
+// light falling on the scene, so that a moonlit sea doesn't light up the
+// unlit boats and coasts that darkness hides.
+fn viewed_background(adaptation: EyeAdaptation) -> vec2<f32> {
+    return adaptation.state.xy * vec2<f32>(1.0, adaptation.view_reflectance);
+}
+
+// Hunt's rod amplitude B_S and Pattanaik et al.'s cone pigment. Pattanaik et
+// al. keep only B_S's second term, whose rods fade faster below daylight than
+// the cones take over, so dusk would show darker than night. The first term
+// (Fairchild, Color Appearance Models, Eq.12.42) is written, as their second,
+// for the photopic-equivalent rod background. Compromise: it follows the
+// neural background, as Hunt gives no time course. Compromise: Hunt's first
+// term also multiplies the background by the stimulus relative to white, taken
+// here as 1 so that the display's inverse stays closed. A 10% grey shows within
+// about 1 level of 255 of the full form at 300 to 10,000 lux and about 3 levels
+// brighter at 0.1 lux.
+fn receptor_amplitudes(state: vec4<f32>) -> vec2<f32> {
+    return vec2<f32>(0.5 / (1.0 + 0.3 * pow(5.0 * state.x, 0.3)) + 0.5 * state.z, state.w);
 }
 
 // Pattanaik et al. (2000), Eq.2–6, https://www.cs.ucf.edu/~sumant/publications/sig00.pdf.
@@ -53,21 +81,22 @@ fn eye_sigmas(background: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(rod_sigma, cone_sigma);
 }
 
-fn eye_response(luminance: vec2<f32>, sigma: vec2<f32>, pigment: vec2<f32>) -> vec2<f32> {
+fn eye_response(luminance: vec2<f32>, sigma: vec2<f32>, amplitude: vec2<f32>) -> vec2<f32> {
     let signal = pow(max(luminance, vec2<f32>(0.0)), vec2<f32>(EYE_RESPONSE_EXPONENT));
-    return pigment * signal / (signal + pow(sigma, vec2<f32>(EYE_RESPONSE_EXPONENT)));
+    return amplitude * signal / (signal + pow(sigma, vec2<f32>(EYE_RESPONSE_EXPONENT)));
 }
 
 fn daylight_response(luminance: f32) -> f32 {
     let state = settled_eye_state(1.0, vec3<f32>(1.0));
-    return dot(eye_response(vec2<f32>(luminance), eye_sigmas(state.xy), state.zw), vec2<f32>(1.0));
+    return dot(eye_response(vec2<f32>(luminance), eye_sigmas(state.xy), receptor_amplitudes(state)), vec2<f32>(1.0));
 }
 
 fn daylight_inverse(response: f32) -> f32 {
     let state = settled_eye_state(1.0, vec3<f32>(1.0));
     let sigma = pow(eye_sigmas(state.xy), vec2<f32>(EYE_RESPONSE_EXPONENT));
-    let a = state.z + state.w - response;
-    let b = state.z * sigma.y + state.w * sigma.x - response * (sigma.x + sigma.y);
+    let amplitude = receptor_amplitudes(state);
+    let a = amplitude.x + amplitude.y - response;
+    let b = amplitude.x * sigma.y + amplitude.y * sigma.x - response * (sigma.x + sigma.y);
     let c = response * sigma.x * sigma.y;
     let root = sqrt(b*b + 4.0*a*c);
     var x = (root - b) / (2.0*a);
@@ -79,7 +108,7 @@ fn daylight_inverse(response: f32) -> f32 {
 
 fn adapted_gain(light: f32) -> f32 {
     let state = settled_eye_state(clamp(light, NIGHT_SKY_LIGHT, 1.0), vec3<f32>(1.0));
-    let response = dot(eye_response(state.xy, eye_sigmas(state.xy), state.zw), vec2<f32>(1.0));
+    let response = dot(eye_response(state.xy, eye_sigmas(state.xy), receptor_amplitudes(state)), vec2<f32>(1.0));
     return daylight_inverse(response) / state.y;
 }
 
@@ -144,13 +173,20 @@ fn eye_color_response(linear_color: vec3<f32>, adaptation: EyeAdaptation) -> vec
         return vec4<f32>(0.0);
     }
     let stimulus = SCENE_LUMINANCE_CD_M2 * vec2<f32>(dot(linear_color, ROD_RGB_WEIGHTS), luminance);
-    let sigma = eye_sigmas(adaptation.state.xy);
-    let response = eye_response(stimulus, sigma, adaptation.state.zw);
+    let sigma = eye_sigmas(viewed_background(adaptation));
+    let amplitude = receptor_amplitudes(adaptation.state);
+    let white = 5.0 * adaptation.state.xy;
+    let reference_white = dot(eye_response(white, eye_sigmas(adaptation.state.xy), amplitude), vec2<f32>(1.0));
+    // A white surface keeps the brightness its light gives it whatever else is
+    // in view, and the view sets how bright darker surfaces are against it:
+    // CIECAM16's brightness is likewise lightness against white times white's
+    // own. Foam, sails and snow beside a dark sea so stay within the display.
+    let anchor = reference_white / dot(eye_response(white, sigma, amplitude), vec2<f32>(1.0));
+    let response = anchor * eye_response(stimulus, sigma, amplitude);
     // Eq.8 and §4.3: source black/white responses retain the current neural
     // and pigment states. The virtual display uses zero black and the
     // calibrated daylight observer's white, rather than an office CRT.
-    let reference_white = dot(eye_response(5.0 * adaptation.state.xy, sigma, adaptation.state.zw), vec2<f32>(1.0));
-    let reference_black = dot(eye_response(5.0 / 32.0 * adaptation.state.xy, sigma, adaptation.state.zw), vec2<f32>(1.0));
+    let reference_black = anchor * dot(eye_response(white / 32.0, sigma, amplitude), vec2<f32>(1.0));
     let display_white = daylight_response(SCENE_LUMINANCE_CD_M2);
     var mapped_response = response.x + response.y;
     if reference_white > display_white {
@@ -178,7 +214,7 @@ fn eye_color_response(linear_color: vec3<f32>, adaptation: EyeAdaptation) -> vec
     // the inverse model's unbounded chroma near response saturation.
     let display_cone = eye_response(vec2<f32>(min(display_luminance, SCENE_LUMINANCE_CD_M2)), eye_sigmas(reference_state.xy), vec2<f32>(1.0)).y;
     let scene_cone = eye_response(stimulus, sigma, vec2<f32>(1.0)).y;
-    let scene_slope = EYE_RESPONSE_EXPONENT * adaptation.state.w * scene_cone * (1.0 - scene_cone);
+    let scene_slope = EYE_RESPONSE_EXPONENT * anchor * adaptation.state.w * scene_cone * (1.0 - scene_cone);
     let display_slope = EYE_RESPONSE_EXPONENT * reference_state.w * display_cone * (1.0 - display_cone);
     let cone_color = chromatically_adapted_color(linear_color, adaptation);
     // Eq.3 color compression in positive CAT16 receptor coordinates keeps
