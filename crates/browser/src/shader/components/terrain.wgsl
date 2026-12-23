@@ -113,18 +113,53 @@ fn maritime_temperature_scale_c(climate: SurfaceClimateSample) -> f32 {
     return 16.0 * (1.0 - smoothstep(75.0, 90.0, abs(climate.latitude_degrees)));
 }
 
+// How far water over `bed`, or ground, follows its climate's temperature, by
+// `water_temperature_anomaly_c` in crates/game/src/lib.rs.
+fn shore_share(bed: TerrainNoiseSample) -> TerrainNoiseSample {
+    return terrain_smoothstep_sample(-30.0, -10.0, bed);
+}
+
 // The share of the water left open by sea ice, which shows where it covers
 // more than half.
 fn sea_ice_open_water(
     climate: SurfaceClimateSample,
     maritime_temperature: TerrainNoiseSample,
+    bed: TerrainNoiseSample,
 ) -> TerrainNoiseSample {
     let maritime_scale = maritime_temperature_scale_c(climate);
+    let shore = shore_share(bed);
     var water_temperature: TerrainNoiseSample;
     water_temperature.value = water_temperature_c_from_climate(climate)
-        + maritime_scale * maritime_temperature.value;
-    water_temperature.gradient = maritime_scale * maritime_temperature.gradient;
+        + maritime_scale * maritime_temperature.value * (1.0 - shore.value);
+    water_temperature.gradient = maritime_scale * (
+        maritime_temperature.gradient * (1.0 - shore.value)
+            - maritime_temperature.value * shore.gradient
+    );
     return terrain_smoothstep_sample(-2.0, 0.0, water_temperature);
+}
+
+// The highest sea ice stands above mean sea level.
+const SEA_ICE_HIGHEST_M: f32 = 2.0;
+
+// The sea ice over `ground` where `open_water` leaves the water covered. Its
+// height is a gameplay solid surface standing in for sea-ice freeboard, above
+// every tide, and on a shore the ice reaches up to that height, standing in
+// for the ice foot that tides and spray build.
+fn sea_ice_sample(ground: TerrainSample, open_water: TerrainNoiseSample) -> TerrainSample {
+    var surface = ground;
+    let cover = 1.0 - open_water.value;
+    let height_m = SEA_ICE_HIGHEST_M - 1.75 * open_water.value;
+    if cover <= 0.5 || ground.elevation_m >= height_m {
+        return surface;
+    }
+    surface.elevation_m = height_m;
+    surface.gradient = -1.75 * open_water.gradient;
+    surface.unresolved_gradient = vec2<f32>(0.0);
+    surface.unresolved_slope_variance = 0.0;
+    surface.ice_amount = smoothstep(0.5, 0.65, cover);
+    surface.water_ice_amount = cover;
+    surface.bedrock_elevation_m = ground.elevation_m;
+    return surface;
 }
 
 fn solid_ice_sample(
@@ -133,54 +168,49 @@ fn solid_ice_sample(
     climate: SurfaceClimateSample,
     position_m: vec2<f32>,
 ) -> TerrainSample {
+    var ground = land_ice_sample(terrain, climate, position_m);
+    ground.maritime_temperature_anomaly_c =
+        maritime_temperature_scale_c(climate) * maritime_temperature.value;
+    let bed = TerrainNoiseSample(terrain.elevation_m, terrain.gradient);
+    return sea_ice_sample(ground, sea_ice_open_water(climate, maritime_temperature, bed));
+}
+
+// Ground with its glaciers, by `glacier_cover` and
+// `solid_surface_elevation_from_bedrock_m` in crates/game/src/lib.rs.
+fn land_ice_sample(
+    terrain: TerrainSample,
+    climate: SurfaceClimateSample,
+    position_m: vec2<f32>,
+) -> TerrainSample {
     var surface = terrain;
-    let maritime_scale = maritime_temperature_scale_c(climate);
-    surface.maritime_temperature_anomaly_c = maritime_scale * maritime_temperature.value;
     var bedrock: TerrainNoiseSample;
     bedrock.value = terrain.elevation_m;
     bedrock.gradient = terrain.gradient;
-    if bedrock.value < 0.0 {
-        let open_water = sea_ice_open_water(climate, maritime_temperature);
-        let cover = 1.0 - open_water.value;
-        if cover <= 0.5 {
-            return surface;
-        }
-        // A gameplay solid-surface height standing in for sea-ice freeboard.
-        surface.elevation_m = 0.25 + 1.75 * cover;
-        surface.gradient = -1.75 * open_water.gradient;
-        surface.unresolved_gradient = vec2<f32>(0.0);
-        surface.unresolved_slope_variance = 0.0;
-        surface.ice_amount = smoothstep(0.5, 0.65, cover);
-        surface.water_ice_amount = cover;
-        surface.bedrock_elevation_m = bedrock.value;
-        return surface;
-    }
-    var positive_bedrock: TerrainNoiseSample;
-    positive_bedrock.value = max(bedrock.value, 0.0);
-    positive_bedrock.gradient = select(vec2<f32>(0.0), bedrock.gradient, bedrock.value > 0.0);
-    var annual_temperature: TerrainNoiseSample;
-    annual_temperature.value = climate.annual_mean_air_temperature_c
-        - 0.0065 * positive_bedrock.value;
-    annual_temperature.gradient = vec2<f32>(
+    var warm_season_temperature: TerrainNoiseSample;
+    warm_season_temperature.value = climate.annual_mean_air_temperature_c
+        + 0.5 * climate.seasonal_temperature_range_c
+        - 0.0065 * bedrock.value;
+    warm_season_temperature.gradient = vec2<f32>(
         0.0,
-        climate_latitude_curve_gradient_y_per_m_at(CLIMATE_ANNUAL_MEAN_C, position_m),
+        climate_latitude_curve_gradient_y_per_m_at(CLIMATE_ANNUAL_MEAN_C, position_m)
+            + 0.5 * climate_latitude_curve_gradient_y_per_m_at(CLIMATE_SEASONAL_RANGE_C, position_m),
     )
-        - 0.0065 * positive_bedrock.gradient;
-    // Far below the 3 °C onset of autumn colour, which texels of the baked
-    // surface with land ice give up for its detail.
-    if annual_temperature.value >= -8.0 {
+        - 0.0065 * bedrock.gradient;
+    // Where the warmest season stays below 3 °C the annual mean lies far below
+    // the 3 °C onset of autumn colour, which texels of the baked surface with
+    // land ice give up for its detail.
+    if bedrock.value < 0.0 || warm_season_temperature.value >= 3.0 {
         return surface;
     }
-    // The annual-mean threshold stands in for glacier mass balance.
-    let warm = terrain_smoothstep_sample(-12.0, -8.0, annual_temperature);
+    let warm = terrain_smoothstep_sample(-1.0, 3.0, warm_season_temperature);
     var cold: TerrainNoiseSample;
     cold.value = 1.0 - warm.value;
     cold.gradient = -warm.gradient;
     let amount = cold.value;
     let amount_gradient = cold.gradient;
     // The 20 m and 4 m heights are gameplay surfaces standing in for glacier thickness.
-    let broad_surface = 20.0 * cold.value + 0.25 * positive_bedrock.value;
-    let broad_gradient = 20.0 * cold.gradient + 0.25 * positive_bedrock.gradient;
+    let broad_surface = 20.0 * cold.value + 0.25 * bedrock.value;
+    let broad_gradient = 20.0 * cold.gradient + 0.25 * bedrock.gradient;
     let local_surface = bedrock.value + 4.0 * cold.value;
     let local_gradient = bedrock.gradient + 4.0 * cold.gradient;
     let ice_surface = max(broad_surface, local_surface);

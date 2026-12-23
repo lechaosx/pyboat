@@ -98,13 +98,13 @@ fn baked_surface_values_at(position_m: vec2<f32>, spacing_m: f32) -> BakedSurfac
     // a neighbouring texel's bilinear stencil.
     let reach_m = 2.0 * length(bedrock.gradient) * spacing_m;
     let composed = bedrock.elevation_m + reach_m > -3.0 - baked_bed_reach_m();
-    // Land ice follows annual climate; sea ice follows the season, per pixel.
-    // Land ice covers ground above sea level; the tidal strip and the bed
-    // beneath water keep their ground.
+    // Glaciers follow the yearly climate; sea ice follows the season, per
+    // pixel. Glaciers cover ground above sea level; the bed beneath water keeps
+    // its ground.
     let above_sea = bedrock.elevation_m >= 0.0;
     var iced = bedrock;
     if above_sea || EVALUATE_ALL_BRANCHES {
-        iced = solid_ice_sample(bedrock, bedrock.cluster, climate, position_m);
+        iced = land_ice_sample(bedrock, climate, position_m);
     }
     var terrain = bedrock;
     if above_sea {
@@ -133,7 +133,10 @@ fn baked_surface_values_at(position_m: vec2<f32>, spacing_m: f32) -> BakedSurfac
             + 1.7 * 180.0 * scene.inverse_world_size_m.y
     );
     let freezes = coldest_water_c - reach_c < -1.0;
-    let holds_sea_ice = freezes || EVALUATE_ALL_BRANCHES;
+    // Shallow water freezes without the anomaly, which is otherwise warm there.
+    let shore_freezes = bedrock.elevation_m + reach_m > -30.0
+        && coldest_water_c - maritime_scale * max(bedrock.cluster.value, 0.0) - reach_c < -1.0;
+    let holds_sea_ice = freezes || shore_freezes || EVALUATE_ALL_BRANCHES;
     let ice_amount = select(0.0, clamp(iced.ice_amount, 0.0, 1.0), above_sea);
     let holds_land_ice = (ice_amount > 0.0 || EVALUATE_ALL_BRANCHES) && landscape_visibility.z > 0.0;
     var ice_micro = TerrainNoiseSample(0.0, vec2<f32>(0.0));
@@ -286,7 +289,7 @@ fn generate_baked_surface(@builtin(global_invocation_id) invocation_id: vec3<u32
     textureStore(baked_color_output, texel.slot, layer + 1u, detail_or_kelp);
     // Texels whose land ice amount stores as nonzero hold its detail in place
     // of the autumn colour change, which they give up: land ice forms only
-    // 11 °C colder in annual mean than autumn colour shows.
+    // far colder in annual mean than autumn colour shows.
     var seasonal_or_ice = values.autumn_color + 0.5;
     if values.land_ice_amount >= 0.5 / 255.0 {
         seasonal_or_ice = vec3<f32>(

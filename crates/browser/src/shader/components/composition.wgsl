@@ -1389,7 +1389,11 @@ fn regional_ground_albedo(
         water_temperature_c_from_climate(climate)
             + maritime_temperature_scale_c(climate) * cluster,
     );
-    let land_ice = 1.0 - smoothstep(-12.0, -8.0, climate.annual_mean_air_temperature_c);
+    let land_ice = 1.0 - smoothstep(
+        -1.0,
+        3.0,
+        climate.annual_mean_air_temperature_c + 0.5 * climate.seasonal_temperature_range_c,
+    );
     var snow = 0.0;
     if land > 0.0 || EVALUATE_ALL_BRANCHES {
         snow = seasonal_snow_cover_from_fields(

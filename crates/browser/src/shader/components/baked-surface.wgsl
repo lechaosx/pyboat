@@ -300,7 +300,11 @@ fn scene_surface_at(
     var open_water = TerrainNoiseSample(1.0, vec2<f32>(0.0));
     if offshore || EVALUATE_ALL_BRANCHES {
         cluster = terrain_broad_noise(TERRAIN_CLUSTER_NOISE, position_m, circle_position);
-        open_water = sea_ice_open_water(climate, cluster);
+        open_water = sea_ice_open_water(
+            climate,
+            cluster,
+            TerrainNoiseSample(-bed_depth_m, vec2<f32>(0.0)),
+        );
     }
     if offshore && bed_depth_m > baked_bed_reach_m() && 1.0 - open_water.value <= 0.5 {
         var bed: TerrainSample;
@@ -337,21 +341,19 @@ fn scene_surface_at(
     let baked_height = baked_height_at(cell);
     let baked_elevation = baked_height.elevation;
     var elevation = baked_elevation;
-    // Sea ice forms on submerged bedrock, as in `solid_ice_sample`.
+    // Sea ice, as in `sea_ice_sample`.
     var water_ice_amount = 0.0;
-    let submerged = elevation.value < 0.0;
-    if submerged || EVALUATE_ALL_BRANCHES {
+    let below_ice = elevation.value < SEA_ICE_HIGHEST_M;
+    if below_ice || EVALUATE_ALL_BRANCHES {
         if !offshore && !EVALUATE_ALL_BRANCHES {
             cluster = terrain_broad_noise(TERRAIN_CLUSTER_NOISE, position_m, circle_position);
-            open_water = sea_ice_open_water(climate, cluster);
         }
+        open_water = sea_ice_open_water(climate, cluster, baked_elevation);
         let cover = 1.0 - open_water.value;
-        if submerged && cover > 0.5 {
+        let height_m = SEA_ICE_HIGHEST_M - 1.75 * open_water.value;
+        if cover > 0.5 && elevation.value < height_m {
             water_ice_amount = cover;
-            elevation = TerrainNoiseSample(
-                0.25 + 1.75 * cover,
-                -1.75 * open_water.gradient,
-            );
+            elevation = TerrainNoiseSample(height_m, -1.75 * open_water.gradient);
         }
     }
     let sea_ice = water_ice_amount > 0.0;

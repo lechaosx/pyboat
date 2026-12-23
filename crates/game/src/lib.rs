@@ -1518,7 +1518,7 @@ pub fn procedural_ground_elevation_m(
         world_geometry,
         match_seed,
         position_m,
-        climate.annual_mean_air_temperature_c,
+        warm_season_air_temperature_c(climate),
         seasonal_water_temperature_c(climate, celestial),
     )
 }
@@ -1574,11 +1574,7 @@ pub fn climate_surface(
     let snow_before_melt = persistent_snow + fresh_snow * (1.0 - persistent_snow);
     let melt = smoothstep_range(0.0, 6.0, f64::from(air_temperature_at_elevation_c)) as f32;
     let seasonal_snow_cover = snow_before_melt * (1.0 - 0.75 * melt);
-    let annual_temperature_at_elevation_c =
-        climate.annual_mean_air_temperature_c - 0.0065 * elevation_m.max(0.0);
-    // The annual-mean threshold stands in for glacier mass balance.
-    let solid_ice_cover =
-        1.0 - smoothstep_range(-12.0, -8.0, f64::from(annual_temperature_at_elevation_c)) as f32;
+    let solid_ice_cover = glacier_cover(elevation_m, warm_season_air_temperature_c(climate));
     let polar_ice_closure = water_ice_cover(elevation_m, water_temperature_c);
 
     SurfaceClimate {
@@ -2528,10 +2524,10 @@ fn world_environment_and_hull_fit(
         terrain_elevation_m,
     );
     let effective_water_temperature_c =
-        seasonal_water_temperature_c(climate, celestial) + terrain.maritime_temperature_anomaly_c;
+        seasonal_water_temperature_c(climate, celestial) + terrain.water_temperature_anomaly_c();
     let solid_surface_elevation_m = solid_surface_elevation_from_bedrock_m(
         terrain_elevation_m,
-        climate.annual_mean_air_temperature_c,
+        warm_season_air_temperature_c(climate),
         effective_water_temperature_c,
     );
     surface_climate.polar_ice_closure =
@@ -3514,6 +3510,21 @@ struct TerrainSurfaceCauses {
     maritime_temperature_anomaly_c: f32,
 }
 
+impl TerrainSurfaceCauses {
+    /// How far the water departs from its climate's temperature. Shallow water
+    /// mixes to its bed and holds little heat, so it follows the climate, and
+    /// polar shores grow the winter's fast ice, while the deep water around
+    /// their islands stays open. Observed fast ice reaches 20 to 30 m of water,
+    /// where its ridges stand on the bed (Mahoney et al. 2007, J. Geophys. Res.
+    /// 112, C02001).
+    /// `shore_share` in `crates/browser/src/shader/components/terrain.wgsl`
+    /// mirrors it.
+    fn water_temperature_anomaly_c(self) -> f32 {
+        let shore = smoothstep_range(-30.0, -10.0, f64::from(self.elevation_m)) as f32;
+        self.maritime_temperature_anomaly_c * (1.0 - shore)
+    }
+}
+
 fn procedural_terrain_surface_causes(
     world_geometry: WorldGeometry,
     match_seed: u64,
@@ -3978,39 +3989,61 @@ pub fn procedural_solid_surface_elevation_m(
     world_geometry: WorldGeometry,
     match_seed: u64,
     position_m: Vector,
-    annual_mean_air_temperature_c: f32,
+    warm_season_air_temperature_c: f32,
     water_temperature_c: f32,
 ) -> f32 {
     let terrain = procedural_terrain_surface_causes(world_geometry, match_seed, position_m);
     solid_surface_elevation_from_bedrock_m(
         terrain.elevation_m,
-        annual_mean_air_temperature_c,
-        water_temperature_c + terrain.maritime_temperature_anomaly_c,
+        warm_season_air_temperature_c,
+        water_temperature_c + terrain.water_temperature_anomaly_c(),
     )
+}
+
+/// The land air's mean temperature at sea level in its warmest season.
+fn warm_season_air_temperature_c(climate: ClimateConditions) -> f32 {
+    climate.annual_mean_air_temperature_c + 0.5 * climate.seasonal_temperature_range_c
+}
+
+/// The share of glacier ice the ground carries all year. Glaciers last where
+/// the snow of a year outlives its summer: at their equilibrium line, glaciers
+/// around the world have a summer air temperature that rises with their
+/// precipitation (Ohmura, Kasser and Funk 1992, J. Glaciol. 38), near 1 °C at
+/// 1 m of water a year. So at low polar coasts snow and sea ice come and go,
+/// while higher ground stays glaciated: the line stands 750 m high at 75°,
+/// about 250 m at 78° and at sea level from about 80°.
+/// Compromises: one precipitation serves every coast, and ice does not flow
+/// below its line, so no glacier reaches the sea from warmer high ground.
+/// Keep this synchronized with `land_ice_sample` in
+/// `crates/browser/src/shader/components/terrain.wgsl`.
+fn glacier_cover(elevation_m: f32, warm_season_air_temperature_c: f32) -> f32 {
+    let temperature_c = warm_season_air_temperature_c - 0.0065 * elevation_m.max(0.0);
+    1.0 - smoothstep_range(-1.0, 3.0, f64::from(temperature_c)) as f32
 }
 
 fn solid_surface_elevation_from_bedrock_m(
     bedrock_elevation_m: f32,
-    annual_mean_air_temperature_c: f32,
+    warm_season_air_temperature_c: f32,
     effective_water_temperature_c: f32,
 ) -> f32 {
-    let annual_temperature_c =
-        annual_mean_air_temperature_c - 0.0065 * bedrock_elevation_m.max(0.0);
-    // The annual-mean threshold stands in for glacier mass balance.
-    let cold = 1.0 - smoothstep_range(-12.0, -8.0, f64::from(annual_temperature_c)) as f32;
-    if bedrock_elevation_m < 0.0 {
-        let cover = water_ice_cover(bedrock_elevation_m, effective_water_temperature_c);
-        return if cover > 0.5 {
-            // A gameplay solid-surface height standing in for sea-ice freeboard.
-            0.25 + 1.75 * cover
-        } else {
-            bedrock_elevation_m
-        };
+    let ground_m = if bedrock_elevation_m < 0.0 {
+        bedrock_elevation_m
+    } else {
+        let cold = glacier_cover(bedrock_elevation_m, warm_season_air_temperature_c);
+        // The 20 m and 4 m heights are gameplay surfaces standing in for glacier thickness.
+        let ice_surface_m =
+            (20.0 * cold + 0.25 * bedrock_elevation_m).max(bedrock_elevation_m + 4.0 * cold);
+        bedrock_elevation_m.max(bedrock_elevation_m + cold * (ice_surface_m - bedrock_elevation_m))
+    };
+    let cover = water_freezing_potential(effective_water_temperature_c);
+    if cover > 0.5 {
+        // A gameplay solid-surface height standing in for sea-ice freeboard,
+        // above every tide. On a shore the ice reaches up to that height,
+        // standing in for the ice foot that tides and spray build.
+        ground_m.max(0.25 + 1.75 * cover)
+    } else {
+        ground_m
     }
-    // The 20 m and 4 m heights are gameplay surfaces standing in for glacier thickness.
-    let ice_surface_m =
-        (20.0 * cold + 0.25 * bedrock_elevation_m.max(0.0)).max(bedrock_elevation_m + 4.0 * cold);
-    bedrock_elevation_m.max(bedrock_elevation_m + cold * (ice_surface_m - bedrock_elevation_m))
 }
 
 pub fn procedural_cloud_cover(
