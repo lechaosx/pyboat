@@ -476,6 +476,56 @@ fn ground_is_wet_wherever_the_deck_rains() {
     );
 }
 
+/// The game reads the deck's rain from its environment grid, and rain wets the
+/// ground there as much as evaluating the rain at each pixel does.
+#[test]
+fn the_games_grid_carries_the_decks_rain_to_the_ground() {
+    let render = |diagnostic| {
+        capture_at_clocks(
+            diagnostic,
+            &[
+                "--diagnostic",
+                diagnostic,
+                "--camera-x",
+                "-16690",
+                "--camera-y",
+                "-10200",
+                "--view-height",
+                "60",
+                "--width",
+                "192",
+                "--height",
+                "108",
+                "--cloud-shadows",
+                "0",
+            ],
+            &[1_313_317.0],
+        )
+        .remove(0)
+    };
+    // Around noon rain alone wets this bare hill, and only in part.
+    for pixel in render("lighting_weather_wetness").as_chunks::<4>().0 {
+        assert!(
+            pixel[0] == pixel[1] && (128..255).contains(&pixel[0]),
+            "{pixel:?}"
+        );
+    }
+    let light = |image: Vec<u8>| -> f64 {
+        image
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|pixel| srgb_channel_to_linear(pixel[1]))
+            .sum()
+    };
+    let (game, direct) = (light(render("scene")), light(render("scene_direct")));
+    assert!(
+        (game / direct - 1.0).abs() < 0.03,
+        "the game's wet ground shines {} times the direct one",
+        game / direct,
+    );
+}
+
 /// The present weather wets bare ground in fog and under a thick deck, but
 /// not under clear dry air nor below freezing.
 #[test]
