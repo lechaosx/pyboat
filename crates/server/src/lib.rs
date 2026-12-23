@@ -9,7 +9,8 @@ use std::{
 };
 
 use game::{
-    dinghy_parameters, procedural_match_environment, procedural_world_environment, sailor_targets,
+    broad_landform_elevation_m, dinghy_parameters, procedural_match_environment,
+    procedural_world_environment, sailor_targets,
 };
 use protocol::{
     BoatSnapshot, ClientMessage, PlayerSummary, ServerMessage, decode_client_message,
@@ -285,6 +286,80 @@ impl Player {
     }
 }
 
+/// The significant height from which the WMO's scale calls a sea rough, and which
+/// a fresh breeze, Beaufort 5, raises in the open. The waves decide rather than
+/// the wind, which land shelters at the start but not beyond it.
+const ROUGH_SEA_M: f32 = 2.5;
+
+fn significant_wave_height_m(
+    world_geometry: WorldGeometry,
+    match_seed: u64,
+    tick: u64,
+    position_m: Vector,
+) -> f32 {
+    procedural_world_environment(world_geometry, match_seed, tick, position_m.as_vec2())
+        .ocean
+        .significant_wave_height_m
+}
+
+/// Where a match without boats begins at `tick`: off an island's shelf, where
+/// its tidal stream runs, a few minutes' sail from land, and in deep water with
+/// room for a fleet. At least half the horizon is open sea, so it is no closed
+/// bay. It is the nearest such place to the middle of the map whose sea is not
+/// rough, or the calmest one if all are. The search stops at 45° of latitude,
+/// short of the sea ice.
+fn match_start_m(world_geometry: WorldGeometry, match_seed: u64, tick: u64) -> Vector {
+    let mut calmest: Option<(f32, Vector)> = None;
+    let bearings =
+        || (0..16).map(|index| Vector::from_angle(std::f64::consts::TAU / 16.0 * f64::from(index)));
+    for candidate in 0.. {
+        // Golden-angle spiral, one candidate per 150 m disc.
+        let radius_m = 150.0 * f64::from(candidate).sqrt();
+        if radius_m > world_geometry.height_m() / 4.0 {
+            break;
+        }
+        let candidate_m =
+            Vector::from_angle(2.399_963_229_728_653 * f64::from(candidate)) * radius_m;
+        let landform_m = |bearing: Vector, distance_m: f64| {
+            broad_landform_elevation_m(
+                world_geometry,
+                match_seed,
+                (candidate_m + bearing * distance_m).as_vec2(),
+            )
+        };
+        // The broad landform 5 m down has a bed of about 14 m, deeper than any
+        // reef on it rises, and 16 m down one of about 1000 m.
+        if !(-16.0..-5.0).contains(&landform_m(Vector::X, 0.0))
+            || bearings().any(|bearing| landform_m(bearing, 100.0) > -5.0)
+        {
+            continue;
+        }
+        let land_at = |bearing: Vector, hundreds_m: i32| {
+            landform_m(bearing, 100.0 * f64::from(hundreds_m)) > 0.0
+        };
+        let nearest_land =
+            (2..=5).find(|&distance| bearings().any(|bearing| land_at(bearing, distance)));
+        if !matches!(nearest_land, Some(3..)) {
+            continue;
+        }
+        let open_bearings = bearings()
+            .filter(|&bearing| !(3..=15).any(|distance| land_at(bearing, distance)))
+            .count();
+        if open_bearings < 8 {
+            continue;
+        }
+        let wave_height_m =
+            significant_wave_height_m(world_geometry, match_seed, tick, candidate_m);
+        if wave_height_m < ROUGH_SEA_M {
+            return candidate_m;
+        }
+        if calmest.is_none_or(|(lowest_m, _)| wave_height_m < lowest_m) {
+            calmest = Some((wave_height_m, candidate_m));
+        }
+    }
+    calmest.map_or(Vector::ZERO, |(_, start_m)| start_m)
+}
+
 struct GameMatch {
     parameters: BoatParameters,
     simulation: SharedSimulation,
@@ -295,7 +370,8 @@ struct GameMatch {
     impacts: Vec<protocol::HullImpact>,
     match_seed: u64,
     world_geometry: WorldGeometry,
-    spawn_origin_m: Option<Vector>,
+    /// Where the next boat starts when the match has none.
+    start_m: Vector,
     tick: u64,
 }
 
@@ -315,7 +391,7 @@ impl GameMatch {
             impacts: Vec::new(),
             match_seed,
             world_geometry,
-            spawn_origin_m: None,
+            start_m: match_start_m(world_geometry, match_seed, 0),
             tick: 0,
         }
     }
@@ -336,6 +412,18 @@ impl GameMatch {
     }
 
     fn add_player(&mut self, player_id: String, player_number: u64) {
+        // The search can take longer than a tick, so the last start is kept while
+        // its sea isn't rough.
+        if self.players.is_empty()
+            && significant_wave_height_m(
+                self.world_geometry,
+                self.match_seed,
+                self.tick,
+                self.start_m,
+            ) >= ROUGH_SEA_M
+        {
+            self.start_m = match_start_m(self.world_geometry, self.match_seed, self.tick);
+        }
         let world_geometry = self.world_geometry;
         let distance_m = |from_m: Vector, to_m: Vector| {
             Vector::from(world_geometry.minimum_image_displacement_m((to_m - from_m).into()))
@@ -367,8 +455,7 @@ impl GameMatch {
         // live, so stragglers out of sight neither move nor widen the fleet.
         let fleet_centre_m = medoid_m(&live_boats_m)
             .or_else(|| medoid_m(&boats_m))
-            .or(self.spawn_origin_m)
-            .unwrap_or(Vector::ZERO);
+            .unwrap_or(self.start_m);
         let mut frontier_m = vec![fleet_centre_m];
         let mut outside_m = boats_m.clone();
         let mut fleet_radius_m = None;
@@ -432,7 +519,6 @@ impl GameMatch {
             }
             radius_m = radius_m.max(minimum_radius_m) + SPAWN_CLEARANCE_M;
         };
-        self.spawn_origin_m.get_or_insert(position_m);
         let wind = procedural_world_environment(
             self.world_geometry,
             self.match_seed,
@@ -692,7 +778,7 @@ impl GameMatch {
                     .then_with(|| first.id.cmp(&second.id))
             })
             .map(|(index, _)| self.simulation.motion(index).position_m)
-            .unwrap_or_else(|| self.spawn_origin_m.unwrap_or(Vector::ZERO))
+            .unwrap_or(self.start_m)
     }
 
     fn snapshot_for(&self, player_id: &str, visible_boats: &[usize]) -> ServerMessage {
@@ -1194,6 +1280,7 @@ fn new_match_seed() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use game::procedural_terrain_elevation_m;
 
     fn game_match_with_boats(world_geometry: WorldGeometry, positions_m: &[Vector]) -> GameMatch {
         let parameters = dinghy_parameters();
@@ -1237,7 +1324,7 @@ mod tests {
             impacts: Vec::new(),
             match_seed: 42,
             world_geometry,
-            spawn_origin_m: None,
+            start_m: Vector::ZERO,
             tick: 0,
         }
     }
@@ -1300,7 +1387,7 @@ mod tests {
             impacts: Vec::new(),
             match_seed: 42,
             world_geometry,
-            spawn_origin_m: None,
+            start_m: Vector::ZERO,
             tick: 0,
         };
         let mut maximum_impulse_n_s = 0.0_f64;
@@ -1469,15 +1556,32 @@ mod tests {
 
     #[test]
     fn new_players_spawn_safely_clear_of_the_fleet_downwind_at_rest_in_the_water() {
-        // Seed 37's first spawns lie in water that its significant trough
-        // leaves shallower than the minimum.
-        for seed in [42, 37] {
-            let mut game_match = GameMatch::new(seed);
+        let world = WorldGeometry::default();
+        // Water that its significant trough leaves shallower than the minimum.
+        let start_m = GameMatch::new(42).start_m;
+        let shallow_m = (0..3_200)
+            .map(|index| {
+                let bearing_rad = std::f64::consts::TAU * f64::from(index % 32) / 32.0;
+                start_m + 10.0 * f64::from(index / 32) * Vector::from_angle(bearing_rad)
+            })
+            .find(|position_m| {
+                let sample = procedural_world_environment(world, 42, 0, position_m.as_vec2());
+                let trough_depth_m = sample.environment.water_depth_m
+                    - f64::from(sample.ocean.significant_wave_height_m);
+                sample.environment.water_depth_m > MINIMUM_SPAWN_WATER_DEPTH_M + 0.2
+                    && trough_depth_m < MINIMUM_SPAWN_WATER_DEPTH_M - 0.2
+            })
+            .unwrap();
+        for (start, mut game_match) in [
+            ("the match's start", GameMatch::new(42)),
+            ("shallow water", game_match_with_boats(world, &[shallow_m])),
+        ] {
             for player_number in 1..=5 {
-                game_match.add_player(format!("player-{player_number}"), player_number);
+                let new_boat = game_match.players.len();
+                game_match.add_player(format!("new-{player_number}"), player_number);
 
-                let spawned = game_match.simulation.motion(player_number as usize - 1);
-                for boat in 0..player_number as usize - 1 {
+                let spawned = game_match.simulation.motion(new_boat);
+                for boat in 0..new_boat {
                     assert!(
                         (spawned.position_m - game_match.simulation.motion(boat).position_m)
                             .length()
@@ -1494,7 +1598,7 @@ mod tests {
                     - f64::from(sample.ocean.significant_wave_height_m);
                 assert!(
                     trough_depth_m >= MINIMUM_SPAWN_WATER_DEPTH_M,
-                    "seed {seed}, player {player_number}: {trough_depth_m} m deep under a significant trough"
+                    "{start}, player {player_number}: {trough_depth_m} m deep under a significant trough"
                 );
                 let forward = Vector::new(spawned.angle_rad.cos(), spawned.angle_rad.sin());
                 assert!(
@@ -1512,7 +1616,7 @@ mod tests {
                 .true_water_velocity_m_s;
                 assert!(
                     (spawned.velocity_m_s - water_velocity_m_s).length() < 1.0e-12,
-                    "seed {seed}, player {player_number}: {:?} against {water_velocity_m_s:?}",
+                    "{start}, player {player_number}: {:?} against {water_velocity_m_s:?}",
                     spawned.velocity_m_s,
                 );
             }
@@ -1540,6 +1644,56 @@ mod tests {
             game_match.simulation.motion(1).position_m,
             other_match.simulation.motion(1).position_m,
         );
+    }
+
+    /// Whatever the seed and hour, an empty match starts off an island: a few
+    /// hundred metres from land, in water deep enough all round for a fleet,
+    /// with a way out to sea and no rough sea.
+    #[test]
+    fn matches_start_in_calm_deep_water_near_land() {
+        let world = WorldGeometry::default();
+        for seed in 0..12_u64 {
+            let tick = seed * 730 * 3_600 * TICKS_PER_SECOND;
+            let mut game_match = GameMatch::new(seed);
+            game_match.tick = tick;
+            game_match.add_player("player-1".to_owned(), 1);
+            let start_m = game_match.simulation.motion(0).position_m;
+            let around = |distance_m: f64| {
+                (0..32).map(move |index| {
+                    let bearing_rad = std::f64::consts::TAU * f64::from(index) / 32.0;
+                    (start_m + distance_m * Vector::from_angle(bearing_rad)).as_vec2()
+                })
+            };
+            let ashore = |position_m| procedural_terrain_elevation_m(world, seed, position_m) > 0.0;
+            let nearest_land_m = (1..=40)
+                .map(|step| 25.0 * f64::from(step))
+                .find(|&distance_m| around(distance_m).any(ashore));
+            assert!(
+                nearest_land_m.is_some_and(|distance_m| (150.0..=700.0).contains(&distance_m)),
+                "seed {seed}: land {nearest_land_m:?} m from {start_m:?}"
+            );
+            for position_m in around(60.0) {
+                let sample = procedural_world_environment(world, seed, tick, position_m);
+                assert!(
+                    sample.environment.water_depth_m
+                        > 3.0 + f64::from(sample.ocean.significant_wave_height_m),
+                    "seed {seed}: {} m deep at {position_m:?}",
+                    sample.environment.water_depth_m
+                );
+            }
+            let wave_height_m = significant_wave_height_m(world, seed, tick, start_m);
+            assert!(
+                wave_height_m < 2.5,
+                "seed {seed}: {wave_height_m} m of waves"
+            );
+            let ways_out = (0..32)
+                .filter(|&bearing| {
+                    !(1..=30)
+                        .any(|step| ashore(around(50.0 * f64::from(step)).nth(bearing).unwrap()))
+                })
+                .count();
+            assert!(ways_out >= 8, "seed {seed}: {ways_out} of 32 bearings open");
+        }
     }
 
     #[test]
@@ -1613,7 +1767,7 @@ mod tests {
             .map(|boat| first.simulation.motion(0).position_m + Vector::new(5.0 * boat as f64, 0.0))
             .collect();
         let mut game_match = game_match_with_boats(WorldGeometry::default(), &wrecks_m);
-        game_match.spawn_origin_m = Some(wrecks_m[0] + Vector::new(0.0, 3_000.0));
+        game_match.start_m = wrecks_m[0] + Vector::new(0.0, 3_000.0);
         for player in &mut game_match.players {
             player.make_wreck(0);
         }
