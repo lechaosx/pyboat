@@ -148,7 +148,9 @@ pub fn sample_stick_replay(
         "stick_partial_up_left" => [0.0, 0.0, -0.75, 0.5],
         "keyboard_left" => [0.0, 1.0, 0.0, 0.0],
         "keyboard_full_ahead_left" => [1.0, 1.0, 0.0, 0.0],
-        "keyboard_ahead_then_astern_at_10s" => [1.0, 0.0, 0.0, 0.0],
+        "keyboard_ahead_then_astern_at_10s" | "keyboard_ahead_then_let_go_at_10s" => {
+            [1.0, 0.0, 0.0, 0.0]
+        }
         _ => return Err(JsError::new("Unknown replay input")),
     };
     let geometry = WorldGeometry::default();
@@ -173,8 +175,14 @@ pub fn sample_stick_replay(
     let mut previous_angle = start.angle_rad;
     let mut yaw = 0.0;
     for step in 0..=STEPS {
-        if input_name == "keyboard_ahead_then_astern_at_10s" && step == 10 * TICKS_PER_SECOND {
-            boat.set_player_input([-1.0, 0.0, 0.0, 0.0]);
+        if step == 10 * TICKS_PER_SECOND {
+            match input_name {
+                "keyboard_ahead_then_astern_at_10s" => {
+                    boat.set_player_input([-1.0, 0.0, 0.0, 0.0]);
+                }
+                "keyboard_ahead_then_let_go_at_10s" => boat.set_player_input([0.0; 4]),
+                _ => {}
+            }
         }
         let motion = boat.motion();
         yaw += (motion.angle_rad - previous_angle + PI).rem_euclid(TAU) - PI;

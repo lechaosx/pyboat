@@ -76,7 +76,7 @@ export class DrivingBoat {
       <div class="field"><label for="boat-sailor">Steering</label><select id="boat-sailor" aria-describedby="boat-policy-help"></select></div>
       <p id="boat-policy-help" class="hint"></p>
       <details><summary>Set each part yourself</summary><div id="boat-controls"></div></details>
-      <p><a href="./controller-lab/">Compare ways of steering</a></p>`;
+      <button id="compare-open" type="button">Compare two ways of steering</button>`;
     this.readout = this.element.querySelector<HTMLElement>("#boat-readout")!;
     this.message = this.element.querySelector<HTMLElement>("#boat-message")!;
     this.sailor = this.element.querySelector<HTMLSelectElement>("#boat-sailor")!;

@@ -1,4 +1,5 @@
 import { isTyping, type DrivingBoat } from "./boat";
+import { Comparison } from "./comparison";
 import { mapGroups } from "./diagnostics";
 import { droneCameraShowing, droneViewHeightLimitsM, droneViewHeightM, type DroneCamera } from "./drone-camera";
 import { lookDifferences, lookOf, presetOf, type DetailPresets, type Look } from "./link";
@@ -397,13 +398,32 @@ export class Panel {
 
   private buildLayout(): void {
     const panel = element("#panel");
+    const comparison = new Comparison(this.host.boat);
+    this.syncs.push(() => comparison.follow());
+    // The keyboard's focus would fall back to the page with the button it was on.
+    const opener = element("#compare-open");
+    opener.addEventListener("click", () => {
+      openTab(undefined);
+      comparison.open();
+      if (!usingPointer && !opener.checkVisibility()) element("#compare-a").focus();
+    });
+    element("#compare-close").addEventListener("click", () => {
+      if (!usingPointer) [opener, sailTab].find((button) => button.checkVisibility())?.focus();
+    });
+    const asked = new URLSearchParams(location.search).get("compare");
+    if (asked === "replay" || asked === "forces") comparison.open(asked);
     const tabs = [...document.querySelectorAll<HTMLButtonElement>("#tabs button")];
+    const sailTab = tabs.find(({ value }) => value === "sail")!;
+    const openTab = (name: string | undefined) => {
+      if (name) panel.dataset["tab"] = name;
+      else delete panel.dataset["tab"];
+      for (const tab of tabs) tab.setAttribute("aria-pressed", String(tab.value === name));
+    };
     for (const tab of tabs) {
       tab.setAttribute("aria-pressed", "false");
       tab.addEventListener("click", () => {
-        if (panel.dataset["tab"] === tab.value) delete panel.dataset["tab"];
-        else panel.dataset["tab"] = tab.value;
-        for (const other of tabs) other.setAttribute("aria-pressed", String(other.value === panel.dataset["tab"]));
+        comparison.close();
+        openTab(panel.dataset["tab"] === tab.value ? undefined : tab.value);
       });
     }
     // What a pointer pressed gives up the focus, so that Space flips the looks

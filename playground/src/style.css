@@ -39,7 +39,7 @@ input:is([type="text"], [type="number"]) {
   background: var(--field);
 }
 
-:is(button, input, select, summary, a):focus-visible {
+:is(button, input, select, summary, a, canvas):focus-visible {
   outline: 2px solid var(--brass);
   outline-offset: 2px;
 }
@@ -226,6 +226,45 @@ details > .readings { padding: 0.1rem 0 0.9rem; }
   border-radius: 50%;
 }
 
+/* Comparing ways of steering */
+
+#compare {
+  grid-row: 2;
+  display: grid;
+  gap: 0.7rem;
+  align-content: start;
+  max-height: 56dvh;
+  margin: 0.6rem 1rem 1rem 23.5rem;
+  padding: 0.9rem 1.1rem;
+  overflow: auto;
+  border-top: 2px solid var(--brass);
+}
+
+main:has(#compare:not([hidden])) #clock { display: none; }
+main:has(#compare:not([hidden])) #scale { bottom: 0.6rem; }
+main:has(#compare:not([hidden])) #panel { max-height: calc(100dvh - 2rem); }
+.view-choice { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.8rem; }
+.sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.8rem; align-items: start; }
+.sides label { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.35rem 0.6rem; align-items: center; }
+.sides .hint { grid-column: 2; }
+.key { display: grid; place-items: center; width: 1.5rem; height: 1.5rem; color: #162430; border-radius: 50%; }
+.key.a { background: var(--brass); }
+.key.b { background: #86bfe6; }
+.conditions { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: 0.6rem; }
+.conditions label { display: grid; gap: 0.25rem; color: var(--muted); font-size: 0.76rem; }
+.conditions select { color: #eee9df; font-size: 0.85rem; }
+.plots { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: 0.7rem 1rem; }
+.maps { display: grid; grid-template-columns: repeat(3, minmax(0, 13rem)); gap: 0.7rem 1.2rem; }
+:is(.plots, .maps) > :is(p, input) { grid-column: 1 / -1; }
+.stale { opacity: 0.45; }
+figure { min-width: 0; margin: 0; }
+figcaption { display: flex; flex-wrap: wrap; gap: 0 0.5rem; justify-content: space-between; margin-bottom: 0.25rem; font-size: 0.76rem; font-variant-numeric: tabular-nums; }
+.plots svg { display: block; width: 100%; height: 5.5rem; touch-action: pan-y; }
+.plots :is(line, polyline) { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; }
+.plots line { stroke: #b4c1ce55; stroke-width: 1; }
+.plots .cursor { stroke: #fff9; }
+.maps canvas { display: block; width: 100%; aspect-ratio: 1; border-radius: 0.3rem; cursor: crosshair; touch-action: pan-y; }
+
 /* Time */
 
 #clock {
@@ -294,7 +333,7 @@ details > .readings { padding: 0.1rem 0 0.9rem; }
 #toast-text { user-select: all; }
 #toast-close { flex: none; }
 
-.bare :is(#panel, #clock, #cost, #scale, #tabs) { display: none; }
+.bare :is(#panel, #compare, #clock, #cost, #scale, #tabs) { display: none; }
 
 /* Where the panel beside the picture would reach a boat in its middle, the
    controls take their room from the picture instead of lying over it. */
@@ -319,6 +358,19 @@ details > .readings { padding: 0.1rem 0 0.9rem; }
   #panel[data-tab="look"] #look,
   #panel[data-tab="more"] #more { display: grid; }
   .narrow-only { display: block; }
+
+  #compare {
+    max-height: 52dvh;
+    margin: 0;
+    padding: 0.8rem 1rem;
+    border-width: 2px 0 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .sides .hint { display: none; }
+  .conditions { grid-template-columns: 1fr 1fr; }
+  main:has(#compare:not([hidden])) #panel { max-height: 48dvh; }
 
   #tabs {
     grid-row: 3;
@@ -354,6 +406,8 @@ details > .readings { padding: 0.1rem 0 0.9rem; }
 @media (max-width: 64rem) and (max-height: 32rem) and (orientation: landscape) {
   main { grid-template: minmax(0, 1fr) auto / minmax(0, 1fr) auto; }
   #panel { grid-area: 1 / 2; width: 21rem; max-height: none; border-width: 0 0 0 2px; }
+  #compare { grid-area: 1 / 2; width: 24rem; max-height: none; border-width: 0 0 0 2px; }
+  .sides { grid-template-columns: minmax(0, 1fr); }
   #tabs { grid-area: 2 / 1 / auto / -1; }
   #tabs button { min-height: 2.75rem; }
 }
@@ -361,7 +415,7 @@ details > .readings { padding: 0.1rem 0 0.9rem; }
 @media (pointer: coarse) {
   button, select, input:is([type="text"], [type="number"]) { min-height: 2.75rem; }
   /* iOS zooms the page into smaller text when it gets the focus. */
-  select, input:is([type="text"], [type="number"]) { font-size: 16px; }
+  select, .conditions select, input:is([type="text"], [type="number"]) { font-size: 16px; }
   #scenes button, .label button { min-height: 0; }
   .bar { height: 1.4rem; }
 }
