@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import { defineConfig, type Plugin } from "vite";
 import wasm from "vite-plugin-wasm";
 
@@ -16,6 +17,8 @@ export default defineConfig({
   plugins: [wasm(), linkPicture],
   worker: { format: "es", plugins: () => [wasm()] },
   base: "./",
+  // A compressed download doesn't tell the page its full size.
+  define: { ENGINE_BYTES: statSync(`${import.meta.dirname}/../crates/browser/pkg-production/browser_bg.wasm`, { throwIfNoEntry: false })?.size ?? 0 },
   build: {
     target: "esnext",
     license: { fileName: "third-party-licenses-npm.md" },

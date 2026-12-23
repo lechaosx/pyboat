@@ -95,7 +95,7 @@ async function openPage(path: string, ready: (page: Page) => Promise<void>): Pro
 }
 
 describe("the built pages", { concurrency: true }, () => {
-  test("the game offers to set sail against a local server", async (t) => {
+  test("Set sail pressed at once ends at sea on a local server", async (t) => {
     const server = spawn("cargo", ["run", "--locked", "-p", "server", "--", "127.0.0.1:0"], {
       cwd: join(web, ".."),
       stdio: ["ignore", "pipe", "inherit"],
@@ -113,10 +113,11 @@ describe("the built pages", { concurrency: true }, () => {
     await openPage(
       `/?renderScale=0.25&webtransportPort=${port}&webtransportCertificateHash=${hash}`,
       async (page) => {
-        // Enabled as well when the game gave up, to reload or reconnect.
-        const button = page.locator("#join:enabled");
-        await button.waitFor();
-        assert.equal(await button.textContent(), "Set sail");
+        await page.locator("#join").click();
+        // The title stays until the player is at sea or something is wrong.
+        const title = page.locator("#welcome-title");
+        await title.and(page.getByText("Under sail")).waitFor({ state: "detached" });
+        assert.equal(await title.textContent(), "At the helm");
       },
     );
   });

@@ -14,12 +14,16 @@
   <body>
     <main>
       <canvas id="game" aria-label="Multiplayer sailing boats on the water"></canvas>
+      <div id="course" class="course" role="progressbar" aria-label="Loading the game">
+        <svg viewBox="0 0 120 48" aria-hidden="true"><path d="M4 24C10 9 34 3 62 4c26 1 44 10 56 20-12 10-30 19-56 20C34 45 10 39 4 24Z" fill="#7a4520" /><path d="M9 24c7-11 28-16 52-15 22 1 37 7 48 15-11 8-26 14-48 15-24 1-45-4-52-15Z" fill="#e39a4a" /><path d="M14 18h88M11 24h98M14 30h88" stroke="#a9642c" stroke-width="1.6" /><path d="M30 11v26M54 9v30M80 11v26" stroke="#7a4520" stroke-width="5" /><path d="M84 24 26 31" stroke="#5b3216" stroke-width="3.5" stroke-linecap="round" /><circle cx="84" cy="24" r="4" fill="#5b3216" /></svg>
+      </div>
       <div id="welcome" class="welcome">
         <section class="start" aria-labelledby="welcome-title">
           <h1 id="welcome-title">Under sail</h1>
-          <p id="status" role="status">Downloading the game…</p>
-          <form id="join-form">
-            <button id="join" class="primary" type="submit" disabled>Set sail</button>
+          <p id="status" role="status">Drawing the sea…</p>
+          <!-- A press before the page's script runs is remembered instead of loading the page again. -->
+          <form id="join-form" onsubmit="this.dataset.pressed = ''; return false">
+            <button id="join" class="primary" type="submit">Set sail</button>
             <label id="captain">as <input id="nickname" name="nickname" type="text" maxlength="24" autocomplete="nickname" spellcheck="false" aria-label="Your captain’s name" /></label>
             <button id="leave" class="quiet" type="button" hidden>Leave boat</button>
             <button id="copy-link" class="quiet" type="button" hidden>Copy link for a friend</button>
