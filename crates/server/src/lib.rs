@@ -65,7 +65,8 @@ const DATAGRAM_SEND_BUFFER_BYTES: usize = 2048;
 // view takes in every boat it covers, so only this count bounds the simulation,
 // the snapshots and what clients draw.
 const MAX_MATCH_BOATS: usize = 64;
-const MAX_ACTIVE_SESSIONS: usize = MAX_MATCH_BOATS;
+// Every boat's player and some who watch a full match until a place is free.
+const MAX_ACTIVE_SESSIONS: usize = MAX_MATCH_BOATS + 16;
 const MAX_PENDING_CONNECTION_MESSAGES: usize = 16;
 const MAX_CLIENT_MESSAGE_BYTES: usize = 1024;
 const WEBTRANSPORT_PATH: &str = "/game";
@@ -137,7 +138,11 @@ enum IncomingMessage {
 
 #[derive(Clone)]
 enum OutboundMessage {
-    Snapshot(ServerMessage, Arc<Vec<PlayerSummary>>),
+    Snapshot {
+        snapshot: ServerMessage,
+        players: Arc<Vec<PlayerSummary>>,
+        boat_free: bool,
+    },
     Close(CloseReason),
 }
 
@@ -167,8 +172,6 @@ impl SessionState {
             return;
         }
         if !game_match.has_player_capacity() && !game_match.make_room() {
-            self.outbound
-                .send_replace(Some(OutboundMessage::Close(CloseReason::MatchFull)));
             return;
         }
         let boat_id = format!("player-{next_boat_number}");
@@ -204,15 +207,23 @@ impl SessionState {
         self.boat_id = None;
     }
 
-    fn publish_snapshot(&self, snapshot: ServerMessage, players: Arc<Vec<PlayerSummary>>) {
+    fn publish_snapshot(
+        &self,
+        snapshot: ServerMessage,
+        players: Arc<Vec<PlayerSummary>>,
+        boat_free: bool,
+    ) {
         if matches!(
             self.outbound.borrow().as_ref(),
             Some(OutboundMessage::Close(_))
         ) {
             return;
         }
-        self.outbound
-            .send_replace(Some(OutboundMessage::Snapshot(snapshot, players)));
+        self.outbound.send_replace(Some(OutboundMessage::Snapshot {
+            snapshot,
+            players,
+            boat_free,
+        }));
     }
 
     fn set_viewport(&mut self, sequence: i64, radius_m: f32, spectator_target: Option<String>) {
@@ -418,18 +429,16 @@ impl GameMatch {
         self.players.len() < MAX_MATCH_BOATS
     }
 
-    /// Removes the oldest wreck or, without any, the boat adrift the longest.
+    /// Whether a player who joins gets a boat.
+    fn boat_free(&self) -> bool {
+        self.has_player_capacity() || self.players.iter().any(|player| player.wreck)
+    }
+
+    /// Removes the oldest wreck.
     fn make_room(&mut self) -> bool {
         let oldest = (0..self.players.len())
-            .filter(|&boat| self.players[boat].wreck || self.players[boat].adrift_tick.is_some())
-            .min_by_key(|&boat| {
-                let player = &self.players[boat];
-                if player.wreck {
-                    (false, Some(player.wrecked_tick))
-                } else {
-                    (true, player.adrift_tick)
-                }
-            });
+            .filter(|&boat| self.players[boat].wreck)
+            .min_by_key(|&boat| self.players[boat].wrecked_tick);
         if let Some(boat) = oldest {
             self.players.remove(boat);
             self.simulation.remove_boat(boat);
@@ -1095,8 +1104,9 @@ where
                 }
                 game_match.advance();
                 let players = Arc::new(game_match.live_players());
+                let boat_free = game_match.boat_free();
                 for session in connections.values() {
-                    session.publish_snapshot(session.snapshot(&game_match), Arc::clone(&players));
+                    session.publish_snapshot(session.snapshot(&game_match), Arc::clone(&players), boat_free);
                 }
             }
         }
@@ -1150,6 +1160,7 @@ async fn handle_connection(
 
     let result: ConnectionResult<()> = async {
         let mut sent_players: Option<Arc<Vec<PlayerSummary>>> = None;
+        let mut sent_boat_free = true;
         let mut streamed_snapshots = tokio::task::JoinSet::new();
         let mut unacknowledged_bytes = 0;
         let mut sent_at = Instant::now();
@@ -1206,7 +1217,17 @@ async fn handle_connection(
                     }
                     let message = outbound_updates.borrow_and_update().clone();
                     match message {
-                        Some(OutboundMessage::Snapshot(mut snapshot, players)) => {
+                        Some(OutboundMessage::Snapshot { mut snapshot, players, boat_free }) => {
+                            if boat_free != sent_boat_free && let ServerMessage::Snapshot { tick, .. } = snapshot {
+                                sent_boat_free = boat_free;
+                                let message = encode_server_message(&ServerMessage::Places { tick, boat_free })?;
+                                unacknowledged_bytes += message.len();
+                                let connection = connection.clone();
+                                streamed_snapshots.spawn(async move {
+                                    drop(send_reliable_message(&connection, &message).await);
+                                    message.len()
+                                });
+                            }
                             // Snapshots that a line is too slow for queue up
                             // within the network, which lengthens the round
                             // trip. Leaving a quarter of that wait between
@@ -1647,15 +1668,20 @@ mod tests {
         session.publish_snapshot(
             session.snapshot(&game_match),
             Arc::new(game_match.live_players()),
+            true,
         );
         game_match.remove_player("player-1");
         game_match.tick += 1;
         session.publish_snapshot(
             session.snapshot(&game_match),
             Arc::new(game_match.live_players()),
+            true,
         );
-        let Some(OutboundMessage::Snapshot(ServerMessage::Snapshot { tick, .. }, players)) =
-            receiver.borrow_and_update().clone()
+        let Some(OutboundMessage::Snapshot {
+            snapshot: ServerMessage::Snapshot { tick, .. },
+            players,
+            ..
+        }) = receiver.borrow_and_update().clone()
         else {
             panic!("expected latest snapshot");
         };
@@ -1673,6 +1699,7 @@ mod tests {
         session.publish_snapshot(
             GameMatch::new(42).snapshot_for("", &[]),
             Arc::new(Vec::new()),
+            true,
         );
         assert!(matches!(
             session.outbound.borrow().as_ref(),
@@ -2304,7 +2331,7 @@ mod tests {
     }
 
     #[test]
-    fn a_boat_adrift_makes_room_in_a_full_match_without_wrecks() {
+    fn a_boat_adrift_keeps_its_place_in_a_full_match() {
         let mut game_match = GameMatch::new(42);
         let mut next = 1;
         for _ in 0..MAX_MATCH_BOATS {
@@ -2312,19 +2339,18 @@ mod tests {
             visitor.boat_id = None;
             visitor.join(&mut game_match, "Visitor".into(), 1, &mut next);
             game_match.set_adrift(visitor.boat_id.as_ref().unwrap());
-            game_match.tick += 1;
         }
-        game_match.players[63].make_wreck(game_match.tick);
+        let mut newcomer = session_for("");
+        newcomer.boat_id = None;
+        newcomer.join(&mut game_match, "Newcomer".into(), 1, &mut next);
+        assert_eq!(newcomer.boat_id, None);
 
-        for removed in ["player-64", "player-1", "player-2"] {
-            let mut newcomer = session_for("");
-            newcomer.boat_id = None;
-            newcomer.join(&mut game_match, "Newcomer".into(), 1, &mut next);
-
-            assert!(newcomer.boat_id.is_some());
-            assert_eq!(game_match.players.len(), MAX_MATCH_BOATS);
-            assert!(game_match.players.iter().all(|boat| boat.id != removed));
-        }
+        let tick = game_match.tick;
+        game_match.players[63].make_wreck(tick);
+        newcomer.join(&mut game_match, "Newcomer".into(), 1, &mut next);
+        assert!(newcomer.boat_id.is_some());
+        assert!(game_match.players.iter().all(|boat| boat.id != "player-64"));
+        assert_eq!(game_match.players.len(), MAX_MATCH_BOATS);
     }
 
     #[test]

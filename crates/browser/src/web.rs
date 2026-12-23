@@ -3030,7 +3030,7 @@ pub struct BrowserGame {
     reference_view_height_m: f32,
     presented_view_height_m: f32,
     world_presented: bool,
-    joining: bool,
+    joining_seconds: Option<f64>,
     leaving: bool,
     camera_m: Option<Vector>,
     camera_boat_id: Option<String>,
@@ -3152,7 +3152,7 @@ impl BrowserGame {
             reference_view_height_m: DEFAULT_VIEW_HEIGHT_M,
             presented_view_height_m: DEFAULT_VIEW_HEIGHT_M,
             world_presented: false,
-            joining: false,
+            joining_seconds: None,
             leaving: false,
             camera_m: None,
             camera_boat_id: None,
@@ -3188,12 +3188,19 @@ impl BrowserGame {
         if boat_id != self.camera_boat_id {
             if boat_id.is_some() {
                 self.spawn_camera = self.camera_m.map(|start| (start, 0.0));
-                self.joining = false;
+                self.joining_seconds = None;
             } else {
                 self.leaving = false;
                 self.spawn_camera = None;
             }
             self.camera_boat_id = boat_id;
+        }
+        // The server ignores a join when someone else took the last place.
+        if let Some(seconds) = &mut self.joining_seconds {
+            *seconds += elapsed_seconds.max(0.0);
+            if client.turned_away() || *seconds > 3.0 {
+                self.joining_seconds = None;
+            }
         }
         let target_m = client.camera_m().unwrap_or(Vector::ZERO);
         let world = client.world_geometry().unwrap_or_default();
@@ -3359,7 +3366,7 @@ impl BrowserGame {
         self.pending_viewport = Rc::new(RefCell::new(None));
         self.sending_datagrams = Rc::new(Cell::new(false));
         self.sending_reliable = Rc::new(Cell::new(false));
-        self.joining = false;
+        self.joining_seconds = None;
         self.leaving = false;
         self.world_presented = false;
         self.camera_m = None;
@@ -3410,12 +3417,13 @@ impl BrowserGame {
             ConnectionStatus::Rejected => "rejected",
             ConnectionStatus::Lost => "lost",
             ConnectionStatus::Open if !self.world_presented => "loading",
-            ConnectionStatus::Open if self.joining => "joining",
+            ConnectionStatus::Open if self.joining_seconds.is_some() => "joining",
             ConnectionStatus::Open if self.leaving => "leaving",
             ConnectionStatus::Open => match self.client.borrow().health() {
                 Some(health) if health > 0.0 => "playing",
                 Some(_) => "dead",
-                None => "ready",
+                None if self.client.borrow().boat_free => "ready",
+                None => "crowded",
             },
         }
         .into()
@@ -3433,7 +3441,7 @@ impl BrowserGame {
         let Some(session) = self.transport.borrow().clone() else {
             return Ok(());
         };
-        self.joining = true;
+        self.joining_seconds = Some(0.0);
         self.client.borrow_mut().set_motion_intent(0.0, 0.0);
         let status = Rc::clone(&self.connection_status);
         let client = Rc::clone(&self.client);
@@ -3764,6 +3772,7 @@ fn accept_server_message(
             }
             queue_latest_snapshot(&mut pending_snapshot.borrow_mut(), message);
         }
+        ServerMessage::Places { .. } => protocol_client.borrow_mut().accept(message),
         ServerMessage::Closing(reason) => return Err(reason.into()),
     }
     Ok(())

@@ -132,16 +132,18 @@ async fn send_reliable(connection: &Connection, message: &[u8]) {
 }
 
 async fn next_snapshot(client: &TestClient) -> (u64, Vec<BoatSnapshot>, Vec<String>) {
-    let ServerMessage::Snapshot {
-        tick,
-        boats,
-        removed_player_ids,
-        ..
-    } = receive_snapshot(client).await
-    else {
-        panic!("expected snapshot message");
-    };
-    (tick, boats, removed_player_ids)
+    loop {
+        match receive_snapshot(client).await {
+            ServerMessage::Snapshot {
+                tick,
+                boats,
+                removed_player_ids,
+                ..
+            } => return (tick, boats, removed_player_ids),
+            ServerMessage::Places { .. } => {}
+            message => panic!("expected a snapshot, got {message:?}"),
+        }
+    }
 }
 
 async fn receive_snapshot(client: &TestClient) -> ServerMessage {
@@ -1059,10 +1061,63 @@ async fn a_player_whose_connection_drops_gets_their_boat_back() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_visitor_to_a_full_match_watches_and_learns_when_a_boat_is_free() {
+    let server = start_server();
+    let mut players = Vec::new();
+    for _ in 0..64 {
+        players.push(connect(&server).await.0);
+    }
+    let boat_free = async |client: &TestClient| {
+        timeout(Duration::from_secs(1), async {
+            loop {
+                if let ServerMessage::Places { boat_free, .. } = receive_snapshot(client).await {
+                    break boat_free;
+                }
+            }
+        })
+        .await
+        .unwrap()
+    };
+    let join = encode_client_message(&ClientMessage::Join {
+        nickname: "Visitor".into(),
+        input_sequence: 1,
+    })
+    .unwrap();
+
+    let (visitor, _) = connect_spectator(&server).await;
+    assert!(!boat_free(&visitor).await);
+    send_reliable(&visitor.connection, &join).await;
+    for _ in 0..30 {
+        if let ServerMessage::Snapshot {
+            controlled_boat_id, ..
+        } = receive_snapshot(&visitor).await
+        {
+            assert_eq!(controlled_boat_id, None);
+        }
+    }
+
+    close(&players[0]);
+    assert!(boat_free(&visitor).await);
+    send_reliable(&visitor.connection, &join).await;
+    timeout(Duration::from_secs(1), async {
+        while !matches!(
+            receive_snapshot(&visitor).await,
+            ServerMessage::Snapshot {
+                controlled_boat_id: Some(_),
+                ..
+            }
+        ) {}
+    })
+    .await
+    .unwrap();
+    server.task.abort();
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_full_server_says_so_to_the_next_visitor() {
     let server = start_server();
     let mut visitors = Vec::new();
-    for _ in 0..64 {
+    for _ in 0..80 {
         visitors.push(connect_spectator(&server).await.0);
     }
 
@@ -1084,7 +1139,7 @@ async fn a_player_returns_although_their_dead_connection_fills_the_last_place() 
     .unwrap();
     send_reliable(&dead.connection, &join).await;
     let mut spectators = Vec::new();
-    for _ in 1..64 {
+    for _ in 1..80 {
         spectators.push(connect_spectator(&server).await.0);
     }
 
