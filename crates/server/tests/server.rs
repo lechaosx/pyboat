@@ -1019,8 +1019,9 @@ async fn a_player_whose_connection_drops_gets_their_boat_back() {
         .await
         .unwrap()
     };
-    // The server first believes the old connection is still open.
-    for drops in [false, true] {
+    // The server first believes the old connection is still open; then the page
+    // closes it, as it does when it is reloaded.
+    for closes in [false, true] {
         let player = connect_with_key(7).await;
         let join = encode_client_message(&ClientMessage::Join {
             nickname: "Sailor".into(),
@@ -1031,8 +1032,8 @@ async fn a_player_whose_connection_drops_gets_their_boat_back() {
         let boat_id = controlled_boat(&player, 0).await;
         player.connection.send_datagram(input(40)).unwrap();
         assert_eq!(controlled_boat(&player, 40).await, boat_id);
-        if drops {
-            player.connection.close(1_u32.into(), b"");
+        if closes {
+            close(&player);
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
 
@@ -1046,9 +1047,8 @@ async fn a_player_whose_connection_drops_gets_their_boat_back() {
         returned.connection.send_datagram(input(1)).unwrap();
         assert_eq!(controlled_boat(&returned, 1).await, boat_id);
 
-        // Leaving on purpose takes the boat along.
         close(&returned);
-        timeout(Duration::from_secs(1), async {
+        timeout(Duration::from_secs(40), async {
             while !next_snapshot(&watcher).await.1.is_empty() {}
         })
         .await
@@ -1076,15 +1076,26 @@ async fn a_player_returns_although_their_dead_connection_fills_the_last_place() 
     let server = start_server();
     let url = format!("{}{BOAT_KEY_QUERY}7", server_url(server.address));
     let connect = async || connect_to(&url, server.certificate_hash.clone()).await.0;
-    let _dead = connect().await;
+    let dead = connect().await;
+    let join = encode_client_message(&ClientMessage::Join {
+        nickname: "Sailor".into(),
+        input_sequence: 1,
+    })
+    .unwrap();
+    send_reliable(&dead.connection, &join).await;
     let mut spectators = Vec::new();
     for _ in 1..64 {
         spectators.push(connect_spectator(&server).await.0);
     }
 
     let returned = connect().await;
-    timeout(Duration::from_secs(1), next_snapshot(&returned))
-        .await
-        .unwrap();
+    next_snapshot(&returned).await;
+    // Someone takes the place of a page that is reloaded.
+    close(&returned);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    spectators.push(connect_spectator(&server).await.0);
+    let returned = connect().await;
+    let (_, boats, _) = next_snapshot(&returned).await;
+    assert!(boats.iter().any(|boat| boat.acknowledged_input.is_some()));
     server.task.abort();
 }

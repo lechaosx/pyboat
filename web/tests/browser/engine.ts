@@ -8,9 +8,11 @@ export class BrowserGame {
   /** Called when the page asks who is at sea, which it does with every new state. */
   seen = (): void => {};
 
-  static async create(): Promise<BrowserGame> {
+  constructor(readonly boatKey: string) {}
+
+  static async create(_canvas: HTMLCanvasElement, _graphics: string, boatKey: string): Promise<BrowserGame> {
     await new Promise<void>((started) => { window.startEngine = started; });
-    return window.engine = new BrowserGame();
+    return window.engine = new BrowserGame(boatKey);
   }
 
   session_state() { return this.state; }
