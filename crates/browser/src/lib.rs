@@ -345,7 +345,6 @@ pub fn playground_landform_horizon_shader_source() -> &'static str {
 pub fn playground_diagnostic_shader_source(name: &str) -> Option<&'static str> {
     generated_playground_diagnostic_shader(name)
 }
-const VIEWPORT_INTEREST_MARGIN_M: f32 = 2.5;
 const TICK_SECONDS: f64 = 1.0 / TICKS_PER_SECOND as f64;
 const MAXIMUM_PREDICTION_SECONDS: f64 = 0.25;
 const MAXIMUM_REPLAY_COMMANDS: usize = 15;
@@ -622,8 +621,8 @@ pub struct MultiplayerClient {
     input_history: Vec<InputCommand>,
     input_accumulator_seconds: f64,
     next_viewport_sequence: i64,
-    /// The view radius and the watched boat the server was last told.
-    sent_viewport: Option<(f32, Option<String>)>,
+    /// The watched boat the server was last told, none to begin with.
+    sent_spectator_target: Option<String>,
     time_seconds: f64,
     prediction: SharedSimulation,
     predicted_boats: HashMap<String, PredictedBoat>,
@@ -669,7 +668,7 @@ impl MultiplayerClient {
             input_history: Vec::new(),
             input_accumulator_seconds: 0.0,
             next_viewport_sequence: 1,
-            sent_viewport: None,
+            sent_spectator_target: None,
             time_seconds: 0.0,
             prediction: SharedSimulation::new(),
             predicted_boats: HashMap::new(),
@@ -812,7 +811,6 @@ impl MultiplayerClient {
     pub fn disconnect(&mut self) {
         self.session_state = ClientSessionState::Disconnected;
         self.input_history.clear();
-        self.sent_viewport = None;
         let player_id = self.player_id.as_ref();
         for (boat_id, boat) in &mut self.boats {
             if Some(boat_id) == player_id {
@@ -843,17 +841,16 @@ impl MultiplayerClient {
         };
     }
 
-    pub fn update_viewport(&mut self, radius_m: f32) -> Option<ClientMessage> {
-        let viewport = Some((radius_m, self.spectator_target.clone()));
-        if !self.is_ready() || self.sent_viewport == viewport {
+    pub fn update_viewport(&mut self) -> Option<ClientMessage> {
+        if !self.is_ready() || self.sent_spectator_target == self.spectator_target {
             return None;
         }
-        self.sent_viewport = viewport;
+        self.sent_spectator_target
+            .clone_from(&self.spectator_target);
         let sequence = self.next_viewport_sequence;
         self.next_viewport_sequence += 1;
         Some(ClientMessage::Viewport {
             sequence,
-            radius: radius_m,
             spectator_target: self.spectator_target.clone(),
         })
     }
@@ -1024,8 +1021,8 @@ impl MultiplayerClient {
     }
 
     /// Starts sinking each wreck that `visible_player_ids` no longer holds
-    /// though it lay within the view radius the server was told, where only
-    /// foundering takes a wreck out of the match.
+    /// though it lay where the server sends every boat, so that only foundering
+    /// can have taken it out of the match.
     fn start_foundering(
         &mut self,
         previous_motion: &HashMap<String, BoatMotion>,
@@ -1033,9 +1030,6 @@ impl MultiplayerClient {
     ) {
         self.foundering_wrecks
             .retain(|wreck| !visible_player_ids.contains(&wreck.id));
-        let Some((radius_m, _)) = self.sent_viewport else {
-            return;
-        };
         let world_geometry = self.world_geometry.unwrap_or_default();
         for (id, &motion) in previous_motion {
             let offset_m =
@@ -1044,7 +1038,7 @@ impl MultiplayerClient {
                 ));
             if self.boats[id].snapshot.wreck
                 && !visible_player_ids.contains(id)
-                && offset_m.length() < f64::from(radius_m)
+                && offset_m.length() < protocol::VISIBILITY_RADIUS_M
             {
                 self.foundering_wrecks.push(FounderingWreck {
                     id: id.clone(),
@@ -1260,13 +1254,6 @@ impl MultiplayerClient {
         );
         Some(motion)
     }
-}
-
-pub fn viewport_interest_radius_m(aspect_ratio: f32, view_height_m: f32) -> f32 {
-    let view_height_m = f64::from(view_height_m);
-    let view_width_m = view_height_m * f64::from(aspect_ratio);
-    (view_width_m.hypot(view_height_m) / 2.0 + f64::from(VIEWPORT_INTEREST_MARGIN_M))
-        .min(f64::from(f32::MAX)) as f32
 }
 
 pub fn gameplay_view_height_m(aspect_ratio: f32, reference_height_m: f32) -> f32 {
@@ -1810,7 +1797,7 @@ mod tests {
         });
         client.accept(snapshot(1));
         client.select_spectator(Some("other".into()));
-        client.update_viewport(10.0);
+        client.update_viewport();
 
         let mut joined = snapshot(2);
         if let ServerMessage::Snapshot {
@@ -1844,7 +1831,7 @@ mod tests {
         client.accept(joined);
 
         assert!(matches!(
-            client.update_viewport(10.0),
+            client.update_viewport(),
             Some(ClientMessage::Viewport {
                 spectator_target: None,
                 ..
@@ -1922,7 +1909,7 @@ mod tests {
         assert_eq!(client.tick(), None);
         assert_eq!(client.player_id(), None);
         assert_eq!(client.match_seed(), Some(42));
-        assert_eq!(client.update_viewport(10.0), None);
+        assert_eq!(client.update_viewport(), None);
     }
 
     #[test]
@@ -1933,16 +1920,16 @@ mod tests {
             match_seed: 42,
             world_geometry: WorldGeometry::default(),
         });
-        let failed =
-            protocol::encode_client_message(&client.update_viewport(10.0).unwrap()).unwrap();
+        client.select_spectator(Some("other".into()));
+        let failed = protocol::encode_client_message(&client.update_viewport().unwrap()).unwrap();
         let mut pending = None;
 
         requeue_failed_viewport(&mut pending, failed.clone());
         assert_eq!(pending, Some(failed.clone()));
-        assert_eq!(client.update_viewport(10.0), None);
+        assert_eq!(client.update_viewport(), None);
 
-        let newer =
-            protocol::encode_client_message(&client.update_viewport(20.0).unwrap()).unwrap();
+        client.select_spectator(None);
+        let newer = protocol::encode_client_message(&client.update_viewport().unwrap()).unwrap();
         pending = Some(newer.clone());
         requeue_failed_viewport(&mut pending, failed);
         assert_eq!(pending, Some(newer));
@@ -2008,7 +1995,7 @@ mod tests {
         disconnect_and_clear_pending_snapshot(&mut client, &mut pending);
 
         assert_eq!(pending, None);
-        assert_eq!(client.update_viewport(10.0), None);
+        assert_eq!(client.update_viewport(), None);
     }
 
     #[test]

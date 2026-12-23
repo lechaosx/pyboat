@@ -14,7 +14,7 @@ use game::{
 };
 use protocol::{
     BOAT_KEY_QUERY, BoatSnapshot, ClientMessage, CloseReason, PlayerSummary, ServerMessage,
-    decode_client_message, encode_server_message,
+    VISIBILITY_RADIUS_M, decode_client_message, encode_server_message,
 };
 use rapier2d::prelude::Vector;
 use simulation::{
@@ -36,7 +36,6 @@ type ConnectionResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 pub type ServerResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
 const PHYSICS_BUBBLE_RADIUS_M: f64 = 8.0;
-const DEFAULT_VISIBILITY_RADIUS_M: f64 = 24.0;
 const MAX_PENDING_INPUT_COMMANDS: usize = 15;
 // After a stall the match runs the missed ticks at once, for which the players'
 // commands are waiting. A longer stall has lost commands, and the match goes on
@@ -54,10 +53,15 @@ const ORDER_LAPSE_TICKS: u64 = TICKS_PER_SECOND;
 // falls silent is only after QUIC's idle timeout.
 const ADRIFT_TICKS: u64 = 30 * TICKS_PER_SECOND;
 const MAX_PENDING_CONNECTION_EVENTS: usize = 256;
-// The widest view the game shows: the camera's pan after joining, from the boat
-// watched until then to one that spawned some 100 m away. While sailing the
-// view reaches about 20 m.
-const MAX_VISIBILITY_RADIUS_M: f64 = 200.0;
+// After joining, the game's camera flies for two seconds from the boat watched
+// until then to the new one. For that time and a second more, in case the first
+// snapshot is late, the client gets boats as far as the start of the flight and
+// what is in view there, up to this limit.
+// Compromise: the picture widens during the flight and can show sea beyond that,
+// where boats are missing. And every new boat brings such a look, so a client
+// that keeps leaving and joining again gets it each time, for a boat each.
+const MAX_JOIN_FLIGHT_VISIBILITY_RADIUS_M: f64 = 200.0;
+const JOIN_FLIGHT_TICKS: u64 = 3 * TICKS_PER_SECOND;
 // Room for the largest snapshot a datagram can hold, so that newer snapshots
 // push out those the connection has not taken yet.
 const DATAGRAM_SEND_BUFFER_BYTES: usize = 2048;
@@ -123,7 +127,6 @@ enum ConnectionEvent {
     Viewport {
         player_id: String,
         sequence: i64,
-        radius_m: f32,
         spectator_target: Option<String>,
     },
     Disconnected {
@@ -150,12 +153,24 @@ struct SessionState {
     key: Option<u128>,
     outbound: watch::Sender<Option<OutboundMessage>>,
     boat_id: Option<String>,
+    // Only joining sets these. Coming back to a kept boat must not, or a client
+    // that reconnects again and again would always see far.
+    flight_end_tick: u64,
+    flight_radius_m: f64,
     last_viewport: Option<i64>,
-    radius_m: f64,
     spectator_target: Option<String>,
 }
 
 impl SessionState {
+    fn has_live_boat(&self, game_match: &GameMatch) -> bool {
+        self.boat_id.as_ref().is_some_and(|id| {
+            game_match
+                .players
+                .iter()
+                .any(|boat| &boat.id == id && !boat.wreck)
+        })
+    }
+
     fn join(
         &mut self,
         game_match: &mut GameMatch,
@@ -163,14 +178,10 @@ impl SessionState {
         input_sequence: i64,
         next_boat_number: &mut u64,
     ) {
-        if self.boat_id.as_ref().is_some_and(|id| {
-            game_match
-                .players
-                .iter()
-                .any(|boat| &boat.id == id && !boat.wreck)
-        }) {
+        if self.has_live_boat(game_match) {
             return;
         }
+        let watched_m = self.focus_m(game_match);
         if !game_match.has_player_capacity() && !game_match.make_room() {
             return;
         }
@@ -190,6 +201,13 @@ impl SessionState {
         boat.acknowledged_input = input_sequence - 1;
         boat.last_received_input = input_sequence - 1;
         self.boat_id = Some(boat_id);
+        let flight_m = self.focus_m(game_match) - watched_m;
+        let [x_m, y_m] = game_match
+            .world_geometry
+            .minimum_image_displacement_m(flight_m.into());
+        self.flight_end_tick = game_match.tick + JOIN_FLIGHT_TICKS;
+        self.flight_radius_m =
+            (x_m.hypot(y_m) + VISIBILITY_RADIUS_M).min(MAX_JOIN_FLIGHT_VISIBILITY_RADIUS_M);
     }
 
     fn leave_boat(&mut self, game_match: &mut GameMatch, boat_id: &str) {
@@ -226,11 +244,9 @@ impl SessionState {
         }));
     }
 
-    fn set_viewport(&mut self, sequence: i64, radius_m: f32, spectator_target: Option<String>) {
+    fn set_viewport(&mut self, sequence: i64, spectator_target: Option<String>) {
         if self.last_viewport.is_none_or(|last| sequence > last) {
             self.last_viewport = Some(sequence);
-            self.radius_m =
-                f64::from(radius_m).clamp(PHYSICS_BUBBLE_RADIUS_M, MAX_VISIBILITY_RADIUS_M);
             self.spectator_target = spectator_target;
         }
     }
@@ -282,9 +298,15 @@ impl SessionState {
     }
 
     fn visible_boats(&self, game_match: &GameMatch) -> Vec<usize> {
+        let in_flight = game_match.tick < self.flight_end_tick && self.has_live_boat(game_match);
+        let radius_m = if in_flight {
+            self.flight_radius_m
+        } else {
+            VISIBILITY_RADIUS_M
+        };
         game_match
             .simulation
-            .boats_within_radius(self.focus_m(game_match), self.radius_m)
+            .boats_within_radius(self.focus_m(game_match), radius_m)
     }
 }
 
@@ -485,9 +507,9 @@ impl GameMatch {
             })
         };
         // The fleet is the boats chained to its centre by hops no longer than
-        // a session's view radius before its client reports one. The centre
-        // is the medoid of the live boats, or of the wrecks when none is
-        // live, so stragglers out of sight neither move nor widen the fleet.
+        // the radius in which a client gets boats. The centre is the medoid
+        // of the live boats, or of the wrecks when none is live, so
+        // stragglers out of sight neither move nor widen the fleet.
         let fleet_centre_m = medoid_m(&live_boats_m)
             .or_else(|| medoid_m(&boats_m))
             .unwrap_or(self.start_m);
@@ -496,7 +518,7 @@ impl GameMatch {
         let mut fleet_radius_m = None;
         while let Some(member_m) = frontier_m.pop() {
             outside_m.retain(|boat_m| {
-                let linked = distance_m(member_m, *boat_m) <= DEFAULT_VISIBILITY_RADIUS_M;
+                let linked = distance_m(member_m, *boat_m) <= VISIBILITY_RADIUS_M;
                 if linked {
                     frontier_m.push(*boat_m);
                     fleet_radius_m = Some(
@@ -1066,7 +1088,7 @@ where
                             session.boat_id = None;
                         }
                     }
-                    connections.insert(player_id, SessionState { key, outbound, boat_id, last_viewport: None, radius_m: DEFAULT_VISIBILITY_RADIUS_M, spectator_target: None });
+                    connections.insert(player_id, SessionState { key, outbound, boat_id, flight_end_tick: 0, flight_radius_m: 0.0, last_viewport: None, spectator_target: None });
                     let _registration_result = registered.send(());
                 }
                 ConnectionEvent::Join { player_id, nickname, input_sequence } => {
@@ -1084,8 +1106,8 @@ where
                         game_match.set_input(boat_id, sequence, intent);
                     }
                 }
-                ConnectionEvent::Viewport { player_id, sequence, radius_m, spectator_target } => {
-                    if let Some(session) = connections.get_mut(&player_id) { session.set_viewport(sequence, radius_m, spectator_target); }
+                ConnectionEvent::Viewport { player_id, sequence, spectator_target } => {
+                    if let Some(session) = connections.get_mut(&player_id) { session.set_viewport(sequence, spectator_target); }
                 }
                 ConnectionEvent::Disconnected { player_id } => {
                     if let Some(session) = connections.remove(&player_id)
@@ -1192,13 +1214,11 @@ async fn handle_connection(
                     }
                     Some(Ok(IncomingMessage::Reliable(ClientMessage::Viewport {
                         sequence,
-                        radius,
                         spectator_target,
                     }))) => {
                         if events.send(ConnectionEvent::Viewport {
                             player_id: player_id.clone(),
                             sequence,
-                            radius_m: radius,
                             spectator_target,
                         }).await.is_err() {
                             break Ok(());
@@ -1571,8 +1591,9 @@ mod tests {
             key: None,
             outbound,
             boat_id: Some(boat_id.into()),
+            flight_end_tick: 0,
+            flight_radius_m: 0.0,
             last_viewport: None,
-            radius_m: DEFAULT_VISIBILITY_RADIUS_M,
             spectator_target: None,
         }
     }
@@ -1637,7 +1658,7 @@ mod tests {
             &[Vector::ZERO, Vector::new(400.0, 0.0)],
         );
         let mut session = session_for("player-1");
-        session.set_viewport(1, 24.0, Some("player-2".into()));
+        session.set_viewport(1, Some("player-2".into()));
 
         session.leave_boat(&mut game_match, "player-2");
         assert_eq!(session.boat_id.as_deref(), Some("player-1"));
@@ -2227,16 +2248,45 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_client_cannot_ask_to_see_the_whole_world() {
-        let game_match = game_match_with_boats(
+    // A session that joined beside player-1 while it watched `watched`, in a
+    // match with player-2 100 m from player-1.
+    fn joined_while_watching(watched: &str) -> (GameMatch, SessionState) {
+        let mut game_match = game_match_with_boats(
             WorldGeometry::default(),
-            &[Vector::ZERO, Vector::new(1_000.0, 0.0)],
+            &[Vector::ZERO, Vector::new(100.0, 0.0)],
         );
-        let mut session = session_for("player-1");
-        session.set_viewport(1, f32::MAX, None);
+        let mut session = session_for("");
+        session.set_viewport(1, Some(watched.into()));
+        session.join(&mut game_match, "Sailor".into(), 1, &mut 3);
+        (game_match, session)
+    }
 
-        assert_eq!(session.visible_boats(&game_match), vec![0]);
+    #[test]
+    fn the_flight_after_joining_sees_back_to_the_watched_boat_for_three_seconds() {
+        let (game_match, session) = joined_while_watching("player-1");
+        assert_eq!(session.visible_boats(&game_match), vec![0, 2]);
+
+        let (mut game_match, mut session) = joined_while_watching("player-2");
+        assert_eq!(session.visible_boats(&game_match), vec![0, 1, 2]);
+
+        // Joining again in a boat that still sails starts no other flight.
+        game_match.tick += 2 * TICKS_PER_SECOND;
+        session.join(&mut game_match, "Sailor".into(), 1, &mut 4);
+        assert_eq!(session.visible_boats(&game_match), vec![0, 1, 2]);
+
+        game_match.tick += TICKS_PER_SECOND;
+        assert_eq!(session.visible_boats(&game_match), vec![0, 2]);
+    }
+
+    #[test]
+    fn a_flight_ends_with_its_boat() {
+        let (mut game_match, mut session) = joined_while_watching("player-2");
+        session.leave_boat(&mut game_match, "player-3");
+        assert_eq!(session.visible_boats(&game_match), vec![1], "left");
+
+        let (mut game_match, session) = joined_while_watching("player-2");
+        game_match.apply_collision_damage("player-3", 2000.0, -1.5);
+        assert_eq!(session.visible_boats(&game_match), vec![1], "wrecked");
     }
 
     #[test]
@@ -2400,38 +2450,16 @@ mod tests {
     }
 
     #[test]
-    fn viewport_interest_honors_radii_beyond_the_default_view() {
-        let world = WorldGeometry::new(8_000.0, 8_000.0).unwrap();
-        let game_match = game_match_with_boats(world, &[Vector::ZERO, Vector::new(40.0, 0.0)]);
-
-        let mut session = session_for("player-1");
-        session.set_viewport(1, 50.0, None);
-
-        assert_eq!(session.visible_boats(&game_match), vec![0, 1]);
-    }
-
-    #[test]
-    fn viewport_interest_never_shrinks_below_the_physics_bubble() {
-        let world = WorldGeometry::new(8_000.0, 8_000.0).unwrap();
-        let game_match = game_match_with_boats(world, &[Vector::ZERO, Vector::new(5.0, 0.0)]);
-
-        let mut session = session_for("player-1");
-        session.set_viewport(1, 1.0, None);
-
-        assert_eq!(session.visible_boats(&game_match), vec![0, 1]);
-    }
-
-    #[test]
     fn spectator_target_controls_interest_but_never_an_alive_players_camera() {
         let world = WorldGeometry::new(8_000.0, 8_000.0).unwrap();
         let mut game_match = game_match_with_boats(world, &[Vector::ZERO, Vector::new(400.0, 0.0)]);
         let mut spectator = session_for("");
-        spectator.set_viewport(2, 24.0, Some("player-2".into()));
+        spectator.set_viewport(2, Some("player-2".into()));
         assert_eq!(spectator.visible_boats(&game_match), vec![1]);
-        spectator.set_viewport(1, 24.0, Some("player-1".into()));
+        spectator.set_viewport(1, Some("player-1".into()));
         assert_eq!(spectator.visible_boats(&game_match), vec![1]);
         let mut owner = session_for("player-1");
-        owner.set_viewport(1, 24.0, Some("player-2".into()));
+        owner.set_viewport(1, Some("player-2".into()));
         assert_eq!(owner.visible_boats(&game_match), vec![0]);
         game_match.players[0].wreck = true;
         assert_eq!(owner.visible_boats(&game_match), vec![1]);
@@ -2463,13 +2491,12 @@ mod tests {
         for boat in 2..=MAX_MATCH_BOATS {
             game_match.apply_collision_damage(&format!("player-{boat}"), 2000.0, -1.5);
         }
-        let mut spectator = session_for("");
-        spectator.set_viewport(1, f32::MAX, None);
+        let spectator = session_for("");
 
         game_match.tick = WRECK_FOUNDERING_TICKS - 1;
         game_match.advance();
         assert!(!game_match.has_player_capacity());
-        assert_eq!(spectator.visible_boats(&game_match).len(), MAX_MATCH_BOATS);
+        assert!(!spectator.visible_boats(&game_match).is_empty());
 
         game_match.advance();
         assert!(game_match.has_player_capacity());

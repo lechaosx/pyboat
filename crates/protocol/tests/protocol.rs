@@ -110,26 +110,16 @@ fn input_rejects_values_outside_the_control_range() {
 }
 
 #[test]
-fn viewport_message_is_compact_and_rejects_invalid_radius() {
+fn viewport_message_is_compact() {
     let expected = ClientMessage::Viewport {
         sequence: 7,
-        radius: 17.5,
         spectator_target: None,
     };
     let encoded = encode_client_message(&expected).unwrap();
     let decoded = decode_client_message(&encoded).unwrap();
 
-    assert_eq!(encoded.len(), 8);
+    assert_eq!(encoded.len(), 4);
     assert_eq!(decoded, expected);
-    assert_eq!(
-        encode_client_message(&ClientMessage::Viewport {
-            sequence: 7,
-            radius: 0.0,
-            spectator_target: None,
-        })
-        .unwrap_err(),
-        ProtocolError::InvalidViewportRadius
-    );
 }
 
 #[test]

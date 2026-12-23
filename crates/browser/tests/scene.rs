@@ -1,7 +1,6 @@
 use browser::{
     DEFAULT_VIEW_HEIGHT_M, boat_scene, bounded_canvas_dimensions, gameplay_view_height_m,
-    player_motion_intent, scale_bar, view_width_m, viewport_interest_radius_m, windsock_extension,
-    zoom_view_height_m,
+    player_motion_intent, scale_bar, view_width_m, windsock_extension, zoom_view_height_m,
 };
 use game::dinghy_parameters;
 use rapier2d_f64::glamx::Vec2 as Vector;
@@ -53,13 +52,7 @@ fn boat_scene_follows_hull_and_surface_motion() {
 }
 
 #[test]
-fn viewport_interest_covers_the_visible_rectangle_and_boat_margin() {
-    assert!((viewport_interest_radius_m(4.0 / 3.0, 15.0) - 15.0).abs() < 1.0e-5);
-}
-
-#[test]
-fn viewport_interest_remains_finite_at_extreme_zoom() {
-    assert!(viewport_interest_radius_m(4.0, f32::MAX).is_finite());
+fn view_remains_finite_at_extreme_zoom() {
     assert!(view_width_m(4.0, f32::MAX).is_finite());
     let scale = scale_bar(f32::MAX, 1.0);
     assert!(scale.distance_m.is_finite());
@@ -89,7 +82,8 @@ fn gameplay_views_trade_width_for_height_at_equal_area() {
         assert!((width_m / width_px as f32 - height_m / height_px as f32).abs() < 1e-6);
         let scale = scale_bar(height_m, height_px as f32);
         assert!((scale.distance_m * height_px as f32 / scale.width_px - height_m).abs() < 1e-4);
-        assert!(viewport_interest_radius_m(aspect, height_m) >= width_m.hypot(height_m) / 2.0);
+        // Boats must arrive before their bow shows in a corner.
+        assert!(f64::from(width_m.hypot(height_m) / 2.0) + 2.3 < protocol::VISIBILITY_RADIUS_M);
     }
     assert_eq!(
         gameplay_view_height_m(16.0 / 9.0, DEFAULT_VIEW_HEIGHT_M),

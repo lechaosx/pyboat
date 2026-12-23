@@ -174,6 +174,33 @@ async fn close_reason(client: &TestClient) -> CloseReason {
     }
 }
 
+fn watch_message(sequence: i64, boat_id: &str) -> Vec<u8> {
+    encode_client_message(&ClientMessage::Viewport {
+        sequence,
+        spectator_target: Some(boat_id.into()),
+    })
+    .unwrap()
+}
+
+// The boat in the middle of a client's next snapshot.
+async fn watched_boat(client: &TestClient) -> Option<String> {
+    let ServerMessage::Snapshot { focus_m, boats, .. } = receive_snapshot(client).await else {
+        panic!("expected snapshot message");
+    };
+    boats
+        .into_iter()
+        .find(|boat| [boat.x, boat.y] == focus_m)
+        .map(|boat| boat.id)
+}
+
+async fn wait_until_watching(client: &TestClient, boat_id: &str) {
+    timeout(Duration::from_secs(1), async {
+        while watched_boat(client).await.as_deref() != Some(boat_id) {}
+    })
+    .await
+    .unwrap();
+}
+
 fn close(client: &TestClient) {
     client.connection.close(0_u32.into(), b"test complete");
 }
@@ -404,10 +431,11 @@ async fn snapshots_are_complete_current_interest_sets() {
     }
 
     let (registered_tick, _, _) = next_snapshot(&clients[4]).await;
-    let boats = timeout(Duration::from_secs(1), async {
+    // The flight after joining, in which a client sees farther, is over by then.
+    let boats = timeout(Duration::from_secs(4), async {
         loop {
             let (tick, boats, _) = next_snapshot(&clients[0]).await;
-            if tick >= registered_tick {
+            if tick >= registered_tick + 180 {
                 break boats;
             }
         }
@@ -455,68 +483,93 @@ async fn snapshots_are_complete_current_interest_sets() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_client_sees_no_further_than_the_game_shows() {
+    let server = start_server();
+    let url = format!("{}{BOAT_KEY_QUERY}7", server_url(server.address));
+    let (player, _) = connect_to(&url, server.certificate_hash.clone()).await;
+    let join = encode_client_message(&ClientMessage::Join {
+        nickname: "Sailor".into(),
+        input_sequence: 1,
+    })
+    .unwrap();
+    send_reliable(&player.connection, &join).await;
+    while next_snapshot(&player).await.1.is_empty() {}
+    let mut fleet = Vec::new();
+    for _ in 0..4 {
+        fleet.push(connect(&server).await.0);
+    }
+    let (joined_tick, _, _) = next_snapshot(&fleet[3]).await;
+    // Over half a second, from three seconds after the last boat joined.
+    let farthest_boat_m = async |client: &TestClient| {
+        let mut farthest_m = 0.0_f64;
+        let mut checked = 0;
+        while checked < 30 {
+            let ServerMessage::Snapshot {
+                tick,
+                focus_m,
+                boats,
+                ..
+            } = receive_snapshot(client).await
+            else {
+                panic!("expected snapshot message");
+            };
+            if tick > joined_tick + 180 {
+                assert!(boats.len() > 1);
+                for boat in &boats {
+                    farthest_m = farthest_m.max((boat.x - focus_m[0]).hypot(boat.y - focus_m[1]));
+                }
+                checked += 1;
+            }
+        }
+        farthest_m
+    };
+
+    let sailing_m = farthest_boat_m(&player).await;
+    assert!(sailing_m < 25.0, "sailing: {sailing_m} m");
+
+    let (spectator, _) = connect_spectator(&server).await;
+    let watching_m = farthest_boat_m(&spectator).await;
+    assert!(watching_m < 25.0, "watching: {watching_m} m");
+
+    let (returned, _) = connect_to(&url, server.certificate_hash.clone()).await;
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(1) {
+        let (_, boats, _) = next_snapshot(&returned).await;
+        assert!(boats.iter().any(|boat| boat.acknowledged_input.is_some()));
+        assert!(
+            boats.iter().all(|boat| boat.id != "player-5"),
+            "coming back shows the farthest boat"
+        );
+    }
+    server.task.abort();
+}
+
+#[tokio::test(start_paused = true)]
 async fn stale_viewport_stream_cannot_overwrite_a_newer_update() {
     let server = start_server();
-    let mut clients = Vec::new();
-    for _ in 0..5 {
-        clients.push(connect(&server).await.0);
-    }
-    let (registered_tick, _, _) = next_snapshot(&clients[4]).await;
-    let mut stale_stream = clients[0]
+    let _fleet = [connect(&server).await, connect(&server).await];
+    let (spectator, _) = connect_spectator(&server).await;
+    let mut stale_stream = spectator
         .connection
         .open_uni()
         .await
         .unwrap()
         .await
         .unwrap();
-    let stale = encode_client_message(&ClientMessage::Viewport {
-        sequence: -1,
-        radius: 100.0,
-        spectator_target: None,
-    })
-    .unwrap();
-    stale_stream.write_all(&stale).await.unwrap();
-    let current = encode_client_message(&ClientMessage::Viewport {
-        sequence: 0,
-        radius: 1.0,
-        spectator_target: None,
-    })
-    .unwrap();
-    send_reliable(&clients[0].connection, &current).await;
+    stale_stream
+        .write_all(&watch_message(-1, "player-1"))
+        .await
+        .unwrap();
+    send_reliable(&spectator.connection, &watch_message(0, "player-2")).await;
+    wait_until_watching(&spectator, "player-2").await;
 
-    let applied_tick = timeout(Duration::from_secs(1), async {
-        loop {
-            let (tick, boats, _) = next_snapshot(&clients[0]).await;
-            if tick >= registered_tick
-                && boats
-                    .iter()
-                    .all(|boat| !matches!(boat.id.as_str(), "player-3" | "player-4" | "player-5"))
-            {
-                break tick;
-            }
-        }
-    })
-    .await
-    .unwrap();
     stale_stream.finish().await.unwrap();
-
-    let mut checked = 0;
-    while checked < 5 {
-        let (tick, boats, _) = next_snapshot(&clients[0]).await;
-        if tick <= applied_tick {
-            continue;
-        }
-        assert!(
-            boats
-                .iter()
-                .all(|boat| !matches!(boat.id.as_str(), "player-3" | "player-4" | "player-5")),
-            "stale viewport update expanded interest",
+    for _ in 0..30 {
+        assert_eq!(
+            watched_boat(&spectator).await.as_deref(),
+            Some("player-2"),
+            "a stale viewport update changed the watched boat",
         );
-        checked += 1;
-    }
-
-    for client in &clients {
-        close(client);
     }
     server.task.abort();
 }
@@ -600,13 +653,10 @@ async fn unfinished_reliable_stream_does_not_block_input_datagrams() {
 #[tokio::test(start_paused = true)]
 async fn reset_reliable_stream_does_not_block_later_viewport_updates() {
     let server = start_server();
-    let mut clients = Vec::new();
-    for _ in 0..5 {
-        clients.push(connect(&server).await.0);
-    }
-    let (registered_tick, _, _) = next_snapshot(&clients[4]).await;
+    let _fleet = [connect(&server).await, connect(&server).await];
+    let (spectator, _) = connect_spectator(&server).await;
 
-    let mut reset_stream = clients[0]
+    let mut reset_stream = spectator
         .connection
         .open_uni()
         .await
@@ -617,33 +667,8 @@ async fn reset_reliable_stream_does_not_block_later_viewport_updates() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     reset_stream.reset(0_u32.into()).unwrap();
 
-    let viewport = encode_client_message(&ClientMessage::Viewport {
-        sequence: 1,
-        radius: 1.0,
-        spectator_target: None,
-    })
-    .unwrap();
-    send_reliable(&clients[0].connection, &viewport).await;
-
-    timeout(Duration::from_secs(1), async {
-        let mut checked = 0;
-        while checked < 5 {
-            let (tick, boats, _) = next_snapshot(&clients[0]).await;
-            if tick >= registered_tick
-                && boats
-                    .iter()
-                    .all(|boat| !matches!(boat.id.as_str(), "player-3" | "player-4" | "player-5"))
-            {
-                checked += 1;
-            }
-        }
-    })
-    .await
-    .unwrap();
-
-    for client in &clients {
-        close(client);
-    }
+    send_reliable(&spectator.connection, &watch_message(1, "player-2")).await;
+    wait_until_watching(&spectator, "player-2").await;
     server.task.abort();
 }
 
@@ -667,7 +692,6 @@ async fn unsupported_reliable_protocol_version_closes_the_session() {
     let (client, _) = connect(&server).await;
     let mut viewport = encode_client_message(&ClientMessage::Viewport {
         sequence: 1,
-        radius: 10.0,
         spectator_target: None,
     })
     .unwrap();
@@ -893,8 +917,9 @@ async fn relay(
     address
 }
 
-// How many ticks old each snapshot of four seconds is as it reaches a player
-// 40 ms away who sees `boats` boats.
+// How many ticks old each snapshot is as it reaches a player 40 ms away who
+// sees `boats` boats, over 2.5 s of the flight after joining, in which a player
+// sees them all.
 async fn snapshot_ages(boats: usize, bytes_per_second: f64) -> Vec<i64> {
     let server = start_server();
     let mut fleet = Vec::new();
@@ -911,26 +936,23 @@ async fn snapshot_ages(boats: usize, bytes_per_second: f64) -> Vec<i64> {
     }
     let address = relay(server.address, Duration::from_millis(40), bytes_per_second).await;
     let (player, _) = connect_to(&server_url(address), server.certificate_hash.clone()).await;
+    // The boat farthest from where the player then spawns.
+    let watched = format!("player-{}", boats - 1);
+    send_reliable(&player.connection, &watch_message(1, &watched)).await;
+    wait_until_watching(&player, &watched).await;
     let join = encode_client_message(&ClientMessage::Join {
         nickname: "Sailor".into(),
         input_sequence: 1,
     })
     .unwrap();
     send_reliable(&player.connection, &join).await;
-    let viewport = encode_client_message(&ClientMessage::Viewport {
-        sequence: 1,
-        radius: 100.0,
-        spectator_target: None,
-    })
-    .unwrap();
-    send_reliable(&player.connection, &viewport).await;
     while next_snapshot(&player).await.1.len() < boats {}
 
     let (nearby, _) = connect_spectator(&server).await;
     let start = Instant::now();
     let (start_tick, _, _) = next_snapshot(&nearby).await;
     let mut ages = Vec::new();
-    while start.elapsed() < Duration::from_secs(4) {
+    while start.elapsed() < Duration::from_millis(2500) {
         let (tick, _, _) = next_snapshot(&player).await;
         let now_tick = start_tick as i64 + (start.elapsed().as_secs_f64() * 60.0) as i64;
         ages.push(now_tick - tick as i64);
@@ -943,8 +965,8 @@ async fn snapshot_ages(boats: usize, bytes_per_second: f64) -> Vec<i64> {
 async fn snapshots_over_one_datagram_keep_their_rate_over_a_distance() {
     let ages = snapshot_ages(8, f64::INFINITY).await;
     assert!(
-        ages.len() > 200,
-        "{} snapshots arrived in 240 ticks",
+        ages.len() > 125,
+        "{} snapshots arrived in 150 ticks",
         ages.len()
     );
 }
