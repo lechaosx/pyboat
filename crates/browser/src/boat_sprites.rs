@@ -777,6 +777,12 @@ impl BoatSprites {
                 batch.draw(&mut pass);
             }
             let final_pass = batches.clone().skip(1).all(|batch| !batch.sail);
+            // Mobile GPUs copy stored samples out of their tile memory.
+            let store = if final_pass {
+                wgpu::StoreOp::Discard
+            } else {
+                wgpu::StoreOp::Store
+            };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Boat shared depth"),
                 color_attachments: &[
@@ -790,7 +796,7 @@ impl BoatSprites {
                             } else {
                                 wgpu::LoadOp::Load
                             },
-                            store: wgpu::StoreOp::Store,
+                            store,
                         },
                     }),
                     targets.auxiliary.as_ref().map(|(view, resolved)| {
@@ -804,7 +810,7 @@ impl BoatSprites {
                                 } else {
                                     wgpu::LoadOp::Load
                                 },
-                                store: wgpu::StoreOp::Store,
+                                store,
                             },
                         }
                     }),
@@ -817,7 +823,7 @@ impl BoatSprites {
                         } else {
                             wgpu::LoadOp::Load
                         },
-                        store: wgpu::StoreOp::Store,
+                        store,
                     }),
                     stencil_ops: None,
                 }),

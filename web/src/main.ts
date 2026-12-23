@@ -593,11 +593,12 @@ try {
         updateGraphicsResolution(new URLSearchParams(game.graphics_settings()));
         nextGraphicsUpdateMs = timeMs + 1000;
       }
-      // The rudder uses counterclockwise world angles; CSS rotates clockwise.
-      wheel.style.transform = `rotate(${-game.rudder_angle_rad()}rad)`;
       const frames = game.presented_frames();
+      const drawn = frames > lastPresentedFrames;
+      // The rudder uses counterclockwise world angles; CSS rotates clockwise.
+      if (drawn) wheel.style.transform = `rotate(${-game.rudder_angle_rad()}rad)`;
       if (connected) {
-        if (!document.hidden && frames > lastPresentedFrames) {
+        if (!document.hidden && drawn) {
           if (!fpsStart) fpsStart = { timeMs, frames };
           else if (timeMs - fpsStart.timeMs >= 1000) {
             const rate = (frames - fpsStart.frames) * 1000 / (timeMs - fpsStart.timeMs);
@@ -607,7 +608,7 @@ try {
           }
         }
         const width = game.scale_bar_width_px();
-        if (Number.isFinite(width) && width > 0) {
+        if (drawn && Number.isFinite(width) && width > 0) {
           scale.hidden = false; scaleLabel.textContent = game.scale_bar_label(); scaleLine.style.width = `${width}px`;
         }
       } else {
