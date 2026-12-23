@@ -1577,9 +1577,9 @@ fn vegetation_dormancy_from_anomaly(
 // The lunar and solar tides' angles.
 fn tide_angles() -> vec2<f32> {
     let solar_hour_angle = TAU * (surface_local_solar_phase() - 0.5);
-    let solar_longitude_phase = scene.world_phases_and_pixel_footprint_m.y - 0.25;
-    let lunar_phase = scene.world_phases_and_pixel_footprint_m.z - solar_longitude_phase;
-    let lunar_hour_angle = solar_hour_angle + TAU * lunar_phase;
+    let lunar_hour_angle = solar_hour_angle
+        + scene.celestial_orbit_angles.y
+        - scene.celestial_orbit_angles.w;
     let phase_offset = TAU * surface_tidal_phase_offset;
     return 2.0 * (vec2<f32>(lunar_hour_angle, solar_hour_angle) + phase_offset);
 }
@@ -1602,11 +1602,11 @@ fn tide_amplitude_and_phase() -> vec2<f32> {
 }
 
 // The game clock's day in seconds, and the turns the lunar tide's angle makes
-// per turn of the Sun's hour angle: twice the Moon's hour angle, which gains
+// per turn of the Sun's hour angle: twice the Moon's hour angle, which loses
 // a turn on the Sun's every 28-day phase cycle. Keep synchronized with
 // WORLD_DAY_SECONDS and WORLD_LUNAR_PHASE_CYCLE_DAYS in crates/game/src/lib.rs.
 const WORLD_DAY_SECONDS: f32 = 86400.0;
-const LUNAR_TIDE_TURNS_PER_SOLAR_TURN: f32 = 2.0 * (1.0 + 1.0 / 28.0);
+const LUNAR_TIDE_TURNS_PER_SOLAR_TURN: f32 = 2.0 * (1.0 - 1.0 / 28.0);
 
 // The Sun's daily course at latitude φ under declination δ: μ₀ = sin φ sin δ
 // + cos φ cos δ cos H. Its mean and amplitude, the hour angle of sunset from
@@ -1743,9 +1743,9 @@ fn ocean_tide_height_sample(
     let tidal_phase = 0.08 * tide.lag.value;
     let tidal_phase_gradient = 0.08 * tide.lag.gradient;
     let solar_hour_angle = TAU * (atmosphere.climate.local_solar_phase - 0.5);
-    let solar_longitude_phase = scene.world_phases_and_pixel_footprint_m.y - 0.25;
-    let lunar_phase = scene.world_phases_and_pixel_footprint_m.z - solar_longitude_phase;
-    let lunar_hour_angle = solar_hour_angle + TAU * lunar_phase;
+    let lunar_hour_angle = solar_hour_angle
+        + scene.celestial_orbit_angles.y
+        - scene.celestial_orbit_angles.w;
     let lunar_angle = 2.0 * (lunar_hour_angle + TAU * tidal_phase);
     let solar_angle = 2.0 * (solar_hour_angle + TAU * tidal_phase);
     let tide_sum = cos(lunar_angle) + 0.46 * cos(solar_angle);

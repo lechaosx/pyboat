@@ -1237,14 +1237,23 @@ fn seasonal_latitude_factor(geographic_latitude_degrees: f32) -> f32 {
     }
 }
 
-pub fn tide_height_m(tide: TidalConditions, conditions: CelestialConditions) -> f32 {
+/// The lunar and solar tides' angles.
+fn tide_angles(tide: TidalConditions, conditions: CelestialConditions) -> (f64, f64) {
+    let orbit = celestial_orbit(conditions);
     let solar_hour_angle = std::f64::consts::TAU * (f64::from(conditions.day_phase) - 0.5);
     let lunar_hour_angle =
-        solar_hour_angle + std::f64::consts::TAU * f64::from(moon_phase(conditions));
+        solar_hour_angle + orbit.solar_right_ascension_rad - orbit.lunar_right_ascension_rad;
     let phase_offset = std::f64::consts::TAU * f64::from(tide.phase_offset);
-    let lunar_tide = libm::cos(2.0 * (lunar_hour_angle + phase_offset));
-    let solar_tide = 0.46 * libm::cos(2.0 * (solar_hour_angle + phase_offset));
-    0.5 * tide.reference_range_m * ((lunar_tide + solar_tide) / 1.46) as f32
+    (
+        2.0 * (lunar_hour_angle + phase_offset),
+        2.0 * (solar_hour_angle + phase_offset),
+    )
+}
+
+pub fn tide_height_m(tide: TidalConditions, conditions: CelestialConditions) -> f32 {
+    let (lunar_angle, solar_angle) = tide_angles(tide, conditions);
+    let tide_sum = libm::cos(lunar_angle) + 0.46 * libm::cos(solar_angle);
+    0.5 * tide.reference_range_m * (tide_sum / 1.46) as f32
 }
 
 // Procedural fields share single-precision coordinate arithmetic with WGSL.
@@ -2795,12 +2804,7 @@ fn tide_height_gradient_per_m(
     celestial: CelestialConditions,
     tidal_sample: TidalSample,
 ) -> Vector {
-    let solar_hour_angle = std::f64::consts::TAU * (f64::from(celestial.day_phase) - 0.5);
-    let lunar_hour_angle =
-        solar_hour_angle + std::f64::consts::TAU * f64::from(moon_phase(celestial));
-    let phase_offset = std::f64::consts::TAU * f64::from(tidal_sample.conditions.phase_offset);
-    let lunar_angle = 2.0 * (lunar_hour_angle + phase_offset);
-    let solar_angle = 2.0 * (solar_hour_angle + phase_offset);
+    let (lunar_angle, solar_angle) = tide_angles(tidal_sample.conditions, celestial);
     let tide_sum = libm::cos(lunar_angle) + 0.46 * libm::cos(solar_angle);
     let local_hour_gradient = Vector::new(
         (std::f64::consts::TAU / f64::from(world_geometry.width_m() as f32)) as f32,
