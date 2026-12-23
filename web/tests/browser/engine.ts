@@ -19,8 +19,6 @@ export class BrowserGame {
   leave_boat() { this.calls.push("leave"); this.state = "leaving"; }
   reconnect() { this.calls.push("reconnect"); this.state = "connecting"; }
   supports_leaving_boat() { return true; }
-  needs_reload() { return false; }
-  status() { return "Connection lost."; }
   graphics_settings() { return "quality=medium&waves=medium&material=medium&caustics=soft&renderScale=&pixelRatio=2&fps=60&autoResolution=0&effectiveRenderScale=1"; }
   presented_frames() { return performance.now() / 17; }
   scale_bar_width_px() { return 96; }

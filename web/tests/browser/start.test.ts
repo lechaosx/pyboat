@@ -220,3 +220,70 @@ test("the gamepad's A button presses Set sail once", async (t) => {
   await gamepad(page, true, [0, 0]);
   assert.equal((await calls(page)).length, 1);
 });
+
+const reconnected = (page: Page) => page.waitForFunction(() => window.engine.state === "connecting");
+
+test("a trouble while the game loads takes back Set sail, also from under a half-typed name", async (t) => {
+  const page = await openPage(t);
+  await page.locator("#join").click();
+  await startEngine(page);
+  await page.locator("#nickname").fill("Old Mar");
+  await answer(page, "refused");
+  await page.getByRole("heading", { name: "Can’t join right now" }).waitFor();
+  await reconnected(page);
+  await answer(page, "ready");
+  assert.deepEqual(await calls(page), ["reconnect"]);
+  assert.equal(await page.locator("#join").textContent(), "Set sail");
+});
+
+test("a long trouble is tried less often", async (t) => {
+  const page = await openPage(t);
+  await page.clock.install();
+  await startEngine(page);
+  const triesInAMinute = async () => {
+    await calls(page);
+    for (let second = 0; second < 60; second += 1) {
+      await page.evaluate(() => { window.engine.state = "unreachable"; });
+      await page.clock.runFor(1000);
+    }
+    return (await calls(page)).length;
+  };
+  const first = await triesInAMinute();
+  await page.clock.runFor(300_000);
+  const later = await triesInAMinute();
+  assert.ok(first >= 8 && later >= 1 && later <= 3, `${first} tries in the first minute, ${later} in a later one`);
+});
+
+test("a player who loses the connection returns by themselves and learns what happened", async (t) => {
+  const page = await openPage(t);
+  await startEngine(page);
+  await answer(page, "playing");
+  await answer(page, "lost");
+  assert.ok(await page.getByRole("heading", { name: "Connection lost" }).isVisible());
+  await reconnected(page);
+  await answer(page, "unreachable");
+  await page.getByRole("button", { name: "Try now" }).click();
+  assert.deepEqual(await calls(page), ["reconnect", "reconnect"]);
+  await answer(page, "ready", [["player-1", "First"]]);
+  assert.match(await page.locator("#status").innerText(), /your boat/);
+  assert.ok(await page.getByRole("button", { name: "Set sail" }).isVisible());
+});
+
+test("losing the connection leaves a visitor in the settings and claims no lost boat", async (t) => {
+  const page = await openPage(t);
+  await startEngine(page);
+  await answer(page, "ready");
+  await page.getByRole("button", { name: "Settings" }).click();
+  await answer(page, "lost");
+  await reconnected(page);
+  await answer(page, "unreachable");
+  assert.ok(await page.getByRole("heading", { name: "Settings" }).isVisible());
+  await page.getByRole("button", { name: "Done" }).click();
+  await reconnected(page);
+  await answer(page, "ready");
+  await page.getByRole("button", { name: "Set sail" }).click();
+  await answer(page, "lost");
+  await reconnected(page);
+  await answer(page, "ready");
+  assert.doesNotMatch(await page.locator("#status").innerText(), /your boat/);
+});

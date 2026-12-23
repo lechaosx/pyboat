@@ -2984,7 +2984,6 @@ pub struct BrowserGame {
     client: Rc<RefCell<MultiplayerClient>>,
     pending_snapshot: Rc<RefCell<Option<ServerMessage>>>,
     connection_status: Rc<Cell<ConnectionStatus>>,
-    close_notice: Rc<RefCell<Option<String>>>,
     transport: Rc<RefCell<Option<Session>>>,
     pending_datagrams: Rc<RefCell<VecDeque<Vec<u8>>>>,
     pending_viewport: Rc<RefCell<Option<Vec<u8>>>>,
@@ -3007,16 +3006,17 @@ pub struct BrowserGame {
 enum ConnectionStatus {
     Connecting,
     Open,
-    Error,
+    Unreachable,
     Incompatible,
-    Closed,
+    Refused,
+    Lost,
 }
 
 impl From<protocol::ProtocolError> for ConnectionStatus {
     fn from(error: protocol::ProtocolError) -> Self {
         match error {
             protocol::ProtocolError::UnsupportedVersion(_) => Self::Incompatible,
-            _ => Self::Error,
+            _ => Self::Lost,
         }
     }
 }
@@ -3046,7 +3046,6 @@ impl BrowserGame {
         let client = Rc::new(RefCell::new(MultiplayerClient::new()));
         let pending_snapshot = Rc::new(RefCell::new(None));
         let connection_status = Rc::new(Cell::new(ConnectionStatus::Connecting));
-        let close_notice = Rc::new(RefCell::new(None));
         let transport = Rc::new(RefCell::new(None));
         let pending_datagrams = Rc::new(RefCell::new(VecDeque::new()));
         let pending_viewport = Rc::new(RefCell::new(None));
@@ -3057,7 +3056,6 @@ impl BrowserGame {
             Rc::clone(&client),
             Rc::clone(&pending_snapshot),
             Rc::clone(&connection_status),
-            Rc::clone(&close_notice),
             Rc::clone(&transport),
             Rc::clone(&pending_datagrams),
             Rc::clone(&pending_viewport),
@@ -3082,7 +3080,7 @@ impl BrowserGame {
         .await
         .inspect_err(|_| {
             // A session that opens after this closes itself.
-            connection_status.set(ConnectionStatus::Closed);
+            connection_status.set(ConnectionStatus::Lost);
             if let Some(session) = transport.borrow_mut().take() {
                 session.close(0, "Client shutdown");
             }
@@ -3092,7 +3090,6 @@ impl BrowserGame {
             client,
             pending_snapshot,
             connection_status,
-            close_notice,
             transport,
             pending_datagrams,
             pending_viewport,
@@ -3181,6 +3178,10 @@ impl BrowserGame {
             &self.sending_reliable,
         );
         let client = self.client.borrow();
+        // Without a world the last picture stays, as while reconnecting.
+        if client.tick().is_none() {
+            return Ok(());
+        }
         let before = self.renderer.presented_frames;
         self.renderer.render(
             &client.scenes_at(camera_m),
@@ -3191,7 +3192,7 @@ impl BrowserGame {
             camera_m,
             height_m,
         )?;
-        if client.tick().is_some() && self.renderer.presented_frames > before {
+        if self.renderer.presented_frames > before {
             self.world_presented = true;
         }
         Ok(())
@@ -3262,7 +3263,7 @@ impl BrowserGame {
     }
 
     fn shutdown(&mut self) {
-        self.connection_status.set(ConnectionStatus::Closed);
+        self.connection_status.set(ConnectionStatus::Lost);
         self.pending_datagrams.borrow_mut().clear();
         self.pending_viewport.borrow_mut().take();
         disconnect_and_clear_pending_snapshot(
@@ -3285,7 +3286,6 @@ impl BrowserGame {
         self.client = Rc::new(RefCell::new(MultiplayerClient::new()));
         self.pending_snapshot = Rc::new(RefCell::new(None));
         self.connection_status = Rc::new(Cell::new(ConnectionStatus::Connecting));
-        self.close_notice = Rc::new(RefCell::new(None));
         self.transport = Rc::new(RefCell::new(None));
         self.pending_datagrams = Rc::new(RefCell::new(VecDeque::new()));
         self.pending_viewport = Rc::new(RefCell::new(None));
@@ -3301,7 +3301,6 @@ impl BrowserGame {
             Rc::clone(&self.client),
             Rc::clone(&self.pending_snapshot),
             Rc::clone(&self.connection_status),
-            Rc::clone(&self.close_notice),
             Rc::clone(&self.transport),
             Rc::clone(&self.pending_datagrams),
             Rc::clone(&self.pending_viewport),
@@ -3335,9 +3334,10 @@ impl BrowserGame {
     pub fn session_state(&self) -> String {
         match self.connection_status.get() {
             ConnectionStatus::Connecting => "connecting",
-            ConnectionStatus::Error | ConnectionStatus::Incompatible | ConnectionStatus::Closed => {
-                "disconnected"
-            }
+            ConnectionStatus::Unreachable => "unreachable",
+            ConnectionStatus::Incompatible => "incompatible",
+            ConnectionStatus::Refused => "refused",
+            ConnectionStatus::Lost => "lost",
             ConnectionStatus::Open if !self.world_presented => "loading",
             ConnectionStatus::Open if self.joining => "joining",
             ConnectionStatus::Open if self.leaving => "leaving",
@@ -3348,11 +3348,6 @@ impl BrowserGame {
             },
         }
         .into()
-    }
-
-    /// Whether only a newer page or server can end the disconnection.
-    pub fn needs_reload(&self) -> bool {
-        self.connection_status.get() == ConnectionStatus::Incompatible
     }
 
     pub fn join(&mut self, nickname: String) -> Result<(), JsValue> {
@@ -3370,17 +3365,13 @@ impl BrowserGame {
         self.joining = true;
         self.client.borrow_mut().set_motion_intent(0.0, 0.0);
         let status = Rc::clone(&self.connection_status);
-        let notice = Rc::clone(&self.close_notice);
         let client = Rc::clone(&self.client);
         let pending = Rc::clone(&self.pending_snapshot);
         spawn_local(async move {
             if !send_reliable_message(&session, &message).await
                 && status.get() == ConnectionStatus::Open
             {
-                status.set(ConnectionStatus::Error);
-                notice.replace(Some(
-                    "Could not join. Choose Reconnect to try again.".into(),
-                ));
+                status.set(ConnectionStatus::Lost);
                 disconnect_and_clear_pending_snapshot(
                     &mut client.borrow_mut(),
                     &mut pending.borrow_mut(),
@@ -3412,7 +3403,6 @@ impl BrowserGame {
         self.leaving = true;
         self.client.borrow_mut().set_motion_intent(0.0, 0.0);
         let status = Rc::clone(&self.connection_status);
-        let notice = Rc::clone(&self.close_notice);
         let client = Rc::clone(&self.client);
         let pending = Rc::clone(&self.pending_snapshot);
         spawn_local(async move {
@@ -3420,10 +3410,7 @@ impl BrowserGame {
                 && status.get() == ConnectionStatus::Open
                 && client.borrow().player_id() == Some(boat_id.as_str())
             {
-                status.set(ConnectionStatus::Error);
-                notice.replace(Some(
-                    "Could not leave the boat. Choose Reconnect to try again.".into(),
-                ));
+                status.set(ConnectionStatus::Lost);
                 disconnect_and_clear_pending_snapshot(
                     &mut client.borrow_mut(),
                     &mut pending.borrow_mut(),
@@ -3481,29 +3468,6 @@ impl BrowserGame {
     pub fn rudder_angle_rad(&self) -> f64 {
         self.client.borrow().rudder_angle_rad().unwrap_or(0.0)
     }
-
-    pub fn status(&self) -> String {
-        match self.connection_status.get() {
-            ConnectionStatus::Connecting => "Connecting to authoritative server…".to_owned(),
-            ConnectionStatus::Open => if self.client.borrow().tick().is_some() {
-                "Spectating the live match"
-            } else {
-                "Loading shared world…"
-            }
-            .into(),
-            ConnectionStatus::Error => self
-                .close_notice
-                .borrow()
-                .clone()
-                .unwrap_or_else(|| "Could not connect. Choose Reconnect to try again.".into()),
-            ConnectionStatus::Incompatible => "This page and the server run different versions of the game. Reload the page. If you still see this, the server is waiting for an update, so try again later.".into(),
-            ConnectionStatus::Closed => self
-                .close_notice
-                .borrow()
-                .clone()
-                .unwrap_or_else(|| "Connection lost. Choose Reconnect to try again.".into()),
-        }
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3511,7 +3475,6 @@ fn connect_webtransport(
     protocol_client: Rc<RefCell<MultiplayerClient>>,
     pending_snapshot: Rc<RefCell<Option<ServerMessage>>>,
     connection_status: Rc<Cell<ConnectionStatus>>,
-    close_notice: Rc<RefCell<Option<String>>>,
     transport: Rc<RefCell<Option<Session>>>,
     pending_datagrams: Rc<RefCell<VecDeque<Vec<u8>>>>,
     pending_viewport: Rc<RefCell<Option<Vec<u8>>>>,
@@ -3534,11 +3497,7 @@ fn connect_webtransport(
                 if connection_status.get() == ConnectionStatus::Connecting {
                     protocol_client.borrow_mut().disconnect();
                     log_transport_error(&error.to_string());
-                    close_notice.replace(Some(connection_notice(
-                        &error,
-                        "Could not connect. Check your connection and choose Reconnect.",
-                    )));
-                    connection_status.set(ConnectionStatus::Error);
+                    connection_status.set(ConnectionStatus::Unreachable);
                 }
                 return;
             }
@@ -3567,7 +3526,6 @@ fn connect_webtransport(
             session,
             protocol_client,
             connection_status,
-            close_notice,
             Rc::clone(&pending_snapshot),
             Rc::clone(&transport),
         );
@@ -3654,7 +3612,7 @@ fn receive_reliable_messages(
                         &pending_snapshot,
                         &connection_status,
                         &transport,
-                        ConnectionStatus::Error,
+                        ConnectionStatus::Lost,
                     );
                     break;
                 }
@@ -3751,42 +3709,31 @@ fn fail_protocol(
     session.close(1, "Protocol error");
 }
 
-fn connection_notice(error: &web_transport_wasm::Error, fallback: &str) -> String {
-    match error {
-        web_transport_wasm::Error::Session { reason, .. } if !reason.trim().is_empty() => {
-            format!(
-                "{}. Choose Reconnect to try again.",
-                reason.trim().trim_end_matches('.')
-            )
-        }
-        _ => fallback.into(),
-    }
-}
-
 fn watch_connection_close(
     session: Session,
     protocol_client: Rc<RefCell<MultiplayerClient>>,
     connection_status: Rc<Cell<ConnectionStatus>>,
-    close_notice: Rc<RefCell<Option<String>>>,
     pending_snapshot: Rc<RefCell<Option<ServerMessage>>>,
     transport: Rc<RefCell<Option<Session>>>,
 ) {
     spawn_local(async move {
         let error = session.closed().await;
+        // The server closes the QUIC connection and not the session, so its
+        // reason doesn't reach a browser. A full match closes a connection
+        // before the welcome, but so can a lost one.
+        let closed = if protocol_client.borrow().is_ready() {
+            ConnectionStatus::Lost
+        } else {
+            ConnectionStatus::Refused
+        };
         transport.borrow_mut().take();
         disconnect_and_clear_pending_snapshot(
             &mut protocol_client.borrow_mut(),
             &mut pending_snapshot.borrow_mut(),
         );
         log_transport_error(&error.to_string());
-        if close_notice.borrow().is_none() {
-            close_notice.replace(Some(connection_notice(
-                &error,
-                "Connection lost. Choose Reconnect to try again.",
-            )));
-        }
         if connection_status.get() == ConnectionStatus::Open {
-            connection_status.set(ConnectionStatus::Closed);
+            connection_status.set(closed);
         }
     });
 }

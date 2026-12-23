@@ -44,6 +44,9 @@ canvas.shown {
   opacity: 1;
   transition: opacity 1.4s ease-out;
 }
+canvas.still {
+  filter: saturate(.45) brightness(.7);
+}
 [hidden] {
   display: none !important;
 }
