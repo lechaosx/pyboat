@@ -5,6 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#101e2a" />
     <title>Under sail</title>
+    <meta name="description" content="Sail with others on one living sea. It runs in the browser, with nothing to install." />
+    <meta property="og:title" content="Under sail" />
+    <meta property="og:description" content="Sail with others on one living sea. It runs in the browser, with nothing to install." />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   </head>
   <body>
     <main>
@@ -27,6 +32,8 @@
             </div>
           </form>
           <section id="spectators" class="fleet" hidden><h2>At sea <span id="fleet-count"></span></h2><p class="hint">Choose a captain to follow</p><div id="spectator-list" class="player-list"></div></section>
+          <!-- The AGPL gives players the source of the version they play: whoever hosts a changed one links to theirs here. -->
+          <p class="source"><a href="https://github.com/lechaosx/pyboat" target="_blank" rel="noopener">Source code</a></p>
         </div>
         <div id="settings" hidden>
           <header class="dialog-header settings-header"><h2 id="settings-title">Settings</h2><button id="graphics-close" type="button" class="quiet">Back</button></header>

@@ -84,5 +84,6 @@ set `CHROMIUM` to the path of your own.
 ## License
 
 Copyright (C) 2026 Drahomír Dlabaja. [AGPL-3.0-only](LICENSE): whoever lets others
-play a changed version must offer those players its source. Parts taken from other
+play a changed version must offer those players its source, which the page links
+as "Source code" in [web/index.html](web/index.html). Parts taken from other
 projects keep the license named beside them.

@@ -55,7 +55,14 @@ button:disabled {
   opacity: .45;
   cursor: default;
 }
-button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible {
+.welcome .source {
+  margin-top: 1.4rem;
+  font-size: .75rem;
+}
+.source a {
+  color: var(--muted);
+}
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible {
   outline: 2px solid var(--brass);
   outline-offset: 3px;
 }
