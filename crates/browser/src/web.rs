@@ -59,6 +59,40 @@ extern "C" {
     fn canvas_has_hdr_output(canvas: &HtmlCanvasElement) -> bool;
 }
 
+// wgpu only creates pipelines synchronously, and Chromium builds those one after
+// another while every upload waits. Until wgpu has asynchronous creation
+// (https://github.com/gfx-rs/wgpu/pull/10438), a new pipeline starts as a
+// stand-in that `setPipeline` swaps for the real one, and nothing may draw
+// before `pipelinesBuilt`. Stand-ins have no methods, so every pipeline needs an
+// explicit layout.
+//
+// Every build under way holds memory in the browser's graphics process, and a
+// phone may close the page for it, so phones build one at a time.
+#[wasm_bindgen(inline_js = "
+const built = new WeakMap();
+const building = [];
+export function buildPipelinesAsynchronously(oneAtATime) {
+    for (const kind of ['Render', 'Compute']) {
+        GPUDevice.prototype[`create${kind}Pipeline`] = function (descriptor) {
+            const standIn = {};
+            const build = () => this[`create${kind}PipelineAsync`](descriptor).then(pipeline => { built.set(standIn, pipeline); });
+            building.push(oneAtATime && building.length ? building.at(-1).then(build) : build());
+            return standIn;
+        };
+        const encoder = globalThis[`GPU${kind}PassEncoder`].prototype;
+        const setPipeline = encoder.setPipeline;
+        encoder.setPipeline = function (pipeline) { setPipeline.call(this, built.get(pipeline) ?? pipeline); };
+    }
+}
+export async function pipelinesBuilt() { await Promise.all(building.splice(0)); }
+")]
+extern "C" {
+    #[wasm_bindgen(js_name = buildPipelinesAsynchronously)]
+    fn build_pipelines_asynchronously(one_at_a_time: bool);
+    #[wasm_bindgen(js_name = pipelinesBuilt, catch)]
+    async fn pipelines_built() -> Result<JsValue, JsValue>;
+}
+
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(js_namespace = console, js_name = error)]
@@ -2021,12 +2055,28 @@ impl Renderer {
                 BedLightMap::SCENE_LAYOUT_ENTRIES[2],
             ],
         });
-        report_loading(progress, "Building ocean and lighting shaders").await?;
+        // Before any shader, because the answer waits for everything sent earlier.
+        let mut bake_memory_bytes = Some(bake_memory_bytes);
+        let baked_surface_textures = loop {
+            let Some(memory_bytes) = bake_memory_bytes else {
+                // Bindings need textures even when nothing bakes into them.
+                break BakedSurfaceTextures::new(&device, baked_surface_sizes((1, 1), u64::MAX));
+            };
+            let error_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+            let textures = BakedSurfaceTextures::new(
+                &device,
+                baked_surface_sizes(
+                    scene_render_size(width, height, graphics.render_scale),
+                    memory_bytes,
+                ),
+            );
+            if error_scope.pop().await.is_none() {
+                break textures;
+            }
+            textures.destroy();
+            bake_memory_bytes = halved_bake_memory(memory_bytes);
+        };
         let (pipeline, illumination_pipeline) = scene_pipelines(&device, &scene_layout);
-        report_loading(progress, "Loading painted boat artwork").await?;
-        let boat_sprites =
-            BoatSprites::new(&device, &queue, &scene_layout, crate::VISION_COLOR_FORMAT)
-                .map_err(js_error)?;
         let terrain_quad_vertices = [
             [-1.0, -1.0],
             [1.0, -1.0],
@@ -2078,26 +2128,6 @@ impl Renderer {
             &empty_bind_group_layout,
         );
         let terrain_cache_pass = TerrainCachePass::new(&device, &bind_group_layout);
-        let mut bake_memory_bytes = Some(bake_memory_bytes);
-        let baked_surface_textures = loop {
-            let Some(memory_bytes) = bake_memory_bytes else {
-                // Bindings need textures even when nothing bakes into them.
-                break BakedSurfaceTextures::new(&device, baked_surface_sizes((1, 1), u64::MAX));
-            };
-            let error_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-            let textures = BakedSurfaceTextures::new(
-                &device,
-                baked_surface_sizes(
-                    scene_render_size(width, height, graphics.render_scale),
-                    memory_bytes,
-                ),
-            );
-            if error_scope.pop().await.is_none() {
-                break textures;
-            }
-            textures.destroy();
-            bake_memory_bytes = halved_bake_memory(memory_bytes);
-        };
         let baked_surface_pass = BakedSurfacePass::new(
             &device,
             baked_surface_textures,
@@ -2125,6 +2155,14 @@ impl Renderer {
             scene_render_size(width, height, graphics.render_scale),
             graphics.detail.caustics,
         );
+        let upscaler = Upscaler::new(&device, crate::VISION_COLOR_FORMAT);
+        let vision = crate::VisionPass::new(&device, config.format);
+        // Pictures decode on this thread, so they come after what the browser can
+        // build meanwhile.
+        report_loading(progress, "Loading painted boat artwork").await?;
+        let boat_sprites =
+            BoatSprites::new(&device, &queue, &scene_layout, crate::VISION_COLOR_FORMAT)
+                .map_err(js_error)?;
         let bed_light_input = bed_light_input(
             &device,
             &bed_light,
@@ -2155,9 +2193,9 @@ impl Renderer {
             layout: &empty_bind_group_layout,
             entries: &[],
         });
-        let upscaler = Upscaler::new(&device, crate::VISION_COLOR_FORMAT);
-        let vision = crate::VisionPass::new(&device, config.format);
         let vision_state = vision.state_bind_group(&device, &uniform_buffer, &adapting_field.view);
+        report_loading(progress, "Building ocean and lighting shaders").await?;
+        pipelines_built().await?;
 
         Ok(Self {
             _page_gpu_session: page_gpu_session,
@@ -2970,6 +3008,7 @@ impl BrowserGame {
         let navigator = js_sys::Reflect::get(&window, &JsValue::from_str("navigator"))?;
         let device_memory_gb =
             js_sys::Reflect::get(&navigator, &JsValue::from_str("deviceMemory"))?.as_f64();
+        build_pipelines_asynchronously(touch_screen);
         let renderer = Renderer::new(
             canvas,
             graphics,
