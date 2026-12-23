@@ -616,8 +616,9 @@ export class BoatPass {
       }
       if (!pass) {
         const final = sail ? offset + 4 === batches.length : !Array.from(batches).some((value, index) => index >= offset && index % 4 === 1 && value !== 0);
-        pass = encoder.beginRenderPass({ colorAttachments: [{ view: t.color.createView(), ...(final ? { resolveTarget: t.resolved.createView() } : {}), loadOp: first ? "clear" : "load", storeOp: "store", clearValue: [0, 0, 0, 0] }, ...(t.luminance && t.resolvedLuminance ? [{ view: t.luminance.createView(), ...(final ? { resolveTarget: t.resolvedLuminance.createView() } : {}), loadOp: first ? "clear" as GPULoadOp : "load" as GPULoadOp, storeOp: "store" as GPUStoreOp, clearValue: [0, 0, 0, 0] as GPUColor }] : [])],
-          depthStencilAttachment: { view: t.depth.createView(), depthClearValue: 1, depthLoadOp: first ? "clear" : "load", depthStoreOp: "store" } });
+        const storeOp: GPUStoreOp = final ? "discard" : "store";
+        pass = encoder.beginRenderPass({ colorAttachments: [{ view: t.color.createView(), ...(final ? { resolveTarget: t.resolved.createView() } : {}), loadOp: first ? "clear" : "load", storeOp, clearValue: [0, 0, 0, 0] }, ...(t.luminance && t.resolvedLuminance ? [{ view: t.luminance.createView(), ...(final ? { resolveTarget: t.resolvedLuminance.createView() } : {}), loadOp: first ? "clear" as GPULoadOp : "load" as GPULoadOp, storeOp, clearValue: [0, 0, 0, 0] as GPUColor }] : [])],
+          depthStencilAttachment: { view: t.depth.createView(), depthClearValue: 1, depthLoadOp: first ? "clear" : "load", depthStoreOp: storeOp } });
         bind(pass, colorSurfaces); first = false;
       }
       pass.setBindGroup(1, this.images[image]!); pass.setPipeline(pipelines[sail ? 2 : 0]); pass.draw(count, 1, start);

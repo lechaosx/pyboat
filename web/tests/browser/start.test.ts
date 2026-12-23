@@ -287,3 +287,21 @@ test("losing the connection leaves a visitor in the settings and claims no lost 
   await answer(page, "ready");
   assert.doesNotMatch(await page.locator("#status").innerText(), /your boat/);
 });
+
+test("the page changes nothing while no new frame is drawn", async (t) => {
+  const page = await openPage(t);
+  await startEngine(page);
+  await answer(page, "playing");
+  const changes = await page.evaluate(async () => {
+    const refreshes = async (count: number) => { while (count--) await new Promise(requestAnimationFrame); };
+    window.engine.presented_frames = () => 1;
+    await refreshes(2);
+    let changes = 0;
+    // Writing an attribute's own value again is reported, but costs no layout.
+    const changed = (record: MutationRecord) => record.type !== "attributes" || record.oldValue !== (record.target as Element).getAttribute(record.attributeName!);
+    new MutationObserver(records => { changes += records.filter(changed).length; }).observe(document.body, { subtree: true, childList: true, attributeOldValue: true, characterData: true });
+    await refreshes(30);
+    return changes;
+  });
+  assert.equal(changes, 0);
+});

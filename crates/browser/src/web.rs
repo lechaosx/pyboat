@@ -31,7 +31,7 @@ use web_sys::HtmlCanvasElement;
 use web_transport_wasm::{ClientBuilder, RecvStream, Session};
 use wgpu::CurrentSurfaceTexture;
 
-use crate::frame_queue::FrameQueue;
+use crate::frame_queue::{FramePermit, FrameQueue};
 use crate::{
     AdaptationClock, AdaptingField, BAKED_SURFACE_SHADER, BakedSurface, BakedSurfaceFrame,
     BakedSurfacePass, BakedSurfaceResize, BakedSurfaceTextures, BedLightInput, BedLightMap,
@@ -1676,6 +1676,7 @@ struct Renderer {
     lightning_storms: crate::StormField,
     graphics: GraphicsSettings,
     frame_pacer: FramePacer,
+    seconds_since_drawn: f64,
     render_scale: f32,
     resolution: Option<ResolutionController>,
     frame_timing: Arc<Mutex<FrameTiming>>,
@@ -2277,6 +2278,7 @@ impl Renderer {
             lightning_clock: Default::default(),
             lightning_storms: Default::default(),
             frame_pacer: FramePacer::default(),
+            seconds_since_drawn: 0.0,
             render_scale: graphics.render_scale,
             resolution: graphics
                 .automatic_resolution
@@ -2287,20 +2289,31 @@ impl Renderer {
         })
     }
 
+    /// Leave to draw on this display refresh, if a frame is due and the
+    /// graphics card has room for one. Call it once every refresh.
+    fn begin_frame(&mut self, elapsed_seconds: f64) -> Option<FramePermit> {
+        self.seconds_since_drawn += elapsed_seconds.max(0.0);
+        self.frame_pacer
+            .frame_due(elapsed_seconds, self.graphics.frame_rate_cap)
+            .then(|| self.frame_queue.try_acquire())
+            .flatten()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn render(
         &mut self,
+        frame_permit: FramePermit,
         scenes: &[BoatScene],
         match_seed: Option<u64>,
         world_geometry: WorldGeometry,
         render_clock: Option<(u64, f32)>,
-        elapsed_seconds: f64,
         camera_m: Vector,
         view_height_m: f32,
     ) -> Result<(), JsValue> {
         if self.terminal_error.load(Ordering::Acquire) {
             return Err(JsValue::from_str("WebGPU device was lost"));
         }
+        let elapsed_seconds = mem::take(&mut self.seconds_since_drawn);
         let valid_world = match_seed.is_some() && render_clock.is_some();
         let scenes = if valid_world { scenes } else { &[] };
         if self.cloth_match_seed != match_seed {
@@ -2343,15 +2356,6 @@ impl Renderer {
                 );
             }
         }
-        if !self
-            .frame_pacer
-            .frame_due(elapsed_seconds, self.graphics.frame_rate_cap)
-        {
-            return Ok(());
-        }
-        let Some(frame_permit) = self.frame_queue.try_acquire() else {
-            return Ok(());
-        };
         // Resizing clears the canvas, so it waits for a frame that draws.
         self.resize();
         let frame = match self.surface.get_current_texture() {
@@ -3113,9 +3117,15 @@ impl BrowserGame {
         if !self.renderer.is_available() {
             return Err(JsValue::from_str("WebGPU renderer is unavailable"));
         }
+        let frame_permit = self.renderer.begin_frame(elapsed_seconds);
         {
             let mut client = self.client.borrow_mut();
+            // Replaying the prediction from a snapshot is worth its cost only
+            // for a frame that draws; the replay then covers the inputs sent
+            // meanwhile. Without a boat there is nothing to replay, and the
+            // clock runs from the snapshot's arrival.
             if client.is_ready()
+                && (frame_permit.is_some() || client.player_id().is_none())
                 && let Some(snapshot) = self.pending_snapshot.borrow_mut().take()
             {
                 client.accept(snapshot);
@@ -3177,6 +3187,9 @@ impl BrowserGame {
             &self.pending_viewport,
             &self.sending_reliable,
         );
+        let Some(frame_permit) = frame_permit else {
+            return Ok(());
+        };
         let client = self.client.borrow();
         // Without a world the last picture stays, as while reconnecting.
         if client.tick().is_none() {
@@ -3184,11 +3197,11 @@ impl BrowserGame {
         }
         let before = self.renderer.presented_frames;
         self.renderer.render(
+            frame_permit,
             &client.scenes_at(camera_m),
             client.match_seed(),
             client.world_geometry().unwrap_or_default(),
             client.render_clock(),
-            elapsed_seconds,
             camera_m,
             height_m,
         )?;
