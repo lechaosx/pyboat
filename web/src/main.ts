@@ -54,12 +54,20 @@ audio.setActive(false);
 document.querySelector("#sound-settings")!.append(audio.element);
 const names = ["Swift", "Quiet", "Brave", "Wandering", "Lucky", "Salty"];
 const ships = ["Gull", "Tern", "Albatross", "Mariner", "Petrel", "Heron"];
-nickname.value = `${names[Math.floor(Math.random() * names.length)]} ${ships[Math.floor(Math.random() * ships.length)]} ${Math.floor(Math.random() * 90) + 10}`;
-const typedNameStorageKey = "typed-name";
-try { nickname.value = sessionStorage.getItem(typedNameStorageKey) ?? nickname.value; } catch { /* A new name still works without storage. */ }
-nickname.addEventListener("input", () => {
-  try { sessionStorage.setItem(typedNameStorageKey, nickname.value); } catch { /* The name still applies until the page reloads. */ }
-});
+const newName = `${names[Math.floor(Math.random() * names.length)]} ${ships[Math.floor(Math.random() * ships.length)]} ${Math.floor(Math.random() * 90) + 10}`;
+const nameStorageKey = "captain-name";
+nickname.placeholder = newName;
+try { nickname.value = localStorage.getItem(nameStorageKey) || newName; } catch { nickname.value = newName; }
+// The server takes no control characters, such as a pasted tab.
+const typedName = (): string => nickname.value.replace(/\p{Cc}+/gu, " ").trim();
+function rememberName(): void {
+  try { localStorage.setItem(nameStorageKey, typedName()); } catch { /* The name still applies this visit. */ }
+}
+function settleName(): void {
+  nickname.value = typedName() || newName;
+  rememberName();
+}
+nickname.addEventListener("input", rememberName);
 
 let atSea = (): boolean => false;
 function updatePage(): void {
@@ -88,7 +96,6 @@ function showFailure(title: string, message: string, detail: unknown): void {
   captain.hidden = true; leaveButton.hidden = true; copyLinkButton.hidden = true; watch.hidden = true;
   welcomeTitle.textContent = title; status.textContent = message;
   errorMessage.textContent = String(detail); errorDetails.hidden = false;
-  nickname.required = false;
   joinButton.disabled = false; joinButton.textContent = "Reload";
   audio.setActive(false);
   document.querySelector<HTMLFieldSetElement>("#graphics-controls")!.disabled = true;
@@ -249,7 +256,6 @@ try {
     errorDetails.hidden = true;
     captain.hidden = playing || disconnected;
     nickname.disabled = leaving || currentState === "joining";
-    nickname.required = !captain.hidden;
     joinButton.textContent = playing ? "Keep sailing" : leaving ? "Leaving…" : disconnected ? game.needs_reload() ? "Reload" : "Reconnect" : currentState === "dead" ? "Set sail again" : currentState === "joining" ? "Setting sail…" : "Set sail";
     joinButton.disabled = busy;
     leaveButton.hidden = !playing || !game.supports_leaving_boat();
@@ -313,10 +319,8 @@ try {
       if (currentState === "playing") { setMenu(false); return; }
       if (currentState === "disconnected") game.reconnect();
       else {
-        const name = nickname.value.trim();
-        nickname.setCustomValidity(!name ? "Enter a captain’s name." : [...name].length > 24 ? "Use at most 24 characters." : "");
-        if (!nickname.reportValidity()) return;
-        game.join(name);
+        settleName();
+        game.join(nickname.value);
       }
       updateSession();
     } catch (error) {
@@ -334,7 +338,6 @@ try {
       status.textContent = "That did not work. Please try again."; errorDetails.hidden = false; errorMessage.textContent = String(error);
     }
   });
-  nickname.addEventListener("input", () => nickname.setCustomValidity(""));
   let pointer: { id: number; x: number; y: number; vector: [number, number] } | undefined;
   const pointerRadiusPx = 64;
   const helm = document.createElement("div");
