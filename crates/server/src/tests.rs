@@ -30,18 +30,22 @@ async fn welcome(connection: &Connection) -> ServerMessage {
     decode_server_message(&bytes).unwrap()
 }
 
-/// Connects once the server presents the certificate that `endpoint` trusts.
-async fn connect_to_installed(endpoint: &Endpoint<Client>, url: &str) -> Connection {
-    timeout(PATIENCE, async {
-        loop {
-            match endpoint.connect(url).await {
-                Ok(connection) => break connection,
-                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+/// Connects once the server presents `certificate`, which `endpoint` trusts.
+async fn connect_to_installed(
+    endpoint: &Endpoint<Client>,
+    url: &str,
+    certificate: &str,
+) -> Connection {
+    let start = tokio::time::Instant::now();
+    loop {
+        match endpoint.connect(url).await {
+            Ok(connection) => break connection,
+            Err(error) if start.elapsed() > PATIENCE => {
+                panic!("no connection with the {certificate} certificate: {error}")
             }
+            Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
         }
-    })
-    .await
-    .expect("polling did not install the certificate")
+    }
 }
 
 async fn write_identity(identity: &Identity, certificate: &Path, key: &Path) {
@@ -57,18 +61,25 @@ async fn write_identity(identity: &Identity, certificate: &Path, key: &Path) {
         .unwrap();
 }
 
-fn replace_preserving_metadata(path: &Path, contents: &str) {
-    let modified = std::fs::metadata(path).unwrap().modified().unwrap();
+/// Off the test's thread, which also runs both ends of the connections: a busy
+/// disk can hold up a write until they time out.
+async fn replace_preserving_metadata(path: &Path, contents: &str) {
+    let path = path.to_owned();
     let mut contents = contents.as_bytes().to_vec();
     assert!(contents.len() < 4096);
     contents.resize(4096, b'\n');
-    std::fs::write(path, contents).unwrap();
-    std::fs::File::options()
-        .write(true)
-        .open(path)
-        .unwrap()
-        .set_times(std::fs::FileTimes::new().set_modified(modified))
-        .unwrap();
+    tokio::task::spawn_blocking(move || {
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::write(&path, contents).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -89,8 +100,9 @@ async fn certificate_polling_preserves_connections_and_retries_invalid_replaceme
     replace_preserving_metadata(
         &certificate,
         &identity.certificate_chain().as_slice()[0].to_pem(),
-    );
-    replace_preserving_metadata(&key, &identity.private_key().to_secret_pem());
+    )
+    .await;
+    replace_preserving_metadata(&key, &identity.private_key().to_secret_pem()).await;
     let endpoint = server::endpoint(
         "127.0.0.1:0".parse().unwrap(),
         Identity::load_pemfiles(&certificate, &key).await.unwrap(),
@@ -150,7 +162,8 @@ async fn certificate_polling_preserves_connections_and_retries_invalid_replaceme
     replace_preserving_metadata(
         &certificate,
         &renewed.certificate_chain().as_slice()[0].to_pem(),
-    );
+    )
+    .await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     let old_endpoint = client(&identity);
     let old = old_endpoint.connect(&url).await.unwrap();
@@ -179,9 +192,9 @@ async fn certificate_polling_preserves_connections_and_retries_invalid_replaceme
         .store_secret_pemfile(&key)
         .await
         .unwrap();
-    replace_preserving_metadata(&key, &renewed.private_key().to_secret_pem());
+    replace_preserving_metadata(&key, &renewed.private_key().to_secret_pem()).await;
     let new_endpoint = client(&renewed);
-    let replacement = connect_to_installed(&new_endpoint, &url).await;
+    let replacement = connect_to_installed(&new_endpoint, &url, "renewed").await;
     assert!(
         matches!(welcome(&replacement).await, ServerMessage::Welcome { match_seed: seed, .. } if seed == match_seed)
     );
@@ -189,10 +202,11 @@ async fn certificate_polling_preserves_connections_and_retries_invalid_replaceme
     replace_preserving_metadata(
         &certificate,
         &next_identity.certificate_chain().as_slice()[0].to_pem(),
-    );
-    replace_preserving_metadata(&key, &next_identity.private_key().to_secret_pem());
+    )
+    .await;
+    replace_preserving_metadata(&key, &next_identity.private_key().to_secret_pem()).await;
     let next_endpoint = client(&next_identity);
-    let next = connect_to_installed(&next_endpoint, &url).await;
+    let next = connect_to_installed(&next_endpoint, &url, "next").await;
     assert!(
         matches!(welcome(&next).await, ServerMessage::Welcome { match_seed: seed, .. } if seed == match_seed)
     );
