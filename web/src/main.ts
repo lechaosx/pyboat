@@ -259,14 +259,17 @@ try {
   // as long as it is in view.
   const troubles: Partial<Record<string, [title: string, message: string]>> = {
     unreachable: ["Can’t reach the server", "Check your internet connection. The server may also be restarting. The page keeps trying."],
-    lost: ["Connection lost", "Your internet connection dropped or the server is restarting. The page keeps trying."],
-    refused: ["Can’t join right now", "The match may be full, or the connection dropped. The page keeps trying."],
+    lost: ["Connection lost", "Check your internet connection. The page keeps trying."],
+    restarting: ["The server is restarting", "A new match begins in a moment. The page keeps trying."],
+    full: ["The match is full", "Every place is taken. The page keeps trying."],
+    rejected: ["The server ended the connection", "It couldn’t read what this page sent. The page keeps trying. If this comes back, reload the page."],
     incompatible: ["Waiting for the server’s update", "The game was just updated and its server follows. The page keeps trying."],
   };
   let trouble: string | undefined;
   let troubleSinceMs = 0;
   let retryAtMs = 0;
   let lostBoat = false;
+  let matchEnded = false;
 
   function endSession(): void {
     if (pageEnded) return;
@@ -353,12 +356,14 @@ try {
     lastRoster = "";
     const connecting = currentState === "connecting" || currentState === "loading";
     if (currentState in troubles) {
-      trouble = currentState;
       const nowMs = performance.now();
       if (!previousTrouble) troubleSinceMs = nowMs;
+      // A server that restarts can't be reached for a moment.
+      trouble = previousTrouble === "restarting" && currentState === "unreachable" && nowMs - troubleSinceMs < 60_000 ? previousTrouble : currentState;
       // A trouble that lasts, such as a full match, is worth fewer requests.
       retryAtMs = nowMs + (nowMs - troubleSinceMs < 180_000 ? 5000 : 30_000);
-      if (previous === "playing") lostBoat = true;
+      if (!previousTrouble) { lostBoat = previous === "playing"; matchEnded = false; }
+      if (currentState === "restarting") matchEnded = true;
       takeBackPress();
       // A server that stopped for an update needs the page published with it.
       if (trouble !== previousTrouble || trouble === "incompatible") updatePage();
@@ -385,12 +390,15 @@ try {
     const busy = leaving || currentState === "joining";
     const [title, message] = (trouble && troubles[trouble]) || [playing ? "At the helm" : dead ? "Your boat sank" : "Under sail", playing ? "The sea doesn’t pause. Your boat drifts until you’re back." : busy || dead ? "" : currentState === "connecting" ? "Connecting…" : "Drawing the sea…"];
     welcomeTitle.textContent = title;
-    status.textContent = message;
+    // A server that hears nothing notices the loss after 30 seconds and then
+    // keeps the boat for 30 more.
+    const boatWaits = trouble && lostBoat && !matchEnded && Date.now() - game.last_heard_ms() < 60_000;
+    status.textContent = boatWaits ? `${message} If that works soon, you usually get your boat back.` : message;
     errorDetails.hidden = true;
     course.hidden = trouble !== undefined;
     captain.hidden = playing || trouble !== undefined;
     nickname.disabled = busy;
-    joinButton.textContent = trouble ? currentState === trouble ? "Try now" : "Trying…"
+    joinButton.textContent = trouble ? currentState in troubles ? "Try now" : "Trying…"
       : sailWhenReady ? "Sailing when it’s ready" : playing ? "Keep sailing" : leaving ? "Leaving…" : busy ? "Setting sail…" : dead ? "Set sail again" : "Set sail";
     joinButton.disabled = busy;
     leaveButton.hidden = !playing || !game.supports_leaving_boat();
@@ -414,7 +422,7 @@ try {
     watch.hidden = !(choosing || playing) || !players.length;
     if (watch.hidden && captains.matches(":popover-open")) captains.hidePopover();
     copyLinkButton.hidden = currentState !== "ready" || players.length > 0;
-    if (currentState === "ready") status.textContent = lostBoat ? "You lost the connection to your boat. A new one is ready." : players.length ? "" : "Nobody else is out right now. The sea is yours.";
+    if (currentState === "ready") status.textContent = lostBoat ? matchEnded ? "The server restarted and a new match began. A new boat is ready." : "You lost the connection to your boat. A new one is ready." : players.length ? "" : "Nobody else is out right now. The sea is yours.";
     watchPrevious.hidden = watchNext.hidden = playing || players.length < (selectedPlayer ? 2 : 1);
     const name = document.createElement("b");
     name.textContent = players.find(([id]) => id === selectedPlayer)?.[1] ?? "";
@@ -452,7 +460,7 @@ try {
         game.join(nickname.value);
         updateSession();
       } else if (!trouble) pressEarly();
-      else if (currentState === trouble) reconnect();
+      else if (currentState in troubles) reconnect();
     } catch (error) {
       if (error instanceof WebAssembly.RuntimeError) { stopGame(error); return; }
       status.textContent = "That did not work. Please try again."; errorDetails.hidden = false; errorMessage.textContent = String(error);
@@ -583,7 +591,7 @@ try {
       hintSteering(inputEnabled(), [worldX, worldY, forward, turn].some(Boolean));
       game.frame(elapsedSeconds);
       updateSession();
-      if (currentState === trouble && timeMs >= retryAtMs) reconnect();
+      if (currentState in troubles && timeMs >= retryAtMs) reconnect();
       const connected = ["ready", "playing", "dead", "joining", "leaving"].includes(currentState);
       if (sailWhenReady && document.hasFocus() && (currentState === "ready" || currentState === "dead") && !welcome.hidden && document.activeElement !== nickname) submit();
       audio.setActive(connected);

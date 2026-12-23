@@ -89,7 +89,7 @@ async fn browser_client_predicts_and_reconciles_against_the_real_server() {
                         .unwrap()
                         .clone()
                 }
-                ServerMessage::Welcome { .. } => panic!("welcome must be sent only once"),
+                message => panic!("only snapshots follow the welcome, got {message:?}"),
             };
             let fully_acknowledged = local.acknowledged_input == Some(30);
             if received_snapshots % 4 == 0 || fully_acknowledged {

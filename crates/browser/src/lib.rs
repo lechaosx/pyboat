@@ -154,7 +154,7 @@ pub(crate) fn queue_latest_snapshot(pending: &mut Option<ServerMessage>, snapsho
         ServerMessage::Snapshot {
             tick: pending_tick, ..
         } => tick >= pending_tick,
-        ServerMessage::Welcome { .. } => true,
+        ServerMessage::Welcome { .. } | ServerMessage::Closing(_) => true,
     });
     if should_replace {
         *pending = Some(snapshot);
@@ -744,6 +744,7 @@ impl MultiplayerClient {
                 self.rebuild_prediction(&visible_player_ids);
                 self.start_correction(previous_motion, &visible_player_ids);
             }
+            ServerMessage::Closing(_) => {}
         }
     }
 
