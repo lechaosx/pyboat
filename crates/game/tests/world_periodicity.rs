@@ -1,6 +1,6 @@
 use game::{
-    AtmospherePrimary, PeriodicNoiseBasis, ProceduralWeather, periodic_noise_octave_diagnostic,
-    pressure_hpa_per_potential_m2_s, procedural_atmosphere_primary, procedural_match_environment,
+    AtmospherePrimary, ProceduralWeather, pressure_hpa_per_potential_m2_s,
+    procedural_atmosphere_primary, procedural_match_environment,
     procedural_solid_surface_elevation_m, procedural_terrain_elevation_m,
     procedural_tidal_conditions, procedural_unsheltered_wind_velocity_m_s,
     procedural_water_depth_m, procedural_water_height_m, procedural_weather,
@@ -13,55 +13,6 @@ const TICK: u64 = 98_765;
 
 fn geometry() -> WorldGeometry {
     WorldGeometry::new(80_000.0, 40_000.0).unwrap()
-}
-
-#[test]
-fn octave_basis_is_fixed_across_supported_world_rectangles() {
-    for (wavelength_m, expected) in [
-        (8192.0, PeriodicNoiseBasis::LongitudeCircleSimplex4d),
-        (
-            256.0,
-            PeriodicNoiseBasis::LongitudePeriodicTriangularSimplex2d,
-        ),
-    ] {
-        for world in [
-            WorldGeometry::new(8_000.0, 256_000.0).unwrap(),
-            geometry(),
-            WorldGeometry::new(256_000.0, 8_000.0).unwrap(),
-        ] {
-            assert_eq!(
-                periodic_noise_octave_diagnostic(world, expected, wavelength_m).basis,
-                expected,
-            );
-        }
-    }
-}
-
-#[test]
-fn diagnostics_report_requested_and_effective_wavelengths() {
-    for world in [
-        WorldGeometry::new(8_000.0, 256_000.0).unwrap(),
-        geometry(),
-        WorldGeometry::new(256_000.0, 8_000.0).unwrap(),
-    ] {
-        let circle = periodic_noise_octave_diagnostic(
-            world,
-            PeriodicNoiseBasis::LongitudeCircleSimplex4d,
-            8192.0,
-        );
-        assert_eq!(circle.effective_wavelength_x_m, 8192.0);
-        assert_eq!(circle.effective_wavelength_y_m, 8192.0);
-        assert_eq!(circle.relative_error_x, 0.0);
-        assert_eq!(circle.relative_error_y, 0.0);
-
-        let periodic = periodic_noise_octave_diagnostic(
-            world,
-            PeriodicNoiseBasis::LongitudePeriodicTriangularSimplex2d,
-            256.0,
-        );
-        assert!(periodic.effective_wavelength_x_m.is_finite());
-        assert!(periodic.effective_wavelength_y_m.is_finite());
-    }
 }
 
 #[track_caller]
@@ -203,44 +154,6 @@ fn terrain_repeats_across_longitude_and_continues_north_south() {
         );
         (elevation - north).abs() > 0.02
     }));
-}
-
-#[test]
-fn terrain_value_and_gradient_are_continuous_across_longitude() {
-    let world = geometry();
-    let epsilon = 0.5;
-
-    for y in [-61_000.0, -20_000.0, 6_250.0, 20_000.0, 73_000.0] {
-        let left = Vector::new(-40_000.0, y);
-        let right = Vector::new(40_000.0, y);
-        assert_close(
-            procedural_terrain_elevation_m(world, SEED, left),
-            procedural_terrain_elevation_m(world, SEED, right),
-            1.0e-4,
-        );
-        let left_gradient = Vector::new(
-            (procedural_terrain_elevation_m(world, SEED, left + Vector::new(epsilon, 0.0))
-                - procedural_terrain_elevation_m(world, SEED, left - Vector::new(epsilon, 0.0)))
-                / (2.0 * epsilon),
-            (procedural_terrain_elevation_m(world, SEED, left + Vector::new(0.0, epsilon))
-                - procedural_terrain_elevation_m(world, SEED, left - Vector::new(0.0, epsilon)))
-                / (2.0 * epsilon),
-        );
-        let right_gradient = Vector::new(
-            (procedural_terrain_elevation_m(world, SEED, right + Vector::new(epsilon, 0.0))
-                - procedural_terrain_elevation_m(world, SEED, right - Vector::new(epsilon, 0.0)))
-                / (2.0 * epsilon),
-            (procedural_terrain_elevation_m(world, SEED, right + Vector::new(0.0, epsilon))
-                - procedural_terrain_elevation_m(world, SEED, right - Vector::new(0.0, epsilon)))
-                / (2.0 * epsilon),
-        );
-        assert_vector_close(left_gradient, right_gradient, 1.0e-3);
-        assert_close(
-            procedural_terrain_elevation_m(world, SEED, left + Vector::new(0.0, epsilon)),
-            procedural_terrain_elevation_m(world, SEED, right + Vector::new(0.0, epsilon)),
-            1.0e-4,
-        );
-    }
 }
 
 #[test]

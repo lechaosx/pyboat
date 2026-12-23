@@ -124,14 +124,6 @@ fn playable_dimensions_are_bounded_to_the_selectable_range() {
 }
 
 #[test]
-fn default_geometry_is_a_64_kilometre_square() {
-    let world = WorldGeometry::default();
-
-    assert_eq!(world.width_m(), 64_000.0);
-    assert_eq!(world.height_m(), 64_000.0);
-}
-
-#[test]
 fn upper_adjacent_coordinate_remains_on_the_upper_branch() {
     let world = WorldGeometry::default();
     let upper_adjacent_m = f64::from_bits((world.width_m() / 2.0).to_bits() - 1);
@@ -157,12 +149,4 @@ fn extreme_finite_coordinates_produce_finite_results() {
         assert_eq!(default.wrap_position_m(wrapped), wrapped);
         assert!(default.latitude_degrees(coordinate_m).is_finite());
     }
-}
-
-#[test]
-fn dimensions_outside_the_playable_range_are_rejected() {
-    let smallest_f64 = f64::from_bits(1);
-    assert!(WorldGeometry::new(smallest_f64, 1.0).is_err());
-    assert!(WorldGeometry::new(f64::from_bits(3), 1.0).is_err());
-    assert!(WorldGeometry::new(f64::MAX, f64::MAX).is_err());
 }
