@@ -117,15 +117,15 @@ mod tests {
         let mut a = StormField::default();
         let mut b = StormField::default();
         let p = [-9_999.5, -19_999.5];
-        let first = a.events(g, 0x5eed, p, 585_291.0, 585_294.0);
+        let first = a.events(g, 0x5eed, p, 592_804.0, 592_807.0);
         b.events(g, 0x5eed, [0.0, 1_000_000.0], 12.0, 40.0);
-        let wrapped = b.events(g, 0x5eed, [p[0] - g.width_m(), p[1]], 585_291.0, 585_294.0);
+        let wrapped = b.events(g, 0x5eed, [p[0] - g.width_m(), p[1]], 592_804.0, 592_807.0);
         assert!(
             !first.is_empty(),
             "natural convective-weather fixture must produce a channel"
         );
         assert_eq!(first, wrapped);
-        assert_eq!(first, a.events(g, 0x5eed, p, 585_291.0, 585_294.0));
+        assert_eq!(first, a.events(g, 0x5eed, p, 592_804.0, 592_807.0));
     }
     #[test]
     fn flashes_light_up_at_the_base_of_their_own_cloud() {

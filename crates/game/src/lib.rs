@@ -218,9 +218,15 @@ const MARINE_ANOMALY_SHARE_RANGE: [f32; 10] =
 // Keep it synchronized with
 // `crates/browser/src/shader/components/environment.wgsl`.
 const SURFACE_LAYER_EXCESS: f32 = 0.395;
+// How fast an air mass's anomaly changes at one place. Calibrated against
+// 2011–2020 NASA POWER/MERRA-2 hourly T2M at the land sites that calibrate
+// `CLIMATE_DIURNAL_RANGE_C`, without their mean daily cycle: over 24 hours the
+// anomaly changes by 1.1, 3.8, 4.9 and 5.6 K rms at 0°, 35°, 50° and 60° in
+// January, where the sites' changes by 0.95, 2.7, 4.2 and 5.3 K. Compromise:
+// one speed serves every latitude, so subtropical spells pass too quickly.
+const SURFACE_AIR_TEMPERATURE_EVOLUTION_SPEED_M_S: f32 = 0.075;
 // These speeds set noise-axis crossing times; they are gameplay evolution rates,
 // not air-parcel advection velocities or values scaled from Earth.
-const SURFACE_AIR_TEMPERATURE_EVOLUTION_SPEED_M_S: f32 = 5.4;
 const AIR_TEMPERATURE_500_HPA_EVOLUTION_SPEED_M_S: f32 = 6.9;
 const WATER_VAPOR_EVOLUTION_SPEED_M_S: f32 = 6.0;
 // Cumulus cells grow and dissipate within about 10–30 minutes, so the cumulus

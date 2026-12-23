@@ -49,7 +49,7 @@ mod tests {
         let geometry = WorldGeometry::default();
         let listener = [-9_999.5, -19_999.5];
         let event = crate::StormField::default()
-            .events(geometry, 0x5eed, listener, 585_291.0, 585_294.0)[0];
+            .events(geometry, 0x5eed, listener, 592_804.0, 592_807.0)[0];
         let distance_m = geometry.minimum_image_displacement_m([
             event.position_m[0] - listener[0],
             event.position_m[1] - listener[1],
@@ -107,7 +107,12 @@ mod tests {
             heard(0.0, None, 2.0 / 30.0),
         ] {
             assert_eq!(heard.len(), 1, "{heard:?}");
-            assert!((heard[0] - arrival).abs() < 0.05, "{heard:?} for {arrival}");
+            // The frame after its arrival can be one that lags.
+            let delay = heard[0] - arrival;
+            assert!(
+                (0.0..=2.0 / 30.0).contains(&delay),
+                "{heard:?} for {arrival}"
+            );
         }
     }
     #[test]
@@ -115,7 +120,7 @@ mod tests {
         let geometry = WorldGeometry::default();
         let listener = [-9_999.5, -19_999.5];
         let event = crate::StormField::default()
-            .events(geometry, 0x5eed, listener, 585_291.0, 585_294.0)[0];
+            .events(geometry, 0x5eed, listener, 592_804.0, 592_807.0)[0];
         let arrival = event.arrival(geometry, listener);
         let mut sampler = SoundSampler::default();
         let mut sample = |time: f64, wall, realtime| {
