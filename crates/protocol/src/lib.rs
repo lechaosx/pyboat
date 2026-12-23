@@ -12,8 +12,8 @@ pub const PROTOCOL_VERSION: u8 = 29;
 const LEAVE_BOAT_SUPPORTED: u8 = 1;
 
 /// Precedes, in the address a page connects to, its secret key in hexadecimal.
-/// The key returns the boat that a dropped connection left adrift. The server
-/// sends it to nobody, so only the page that chose it can ask for that boat.
+/// The key returns the boat that an ended connection left adrift. The server
+/// sends it to nobody, so only the browser that chose it can ask for that boat.
 pub const BOAT_KEY_QUERY: &str = "?boat_key=";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

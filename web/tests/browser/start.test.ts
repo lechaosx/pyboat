@@ -34,10 +34,11 @@ async function loadPage(page: Page, timeout = 30_000): Promise<void> {
   await page.addInitScript(() => { Object.defineProperty(navigator, "gpu", { value: {} }); });
   await page.goto(site.resolvedUrls!.local[0]!, { timeout });
 }
-async function openPage(t: TestContext): Promise<Page> {
-  const context = await browser.newContext();
-  t.after(() => context.close());
+async function openPage(t: TestContext, beside?: Page, prepare?: () => void): Promise<Page> {
+  const context = beside?.context() ?? await browser.newContext();
+  if (!beside) t.after(() => context.close());
   const page = await context.newPage();
+  if (prepare) await page.addInitScript(prepare);
   await loadPage(page);
   return page;
 }
@@ -281,6 +282,42 @@ test("a lost player hears of their boat only while it can still be there", async
   await page.evaluate(() => { window.engine.heardMs = Date.now() - 10 * 60_000; });
   await answer(page, "lost");
   assert.doesNotMatch(await status.innerText(), /your boat/);
+});
+
+test("a page returns to its boat after a reload and after it was closed, but not beside itself", async (t) => {
+  const keyOf = async (page: Page) => {
+    await startEngine(page);
+    return page.evaluate(() => window.engine.boatKey);
+  };
+  const first = await openPage(t);
+  const key = await keyOf(first);
+  assert.match(key, /^[0-9a-f]{32}$/);
+  await first.reload();
+  assert.equal(await keyOf(first), key);
+  const second = await openPage(t, first);
+  assert.notEqual(await keyOf(second), key);
+  await first.close();
+  const third = await openPage(t, second);
+  assert.equal(await keyOf(third), key);
+});
+
+for (const [browser, prepare] of Object.entries({
+  "refuses locks": () => { navigator.locks.request = () => Promise.reject(new DOMException("Storage is blocked", "SecurityError")); },
+  "has no locks": () => { Object.defineProperty(navigator, "locks", { value: undefined }); },
+})) test(`the game starts in a browser that ${browser}`, async (t) => {
+  const page = await openPage(t, undefined, prepare);
+  await startEngine(page);
+  assert.match(await page.evaluate(() => window.engine.boatKey), /^[0-9a-f]{32}$/);
+});
+
+test("a press held while the page returns to the boat is used up by that", async (t) => {
+  const page = await openPage(t);
+  await page.locator("#join").click();
+  await startEngine(page);
+  await answer(page, "playing");
+  await answer(page, "dead");
+  assert.deepEqual(await calls(page), []);
+  assert.equal(await page.locator("#join").innerText(), "Set sail again");
 });
 
 test("a restarting server is named until it is back, then the new match", async (t) => {

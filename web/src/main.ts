@@ -238,11 +238,34 @@ async function downloadEngine(): Promise<void> {
   course.classList.add("drawing");
   course.ariaValueNow = null;
 }
+/**
+ * The secret by which the server knows whose boat it keeps after a connection
+ * ends. It is stored, so a page that is reloaded, or closed and opened again,
+ * returns to its boat. A second page beside it is a player of its own.
+ */
+function boatKey(): Promise<string> {
+  const newKey = crypto.randomUUID().replaceAll("-", "");
+  return new Promise(resolve => {
+    const locked = async (): Promise<void> => navigator.locks.request("boat", { ifAvailable: true }, lock => {
+      if (!lock) { resolve(newKey); return; }
+      let key = newKey;
+      try {
+        key = localStorage.getItem("boat-key") ?? newKey;
+        localStorage.setItem("boat-key", key);
+      } catch { /* The boat is lost with this page. */ }
+      resolve(key);
+      // The page holds the lock for as long as it is there.
+      return new Promise<never>(() => {});
+    });
+    // Browsers refuse locks where they block the site's storage.
+    locked().catch(() => resolve(newKey));
+  });
+}
 try {
   if (missing) throw new Error(`${missing} unavailable`);
   await downloadEngine();
   const { BrowserGame } = await import("browser");
-  const game = await BrowserGame.create(canvas, savedGraphics.toString());
+  const game = await BrowserGame.create(canvas, savedGraphics.toString(), await boatKey());
   document.querySelector<HTMLFieldSetElement>("#graphics-controls")!.disabled = false;
   let previousTimeMs = performance.now();
   let lastPresentedFrames = game.presented_frames();
@@ -372,7 +395,11 @@ try {
       canvas.classList.add("shown");
     }
     canvas.classList.toggle("still", trouble !== undefined);
-    if (currentState === "playing") lostBoat = false;
+    if (currentState === "playing") {
+      lostBoat = false;
+      // A page that returns to its boat can still hold a press.
+      takeBackPress();
+    }
     showStart();
     updatePlayers();
     // After leaving the boat a reload interrupts nothing; after sinking it would

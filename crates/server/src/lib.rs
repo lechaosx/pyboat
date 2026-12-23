@@ -27,7 +27,7 @@ use wtransport::{
     Connection, Endpoint, Identity, ServerConfig, VarInt,
     config::QuicTransportConfig,
     endpoint::{IncomingSession, endpoint_side::Server},
-    error::{ConnectionError, SendDatagramError, StreamReadError},
+    error::{SendDatagramError, StreamReadError},
     stream::RecvStream,
 };
 
@@ -127,7 +127,6 @@ enum ConnectionEvent {
     },
     Disconnected {
         player_id: String,
-        on_purpose: bool,
     },
 }
 
@@ -968,7 +967,7 @@ where
                         let Some(event) = incoming_events.recv().await else {
                             break;
                         };
-                        if let ConnectionEvent::Disconnected { player_id, .. } = event
+                        if let ConnectionEvent::Disconnected { player_id } = event
                             && let Some(session) = connections.remove(&player_id)
                             && let Some(boat_id) = session.boat_id {
                             game_match.remove_player(&boat_id);
@@ -1016,8 +1015,13 @@ where
                     for boat_id in replaced.iter().flatten() {
                         game_match.set_adrift(boat_id);
                     }
-                    if sessions.len() >= MAX_ACTIVE_SESSIONS + replaced.len()
-                        || connections.len() >= MAX_ACTIVE_SESSIONS
+                    let returns = game_match
+                        .players
+                        .iter()
+                        .any(|boat| key.is_some() && boat.key == key);
+                    if !returns
+                        && (sessions.len() >= MAX_ACTIVE_SESSIONS + replaced.len()
+                            || connections.len() >= MAX_ACTIVE_SESSIONS)
                     {
                         upgrades.spawn(async move { end_session(&connection, CloseReason::MatchFull).await });
                         continue;
@@ -1074,10 +1078,10 @@ where
                 ConnectionEvent::Viewport { player_id, sequence, radius_m, spectator_target } => {
                     if let Some(session) = connections.get_mut(&player_id) { session.set_viewport(sequence, radius_m, spectator_target); }
                 }
-                ConnectionEvent::Disconnected { player_id, on_purpose } => {
+                ConnectionEvent::Disconnected { player_id } => {
                     if let Some(session) = connections.remove(&player_id)
                         && let Some(boat_id) = session.boat_id {
-                        if on_purpose || session.key.is_none() {
+                        if session.key.is_none() {
                             game_match.remove_player(&boat_id);
                         } else {
                             game_match.set_adrift(&boat_id);
@@ -1261,20 +1265,9 @@ async fn handle_connection(
     for task in receive_tasks {
         task.abort();
     }
-    // The page closes its session with code 0 when the player closes it.
-    let on_purpose = match &result {
-        Ok(()) => true,
-        Err(error) => matches!(
-            error.downcast_ref(),
-            Some(ConnectionError::ApplicationClosed(close)) if close.code() == VarInt::from_u32(0)
-        ),
-    };
     drop(
         events
-            .send(ConnectionEvent::Disconnected {
-                player_id,
-                on_purpose,
-            })
+            .send(ConnectionEvent::Disconnected { player_id })
             .await,
     );
     if result.is_err() && connection.quic_connection().close_reason().is_none() {

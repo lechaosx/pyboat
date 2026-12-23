@@ -3036,7 +3036,7 @@ pub struct BrowserGame {
     camera_boat_id: Option<String>,
     spawn_camera: Option<(Vector, f64)>,
     sound_sampler: crate::sound::SoundSampler,
-    boat_key: u128,
+    boat_key: String,
     last_heard_ms: f64,
 }
 
@@ -3076,6 +3076,7 @@ impl BrowserGame {
     pub async fn create(
         canvas: HtmlCanvasElement,
         saved_graphics: Option<String>,
+        boat_key: String,
     ) -> Result<BrowserGame, JsValue> {
         console_error_panic_hook::set_once();
         let window =
@@ -3101,14 +3102,9 @@ impl BrowserGame {
         let pending_viewport = Rc::new(RefCell::new(None));
         let sending_datagrams = Rc::new(Cell::new(false));
         let sending_reliable = Rc::new(Cell::new(false));
-        let mut boat_key = [0; 16];
-        window
-            .crypto()?
-            .get_random_values_with_u8_array(&mut boat_key)?;
-        let boat_key = u128::from_be_bytes(boat_key);
 
         connect_webtransport(
-            boat_key,
+            &boat_key,
             Rc::clone(&client),
             Rc::clone(&pending_snapshot),
             Rc::clone(&connection_status),
@@ -3219,7 +3215,11 @@ impl BrowserGame {
         if self.spawn_camera.is_some_and(|(_, elapsed)| elapsed >= 2.0) {
             self.spawn_camera = None;
         }
-        self.camera_m = Some(camera_m);
+        // Before the first snapshot there is no place yet that the camera could
+        // fly from to a returned boat.
+        if client.tick().is_some() {
+            self.camera_m = Some(camera_m);
+        }
         self.presented_view_height_m = height_m;
         let offset_m = Vector::from(
             world
@@ -3366,7 +3366,7 @@ impl BrowserGame {
         self.camera_boat_id = None;
         self.spawn_camera = None;
         connect_webtransport(
-            self.boat_key,
+            &self.boat_key,
             Rc::clone(&self.client),
             Rc::clone(&self.pending_snapshot),
             Rc::clone(&self.connection_status),
@@ -3549,7 +3549,7 @@ impl BrowserGame {
 
 #[allow(clippy::too_many_arguments)]
 fn connect_webtransport(
-    boat_key: u128,
+    boat_key: &str,
     protocol_client: Rc<RefCell<MultiplayerClient>>,
     pending_snapshot: Rc<RefCell<Option<ServerMessage>>>,
     connection_status: Rc<Cell<ConnectionStatus>>,
@@ -3559,11 +3559,7 @@ fn connect_webtransport(
     sending_datagrams: Rc<Cell<bool>>,
     sending_reliable: Rc<Cell<bool>>,
 ) -> Result<(), JsValue> {
-    let url = format!(
-        "{}{}{boat_key:032x}",
-        server_url()?,
-        protocol::BOAT_KEY_QUERY
-    );
+    let url = format!("{}{}{boat_key}", server_url()?, protocol::BOAT_KEY_QUERY);
     let url = Url::parse(&url).map_err(js_error)?;
     let builder = ClientBuilder::new()
         .with_pooling(false)
