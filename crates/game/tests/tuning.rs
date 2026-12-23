@@ -3123,13 +3123,7 @@ fn stateless_surface_climate_distinguishes_snow_polar_and_high_elevation_ice() {
         600.0,
     );
     let normal_pole = climate_surface(
-        ClimateConditions {
-            annual_mean_air_temperature_c: -18.0,
-            seasonal_temperature_range_c: 44.0,
-            diurnal_temperature_range_c: 3.0,
-            annual_mean_water_temperature_c: -18.0,
-            seasonal_water_temperature_range_c: 44.0,
-        },
+        world_climate_conditions(90.0),
         CelestialConditions {
             geographic_latitude_degrees: 90.0,
             celestial_latitude_degrees: 90.0,
@@ -3612,6 +3606,101 @@ fn normal_polar_climate_closes_water_across_the_pole() {
     }
 
     assert!(water_samples > 128);
+}
+
+/// Along the last degree of latitude before both poles no water is left to sail
+/// on at any longitude, season or tide, for a range of seeds. That band is
+/// 356 m wide, far more than a boat slides over ice.
+#[test]
+fn ice_closes_the_way_past_both_poles_all_year() {
+    let world = WorldGeometry::default();
+    let mut sea_samples = 0;
+    for (seed_index, seed) in terrain_population_seeds(8).enumerate() {
+        for month in 0..12 {
+            // The odd hours step through the tide.
+            let world_time_seconds = f64::from(month) * (30.4 + 5.0 / 24.0) * 86_400.0;
+            for latitude in [-90.0, -89.5, -89.0, 89.0, 89.5, 90.0] {
+                for longitude_index in 0..32 {
+                    // Seeds and months sample between each other's longitudes.
+                    let longitude =
+                        longitude_index as f32 + (seed_index as f32 + month as f32 / 12.0) / 8.0;
+                    let position = Vector::new(
+                        (world.width_m() as f32) * (longitude / 32.0 - 0.5),
+                        (world.height_m() as f32) * latitude / 180.0,
+                    );
+                    if procedural_terrain_elevation_m_in_world(world, seed, position) < 0.0 {
+                        sea_samples += 1;
+                    }
+                    assert_eq!(
+                        procedural_water_depth_m_in_world(
+                            world,
+                            seed,
+                            world_time_seconds,
+                            position
+                        ),
+                        0.0,
+                        "seed {seed}, month {month}, {latitude}° at {position:?}",
+                    );
+                }
+            }
+        }
+    }
+    assert!(sea_samples > 9_000, "only {sea_samples} sea samples");
+}
+
+/// At 74–76° the ice on the shore, as high as the tide reaches, comes and goes
+/// with the sea's, and ground just above it carries none, while at 80° glaciers
+/// stay on ground 300 m high, in both hemispheres.
+#[test]
+fn polar_shores_gain_and_lose_ice_while_glaciers_stay() {
+    let world = WorldGeometry::default();
+    let epoch_phase = world_celestial_conditions(0.0).season_phase;
+    let world_time_seconds = |season_phase: f32| {
+        f64::from((season_phase - epoch_phase).rem_euclid(1.0)) * 365.0 * 86_400.0
+    };
+    let mut shores = 0;
+    let mut frozen_shores = [0, 0];
+    let mut low_ground = 0;
+    let mut high_ground = 0;
+    for seed in terrain_population_seeds(16) {
+        for hemisphere in [-1.0, 1.0] {
+            let southern_lag = if hemisphere < 0.0 { 0.5 } else { 0.0 };
+            let [winter, summer] =
+                [0.175, 0.675].map(|phase| world_time_seconds(phase + southern_lag));
+            for column in 0..512 {
+                for latitude in [74.0, 75.0, 76.0, 80.0] {
+                    let position = Vector::new(
+                        (world.width_m() as f32) * (column as f32 / 512.0 - 0.5),
+                        hemisphere * (world.height_m() as f32) * latitude / 180.0,
+                    );
+                    let bedrock_m = procedural_terrain_elevation_m_in_world(world, seed, position);
+                    let ground_m =
+                        |time| procedural_ground_elevation_m(world, seed, time, position);
+                    if latitude < 80.0 && (0.0..1.0).contains(&bedrock_m) {
+                        shores += 1;
+                        frozen_shores[0] += u32::from(ground_m(winter) > bedrock_m);
+                        frozen_shores[1] += u32::from(ground_m(summer) > bedrock_m);
+                    } else if latitude < 80.0 && (2.0..60.0).contains(&bedrock_m) {
+                        low_ground += 1;
+                        assert_eq!(ground_m(winter), bedrock_m, "winter at {position:?}");
+                        assert_eq!(ground_m(summer), bedrock_m, "summer at {position:?}");
+                    } else if latitude >= 80.0 && bedrock_m > 300.0 {
+                        high_ground += 1;
+                        assert!(ground_m(winter) > bedrock_m + 3.0, "winter at {position:?}");
+                        assert_eq!(ground_m(winter), ground_m(summer), "at {position:?}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        shores >= 20 && low_ground >= 100 && high_ground >= 20,
+        "only {shores} shores, {low_ground} low and {high_ground} high places",
+    );
+    assert!(
+        frozen_shores[0] > frozen_shores[1] + shores / 4,
+        "{frozen_shores:?} of {shores} shores frozen in winter and summer",
+    );
 }
 
 #[test]

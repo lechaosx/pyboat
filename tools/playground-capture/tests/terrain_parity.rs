@@ -3638,10 +3638,11 @@ fn baked_sea_ice_differs_from_direct_less_than_a_half_pixel_pan() {
 #[test]
 fn baked_snow_over_partial_land_ice_keeps_the_ice_share_of_direct_evaluation() {
     // A snow-covered glacier margin near midwinter, in pixels of boat-zoom and
-    // 600 m views 1080 pixels high.
+    // 600 m views 1080 pixels high. Its flat light leaves out the relief, whose
+    // sunlit slopes differ by pixel between the bake and direct evaluation.
     for (world_time, (camera_x_m, camera_y_m), view_height_m) in [
-        ("31320000", (1_850.0, 39_215.0), 240.0),
-        ("31320000", (1_850.0, 39_215.0), 600.0),
+        ("31360432", (-29_950.0, 28_040.0), 240.0),
+        ("31360432", (-29_950.0, 28_040.0), 600.0),
     ] {
         let pixel_m = view_height_m / 1080.0;
         let render = |label, diagnostic, arguments: &[&str]| {
@@ -3737,7 +3738,7 @@ fn baked_snow_over_partial_land_ice_keeps_the_ice_share_of_direct_evaluation() {
 
 #[test]
 fn baked_relief_takes_direct_light_like_direct_evaluation_on_high_land() {
-    // A glacier about 350 m up under a low Moon, at a boat-zoom view whose
+    // Ground about 350 m up under a low Moon, at a boat-zoom view whose
     // baked texels are finer than the elevation's half-precision steps. The
     // Sun stands about 18 degrees below the horizon, so the eye adapts to the
     // moonlit view rather than to a twilight sky that the view hides.
@@ -3770,7 +3771,7 @@ fn baked_relief_takes_direct_light_like_direct_evaluation_on_high_land() {
     let baked = mean_linear_luminance(&render("high-relief-baked", "scene"));
     assert!(
         direct > srgb_channel_to_linear(32),
-        "the glacier at {direct} is too dark to compare in 8 bits",
+        "the ground at {direct} is too dark to compare in 8 bits",
     );
     assert!(
         (baked / direct - 1.0).abs() < 0.03,
