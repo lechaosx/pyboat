@@ -461,3 +461,23 @@ output {
 .boat-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
 .boat-stick { pointer-events: none; position: absolute; width: 128px; height: 128px; margin: -64px; border: 2px solid #dac394a0; border-radius: 50%; background: #1238; z-index: 3; }
 .boat-stick span { display: block; position: absolute; left: 48px; top: 48px; width: 28px; height: 28px; border-radius: 50%; border: 2px solid #f1ddb7; background: #a37337a0; }
+
+#scenes {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0.4rem;
+}
+
+#scenes button {
+  display: grid;
+  gap: 0.2rem;
+  padding: 0 0 0.25rem;
+  overflow: hidden;
+  font-size: 0.67rem;
+}
+
+#scenes img {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  object-fit: cover;
+}

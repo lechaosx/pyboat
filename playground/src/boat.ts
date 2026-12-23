@@ -8,6 +8,7 @@ import {
 import {
   axes, defaultPreset, fields, changeAxis, describe, fillAxis, fillPreset, presets, serialize, type Shape, type Settings,
 } from "./controller-settings.ts";
+import type { BoatStart } from "./link.ts";
 
 export const lanternLayoutEntries: GPUBindGroupLayoutEntry[] = [
   { binding: 17, visibility: 2, buffer: { type: "read-only-storage" } },
@@ -38,6 +39,7 @@ export class DrivingBoat {
   private pointer: { id: number; x: number; y: number; dx: number; dy: number } | undefined;
   private readonly stick = document.createElement("div");
   private world: BoatWorld | undefined;
+  private course = 0;
   private start: { world: BoatWorld; center: [number, number]; heading: number } | undefined;
 
   private readonly getWorld: () => BoatWorld;
@@ -99,14 +101,7 @@ export class DrivingBoat {
     this.restart.addEventListener("click", () => {
       if (this.start) this.spawn(this.start.world, this.start.center, this.start.heading, this.pause.textContent === "Resume");
     });
-    this.remove.addEventListener("click", () => {
-      this.driver?.free(); this.driver = undefined; this.clearInput();
-      this.shape.disabled = false; this.shape.title = "";
-      this.start = undefined;
-      this.restart.disabled = this.remove.disabled = this.pause.disabled = true;
-      this.readout.textContent = ""; this.message.textContent = "";
-      this.playback(false, false);
-    });
+    this.remove.addEventListener("click", () => this.leave());
     this.pause.addEventListener("click", () => {
       this.setPaused(this.pause.textContent === "Pause");
     });
@@ -146,6 +141,37 @@ export class DrivingBoat {
     canvas.addEventListener("pointercancel", release);
     canvas.addEventListener("lostpointercapture", release);
   }
+  /** What sails next; without a sailor, the chosen one if it knows the boat. */
+  choose({ shape, course, sailor }: Omit<BoatStart, "sailor"> & { sailor?: Settings }): void {
+    this.heading.value = String(course);
+    if (shape !== this.hull) {
+      this.shape.value = shape;
+      this.settings = presets[shape][defaultPreset[shape]]!.settings;
+    }
+    this.applySettings(sailor ?? this.settings);
+  }
+  /** Sails from the view's centre. */
+  sail(start: Parameters<DrivingBoat["choose"]>[0]): void {
+    this.leave();
+    this.choose(start);
+    this.spawn(this.getWorld(), this.getCenter(), start.course, false);
+  }
+  leave(): void {
+    if (!this.driver) return;
+    this.driver.free(); this.driver = undefined; this.clearInput();
+    this.shape.disabled = false; this.shape.title = "";
+    this.start = undefined;
+    this.restart.disabled = this.remove.disabled = this.pause.disabled = true;
+    this.readout.textContent = ""; this.message.textContent = "";
+    this.playback(false, false);
+  }
+  get steering(): Omit<BoatStart, "course"> { return { shape: this.hull, sailor: this.settings }; }
+  /** The start direction on the list, which lacks most courses a link can name. */
+  get startCourse(): number | undefined { return this.heading.value ? Number(this.heading.value) : undefined; }
+  /** What a link needs to start a boat like this one here. */
+  get sailing(): BoatStart | undefined {
+    return this.driver && { ...this.steering, course: this.course };
+  }
   get driving(): boolean { return Boolean(this.driver && this.follow.checked); }
   setPaused(paused: boolean): void {
     this.pause.textContent = paused ? "Resume" : "Pause";
@@ -169,6 +195,7 @@ export class DrivingBoat {
       this.shape.disabled = true; this.shape.title = "Remove the boat to switch hulls.";
       this.start = { world, center, heading };
       this.heading.value = String(heading);
+      this.course = heading;
       this.world = world; this.clearInput(); this.follow.checked = true;
       this.restart.disabled = this.remove.disabled = this.pause.disabled = false;
       this.setPaused(paused);

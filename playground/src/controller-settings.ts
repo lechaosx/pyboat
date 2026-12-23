@@ -76,6 +76,20 @@ export function presetFor(shape: Shape, settings: Settings): string {
   return Object.entries(presets[shape]).find(([, p]) => fields.every(key => p.settings[key] === settings[key]))?.[0] ?? "custom";
 }
 
+// A preset's name, or the custom settings themselves.
+export function sailorId(shape: Shape, settings: Settings): string {
+  const id = presetFor(shape, settings);
+  return id === "custom" ? fields.map(field => settings[field]).join(".") : id;
+}
+
+export function sailorSettings(shape: Shape, id: string): Settings | undefined {
+  const values = id.split(".");
+  if (values.length !== fields.length) return presets[shape][id]?.settings;
+  return fields.every((field, index) => values[index]! in axes[field][1])
+    ? Object.fromEntries(fields.map((field, index) => [field, values[index]])) as Settings
+    : undefined;
+}
+
 export function changeAxis(settings: Settings, field: Axis, value: string): Settings {
   const next = { ...settings, [field]: value };
   if (!["Directional", "Penalized"].includes(next.side)) next.switching = "None";

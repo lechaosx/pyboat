@@ -65,6 +65,11 @@ import {
   wheeledDroneCamera,
   type DroneCamera,
 } from "./drone-camera";
+import {
+  checks, levels, sceneFromQuery, sceneQuery,
+  type DetailPresets, type Scene,
+} from "./link";
+import { knownScenes } from "./scenes";
 import { startRenderLoop } from "./render-loop";
 import {
   advanceProceduralTimeSeconds,
@@ -708,6 +713,104 @@ const drivingBoat = new DrivingBoat(previewCanvas, boatWorld, () => [state.camer
   worldTimeScaleInput.disabled = active; worldTimeValueInput.disabled = active;
 });
 worldToolbarElement.closest(".panel-section")!.after(drivingBoat.element);
+
+const detailPresets = Object.fromEntries(levels.map((level) => {
+  const { graphicsWaves, graphicsMaterial, graphicsCaustics } = presetDetail(level);
+  return [level, {
+    waves: graphicsQualities[graphicsWaves]!,
+    material: graphicsQualities[graphicsMaterial]!,
+    caustics: causticsLevels[graphicsCaustics]!,
+  }];
+})) as DetailPresets;
+
+function currentScene(): Scene {
+  const boat = drivingBoat.sailing;
+  // Opening the scene starts the boat at its centre.
+  const [x, y] = drivingBoat.driver?.state() ?? [state.cameraX, state.cameraY];
+  return {
+    seed: state.seed,
+    x: x!,
+    y: y!,
+    view: viewHeightM(),
+    height: state.cameraHeightM,
+    time: state.worldTimeSeconds,
+    clock: state.worldTimeScale,
+    waves: graphicsQualities[state.graphicsWaves]!,
+    material: graphicsQualities[state.graphicsMaterial]!,
+    caustics: causticsLevels[state.graphicsCaustics]!,
+    renderScale: state.renderScale,
+    autoResolution: state.automaticResolution > 0.5,
+    fps: state.frameRateCap,
+    diagnostic: state.diagnostic,
+    check: directReference ? "direct" : checks[[0, 2, 3][occluderFieldInspection]!]!,
+    ...(boat && { boat }),
+  };
+}
+const defaultScene = currentScene();
+
+type Place = Pick<Scene, "seed" | "x" | "y" | "view" | "time"> & { height?: number };
+function goTo({ seed, x, y, view, time, height = defaults.cameraHeightM }: Place, sail?: Parameters<DrivingBoat["sail"]>[0]): void {
+  drivingBoat.leave();
+  state.seed = seed;
+  seedInput.value = seed;
+  state.cameraX = x;
+  state.cameraY = y;
+  state.worldTimeSeconds = time;
+  syncWorldDateInputs();
+  setTimeScale(1);
+  if (sail) drivingBoat.sail(sail);
+  state.cameraHeightM = height;
+  state.fieldOfViewDegrees = droneFieldOfViewDegrees(view, height);
+  for (const sync of tuningControlSyncs) sync();
+}
+
+/** Shows the scene and chooses its boat, which doesn't sail yet. */
+function openScene(scene: Scene): void {
+  Object.assign(state, {
+    renderScale: scene.renderScale,
+    automaticResolution: Number(scene.autoResolution),
+    frameRateCap: scene.fps,
+    graphicsWaves: graphicsQualities.indexOf(scene.waves),
+    graphicsMaterial: graphicsQualities.indexOf(scene.material),
+    graphicsCaustics: causticsLevels.indexOf(scene.caustics),
+  });
+  goTo(scene);
+  setTimeScale(scene.clock);
+  if (scene.boat) drivingBoat.choose(scene.boat);
+  state.diagnostic = scene.diagnostic;
+  directReference = scene.check === "direct";
+  occluderFieldInspection = scene.check === "grids" ? 1 : scene.check === "coverage" ? 2 : 0;
+  renderControls();
+}
+
+const scenesElement = document.querySelector<HTMLElement>("#scenes")!;
+for (const known of knownScenes) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.title = known.title;
+  const image = document.createElement("img");
+  image.src = known.image;
+  image.alt = "";
+  button.append(image, known.name);
+  button.addEventListener("click", () => goTo(
+    known,
+    known.course === undefined ? undefined : { shape: "Dinghy", course: known.course },
+  ));
+  scenesElement.append(button);
+}
+const copyLinkButton = document.querySelector<HTMLButtonElement>("#copy-link")!;
+copyLinkButton.addEventListener("click", () => {
+  const link = new URL(sceneQuery(currentScene(), defaultScene, detailPresets), location.href).href;
+  navigator.clipboard.writeText(link).then(
+    () => { copyLinkButton.textContent = "Copied"; },
+    () => { prompt("Copy this link", link); },
+  );
+  setTimeout(() => { copyLinkButton.textContent = "Copy link"; }, 2000);
+});
+const linkedScene = sceneFromQuery(location.search, defaultScene, detailPresets);
+const viewShown = () => [state.seed, state.cameraX, state.cameraY, state.cameraHeightM, state.fieldOfViewDegrees].join();
+if (!bench) openScene(linkedScene);
+const linkedView = viewShown();
 let boatPass: BoatPass | undefined;
 let boatSurface: GPUTexture | undefined;
 let boatSurfaceView: GPUTextureView | undefined;
@@ -1409,7 +1512,8 @@ function renderResourcesForFrame(): RenderResources {
   }
   const ready = diagnosticRenderResources.get(selection);
   if (ready) return ready;
-  if (!diagnosticPipelinesRequested.has(selection)) {
+  // Until the full scene is ready, a map has no fields to read.
+  if (sceneRenderResources.fields && !diagnosticPipelinesRequested.has(selection)) {
     diagnosticPipelinesRequested.add(selection);
     sceneCompilationStatus = `compiling ${selection.replaceAll("_", " ")}`;
     const configuration: { name: string; constants?: Record<string, number> } = mapShaders[selection];
@@ -2505,6 +2609,21 @@ const fullSceneReady = new Promise<void>((resolve) => requestAnimationFrame(() =
     sceneCompilationStatus = `scene shader failed: ${String(error)}`;
     console.error(error);
   });
+
+// A linked boat waits for the picture, so it doesn't sail off unseen, and gives
+// way to a visitor who sailed or looked elsewhere meanwhile.
+if (linkedScene.boat && !bench) {
+  const { course } = linkedScene.boat;
+  void fullSceneReady.then(() => {
+    if (!sceneRenderResources.fields || drivingBoat.driver || viewShown() !== linkedView) return;
+    const { cameraHeightM, fieldOfViewDegrees, diagnostic, worldTimeScale } = state;
+    drivingBoat.sail({ ...drivingBoat.steering, course: drivingBoat.startCourse ?? course });
+    if (!drivingBoat.driver) return;
+    drivingBoat.setPaused(worldTimeScale === 0);
+    Object.assign(state, { cameraHeightM, fieldOfViewDegrees, diagnostic });
+    renderControls();
+  });
+}
 
 // Each frame waits for the previous one to finish on the GPU, so
 // submit-to-completion time excludes queueing and display synchronization.
