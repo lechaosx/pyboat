@@ -1204,6 +1204,14 @@ fn parse_options() -> Result<Command, String> {
     validate_capture_output_path(&options.output)?;
     validate_capture_dimensions(options.width, options.height, u32::MAX)?;
     validate_time_seconds(options.world_time_seconds, "--world-time")?;
+    if !options.also_at_seconds.is_empty()
+        && (options.bed_light.is_some() || options.terrain_elevations.is_some())
+    {
+        return Err(
+            "--bed-light and --terrain-elevations hold one capture, so not with --also-at"
+                .to_owned(),
+        );
+    }
     let mut earliest_seconds = options.world_time_seconds;
     for &seconds in &options.also_at_seconds {
         validate_time_seconds(seconds, "--also-at")?;
@@ -2673,7 +2681,8 @@ async fn render(options: &Options) -> Result<(), String> {
             &wave_tiles,
             adaptation.as_ref(),
             &options,
-        )?;
+        )
+        .map_err(|error| format!("at {world_time_seconds} s: {error}"))?;
         if let (Some(path), Some(bed_light)) = (&options.bed_light, &bed_light) {
             let encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("bed light readback encoder"),
