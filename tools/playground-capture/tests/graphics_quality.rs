@@ -114,8 +114,8 @@ fn moonlit(view: View) -> View {
     }
 }
 
-/// A northern summer ice edge across open water beside an island, found by
-/// scanning meridians 500 m apart for where polar sea ice closes.
+/// A northern summer ice edge across open water beside an ice-free shore, found
+/// by scanning meridians 500 m apart for where polar sea ice closes.
 fn summer_ice_edge() -> View {
     let world_time_seconds = 15_595_200.0;
     let tick = (world_time_seconds * TICKS_PER_SECOND as f64) as u64;
@@ -137,20 +137,23 @@ fn summer_ice_edge() -> View {
             Some(Vector::new(x_m, edge_y_m - 0.6 * half_height_m))
         })
         .find(|&center_m| {
-            let land = (0..43 * 24)
+            let is_open_water = |position_m| !is_land(position_m) && !is_sea_ice(position_m);
+            let open_shore = (0..43 * 24)
                 .filter(|index| {
-                    is_land(
-                        center_m
-                            + Vector::new(
-                                100.0 * (index % 43) as f32 - half_width_m,
-                                100.0 * (index / 43) as f32 - half_height_m,
-                            ),
-                    )
+                    let position_m = center_m
+                        + Vector::new(
+                            100.0 * (index % 43) as f32 - half_width_m,
+                            100.0 * (index / 43) as f32 - half_height_m,
+                        );
+                    is_land(position_m)
+                        && [Vector::X, Vector::NEG_X, Vector::Y, Vector::NEG_Y]
+                            .into_iter()
+                            .any(|step| is_open_water(position_m + 100.0 * step))
                 })
                 .count();
-            (10..=200).contains(&land)
+            open_shore >= 10
         })
-        .expect("a summer ice edge should pass an island");
+        .expect("a summer ice edge should pass an ice-free shore");
     View {
         camera_m: [camera_m.x, camera_m.y],
         view_height_m: 2400.0,

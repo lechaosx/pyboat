@@ -219,7 +219,7 @@ fn every_primary_atmosphere_field_joins_across_longitude() {
 
 #[test]
 fn authoritative_fields_approach_each_seam_from_both_sides() {
-    let epsilon = 0.25;
+    let epsilon = 0.03125;
     for (world, seed, tick) in [
         (WorldGeometry::new(8_000.0, 256_000.0).unwrap(), SEED, 0),
         (geometry(), 0x1234_5678_9abc_def0, TICK),

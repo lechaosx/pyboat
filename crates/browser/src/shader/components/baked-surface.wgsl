@@ -7,15 +7,17 @@
 // the land detail gradient, wettable share, and `snow_rank`; the autumn
 // colour change, or on texels with land ice its colour grade and relief, and
 // the snow detail scale; the dormancy colour
-// change and land ice amount; the sea-ice plate noises with their relief
-// gradient, wherever the coldest season freezes the water; and the terrain
+// change and land ice amount; the sea ice's openness in two channels and its
+// relief gradient, wherever the coldest season freezes the water, with its
+// snow, ponds and floe peaks in place of the autumn colour change and its
+// broken ice in place of the snow detail scale; and the terrain
 // slope that lights the surface, less the elevation's, with the sand cover
 // and the share of the wettable ground that is sand or intertidal ground;
 // and on texels whose stencil lies below the astronomical tide's low water,
 // the kelp's rest pose, its brightness encoded from -1 to 1, in place of
 // the land detail.
 // The scene applies
-// tide, sea-ice cover, slabs, and fractures, snow, seasons, water, and
+// tide, sea-ice cover and melt, snow, seasons, water, and
 // lighting per pixel.
 //
 // `scene.baked_surface_grid_m` is the read level's first valid texel centre
@@ -228,14 +230,65 @@ fn baked_kelp_density(position_m: vec2<f32>) -> f32 {
     return max(baked_bilinear(baked_corners(baked_height, cell, level), cell.fraction).w - 1.0, 0.0);
 }
 
-fn baked_sea_ice_detail_at(cell: BakedSurfaceCell) -> SeaIceDetail {
-    let layer = BAKED_SURFACE_COLOR_LAYERS * scene.baked_surface_level.x + 4u;
-    let detail = baked_bilinear(baked_corners(baked_color, cell, layer), cell.fraction);
-    return SeaIceDetail(
-        2.0 * detail.x - 1.0,
-        2.0 * detail.y - 1.0,
-        decode_detail_gradient(detail.zw, BAKED_SEA_ICE_GRADIENT_RANGE),
+struct BakedSeaIce {
+    detail: SeaIceDetail,
+    openness_gradient: vec2<f32>,
+    brash_gradient: vec2<f32>,
+};
+
+fn baked_sea_ice_at(cell: BakedSurfaceCell) -> BakedSeaIce {
+    let layer = BAKED_SURFACE_COLOR_LAYERS * scene.baked_surface_level.x;
+    let corners = baked_corners(baked_color, cell, layer + 4u);
+    let decode = 2.0 * 255.0 / 65535.0 * vec2<f32>(256.0, 1.0);
+    let lower = vec2<f32>(dot(corners.lower_left.xy, decode), dot(corners.lower_right.xy, decode));
+    let upper = vec2<f32>(dot(corners.upper_left.xy, decode), dot(corners.upper_right.xy, decode));
+    let left_right = mix(lower, upper, cell.fraction.y);
+    let below_above = vec2<f32>(
+        mix(lower.x, lower.y, cell.fraction.x),
+        mix(upper.x, upper.y, cell.fraction.x),
     );
+    let relief = baked_bilinear(corners, cell.fraction).zw;
+    let covers = baked_corners(baked_color, cell, layer + 2u);
+    let cover = baked_bilinear(covers, cell.fraction);
+    let brash_rise = 2.0 * vec2<f32>(
+        mix(
+            covers.lower_right.w - covers.lower_left.w,
+            covers.upper_right.w - covers.upper_left.w,
+            cell.fraction.y,
+        ),
+        mix(
+            covers.upper_left.w - covers.lower_left.w,
+            covers.upper_right.w - covers.lower_right.w,
+            cell.fraction.x,
+        ),
+    );
+    return BakedSeaIce(
+        SeaIceDetail(
+            below_above.x + (below_above.y - below_above.x) * cell.fraction.y,
+            decode_detail_gradient(relief, BAKED_SEA_ICE_GRADIENT_RANGE),
+            cover.x,
+            0.5 * cover.y,
+            2.0 * cover.z,
+            2.0 * cover.w,
+        ),
+        vec2<f32>(left_right.y - left_right.x, below_above.y - below_above.x) / cell.spacing_m,
+        brash_rise / cell.spacing_m,
+    );
+}
+
+// Patches of whole ice stand in for floes until the bake fills in, since
+// cutting floes would slow every pixel of the scene through the registers it
+// takes, even where no ice is near.
+// Compromise: a boat can meet floes a few frames before they show.
+fn composed_floe_at(position_m: vec2<f32>, spacing_m: f32) -> Floe {
+    var floe: Floe;
+    floe.openness = 0.75 + 0.5 * terrain_simplex_noise_value(
+        noise_key(FLOE_WARP_NOISE_FIELD, 0u), position_m, 700.0);
+    floe.size_m = LARGEST_FLOE_M;
+    floe.inside_m = LARGEST_FLOE_M;
+    floe.lead_m = -1e3;
+    floe.ridge = -1e3;
+    return floe;
 }
 
 // The highest body the bake stands on the ground, and the farthest its
@@ -297,16 +350,12 @@ fn scene_surface_at(
     let bed_depth_m = min(shaped_bed_depth_m(broad_depth_m), OCEAN_FLOOR_DEPTH_M);
     let offshore = broad_depth_m > 0.0;
     var cluster = TerrainNoiseSample(0.0, vec2<f32>(0.0));
-    var open_water = TerrainNoiseSample(1.0, vec2<f32>(0.0));
+    var openness = FLOE_OPEN_WATER;
     if offshore || EVALUATE_ALL_BRANCHES {
         cluster = terrain_broad_noise(TERRAIN_CLUSTER_NOISE, position_m, circle_position);
-        open_water = sea_ice_open_water(
-            climate,
-            cluster,
-            TerrainNoiseSample(-bed_depth_m, vec2<f32>(0.0)),
-        );
+        openness = sea_ice_openness(climate, cluster.value, -bed_depth_m);
     }
-    if offshore && bed_depth_m > baked_bed_reach_m() && 1.0 - open_water.value <= 0.5 {
+    if offshore && bed_depth_m > baked_bed_reach_m() && openness >= FLOE_OPEN_WATER {
         var bed: TerrainSample;
         bed.elevation_m = -bed_depth_m;
         bed.material_elevation_m = -bed_depth_m;
@@ -314,8 +363,7 @@ fn scene_surface_at(
         bed.cluster = cluster;
         return composed_scene_surface(
             position_m,
-            solid_ice_sample(bed, cluster, climate, position_m),
-            false,
+            bed,
             water_height_m,
             atmosphere,
         );
@@ -333,7 +381,6 @@ fn scene_surface_at(
         return composed_scene_surface(
             position_m,
             terrain,
-            true,
             water_height_m,
             atmosphere,
         );
@@ -341,22 +388,23 @@ fn scene_surface_at(
     let baked_height = baked_height_at(cell);
     let baked_elevation = baked_height.elevation;
     var elevation = baked_elevation;
-    // Sea ice, as in `sea_ice_sample`.
-    var water_ice_amount = 0.0;
-    let below_ice = elevation.value < SEA_ICE_HIGHEST_M;
+    // Sea ice, as in `solid_ice_sample`.
+    let below_ice = elevation.value < SEA_ICE_HEIGHT_M;
     if below_ice || EVALUATE_ALL_BRANCHES {
         if !offshore && !EVALUATE_ALL_BRANCHES {
             cluster = terrain_broad_noise(TERRAIN_CLUSTER_NOISE, position_m, circle_position);
         }
-        open_water = sea_ice_open_water(climate, cluster, baked_elevation);
-        let cover = 1.0 - open_water.value;
-        let height_m = SEA_ICE_HIGHEST_M - 1.75 * open_water.value;
-        if cover > 0.5 && elevation.value < height_m {
-            water_ice_amount = cover;
-            elevation = TerrainNoiseSample(height_m, -1.75 * open_water.gradient);
-        }
+        openness = sea_ice_openness(climate, cluster.value, baked_elevation.value);
     }
-    let sea_ice = water_ice_amount > 0.0;
+    let among_ice = below_ice && openness < FLOE_OPEN_WATER;
+    var ice: BakedSeaIce;
+    if among_ice || EVALUATE_ALL_BRANCHES {
+        ice = baked_sea_ice_at(cell);
+    }
+    let sea_ice = among_ice && ice.detail.openness > openness;
+    if sea_ice {
+        elevation = TerrainNoiseSample(SEA_ICE_HEIGHT_M, vec2<f32>(0.0));
+    }
     let is_land = sea_ice || elevation.value >= water_height_m;
     let bare_land = is_land && !sea_ice;
     // Land and the bed beneath water share the colour and lighting layers,
@@ -395,10 +443,10 @@ fn scene_surface_at(
     var surface: TerrainSurface;
     if sea_ice || EVALUATE_ALL_BRANCHES {
         surface = sea_ice_surface(
-            position_m,
-            water_ice_amount,
-            baked_elevation.value,
-            baked_sea_ice_detail_at(cell),
+            ice.detail,
+            openness,
+            ice.openness_gradient,
+            sea_ice_melt(climate),
         );
     }
     var color = vec4<f32>(0.0);
@@ -464,6 +512,47 @@ fn scene_surface_at(
         );
         wettable = select(0.0, land.wettable_share * (1.0 - snow_amount), bare_land);
     }
+    var sand_cover = lighting.z;
+    if (among_ice && !is_land) || EVALUATE_ALL_BRANCHES {
+        // Compromise: only baked positions draw the ledge and the broken ice.
+        // Composed directly, cracks show open water: the scene compiles that
+        // composition too, for its stand-in ice, which has neither.
+        // Between texels across a crack the slope is not that of a rim.
+        let slope = clamp(length(ice.openness_gradient), 1e-5, 0.3);
+        let ledge = select(
+            vec2<f32>(0.0),
+            sea_ice_ledge(
+                (openness - ice.detail.openness) / slope,
+                ice.detail,
+                openness,
+            ),
+            among_ice && !is_land,
+        );
+        let covers = ledge.x > 0.0 && water_height_m - ledge.y > elevation.value;
+        if covers {
+            surface.color = mix(
+                select(vec3<f32>(0.0), surface.color, bed_shows),
+                solid_material_color_visibility().w * vec3<f32>(0.80, 0.92, 0.95),
+                ledge.x,
+            );
+            elevation.value = water_height_m - ledge.y;
+            sand_cover = 0.0;
+        }
+        let brash = sea_ice_brash(ice.detail, openness);
+        if among_ice && !is_land && brash.a > 0.0 {
+            surface.color = mix(
+                select(vec3<f32>(0.0), surface.color, bed_shows || covers),
+                solid_material_color_visibility().w * brash.rgb,
+                brash.a,
+            );
+            // Its last share sinks, as the ledge's does.
+            elevation.value = max(elevation.value, water_height_m - 0.05 / brash.a);
+            // Pieces stand out of the slush by their worn edges.
+            lit_gradient = ice.detail.gradient
+                + 0.7 * ice.brash_gradient / (length(ice.brash_gradient) + 2.0);
+            sand_cover = 0.0;
+        }
+    }
     return SceneSurface(
         elevation.value,
         lit_gradient,
@@ -471,7 +560,7 @@ fn scene_surface_at(
         surface,
         wettable,
         lighting.w,
-        lighting.z,
+        sand_cover,
         length(baked_elevation.gradient),
         bed_unresolved_slope,
         baked_height.standing,

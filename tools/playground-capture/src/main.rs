@@ -3512,6 +3512,10 @@ fn capture_baked_surface_frame(
         options.view_height_m,
     ];
     baked_surface.bake_kelp(options.detail.caustics.draws_kelp());
+    let season_phase =
+        world_celestial_conditions(world_geometry, options.world_time_seconds, [0.0; 2].into())
+            .season_phase;
+    baked_surface.bake_season(seasonal_phase_factors(season_phase)[3]);
     Ok(if rebake {
         baked_surface.frame_rebaking_budget(
             world_geometry,

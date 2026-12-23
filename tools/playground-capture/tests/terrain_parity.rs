@@ -670,7 +670,10 @@ fn rendered_waves_match_authoritative_rust() {
     let world = WorldGeometry::default();
     let deep = |time_s: f64, position_m: Vector, footprint_m: f32| {
         let (sample, height_m, drawn) = drawn_surface(world, time_s, position_m, footprint_m);
-        (sample.environment.water_depth_m >= 100.0).then_some((height_m, drawn))
+        // Wide footprints draw the pack's floes coarser than Rust decides them.
+        let clear_of_the_pack = sample.surface_climate.polar_ice_closure <= 0.0;
+        (sample.environment.water_depth_m >= 100.0 && clear_of_the_pack)
+            .then_some((height_m, drawn))
     };
     let mut compared = 0;
     for time_s in [0.0, 4_321.37] {
@@ -3641,8 +3644,8 @@ fn baked_snow_over_partial_land_ice_keeps_the_ice_share_of_direct_evaluation() {
     // 600 m views 1080 pixels high. Its flat light leaves out the relief, whose
     // sunlit slopes differ by pixel between the bake and direct evaluation.
     for (world_time, (camera_x_m, camera_y_m), view_height_m) in [
-        ("31360432", (-29_950.0, 28_040.0), 240.0),
-        ("31360432", (-29_950.0, 28_040.0), 600.0),
+        ("31360432", (-30_100.0, 27_900.0), 240.0),
+        ("31360432", (-30_100.0, 27_900.0), 600.0),
     ] {
         let pixel_m = view_height_m / 1080.0;
         let render = |label, diagnostic, arguments: &[&str]| {
@@ -3966,7 +3969,7 @@ fn the_game_tints_shallow_water_with_its_bottom() {
 /// The bake holds the bed's composition as deep as water shows it, so baked
 /// water keeps directly evaluated water's brightness in every patch of the
 /// view: at the bench's reef coast, over the shallows of a beach where sand and
-/// rock share the bed, and at the bench's polar ice edge, whose submerged beds
+/// rock share the bed, and at a polar ice edge, whose submerged beds
 /// keep their ground rather than the shore's land ice. The wide views start at
 /// 4 m, below their coarse texels' mix across the shoreline. The 5% bound lies
 /// beyond the 3.4% the bake's filtering and the field grids leave, and well
@@ -3983,7 +3986,7 @@ fn baked_water_shows_the_bed_direct_evaluation_shows() {
         (1, Vector::new(8_030.0, -9_380.0), 40.0, 11_483_872.0, 0.5),
         (
             SEED,
-            Vector::new(7_100.0, 29_000.0),
+            Vector::new(6_600.0, 28_000.0),
             2_400.0,
             15_595_200.0,
             4.0,
@@ -4250,6 +4253,82 @@ fn rendered_sea_ice_matches_the_authoritative_solid_surface() {
         assert!(
             actual[channel].abs_diff(expected[channel]) <= 3,
             "at {position_m:?}: {actual:?} != {expected:?} for solid surface {solid_surface}",
+        );
+    }
+}
+
+#[test]
+fn rendered_floes_stand_where_boats_ground_on_them() {
+    let world = WorldGeometry::new(64_000.0, 64_000.0).unwrap();
+    let (width, height, pixel_m) = (160_u32, 90_u32, 0.5);
+    let pixels = (width * height) as usize;
+    for (label, camera_m, world_time_seconds, expected_ice) in [
+        (
+            "summer pack over deep water",
+            Vector::new(30_125.0, 27_425.0),
+            21_127_331.0,
+            pixels / 5..=4 * pixels / 5,
+        ),
+        // Only the islands around it let this water freeze.
+        (
+            "winter floes over a deep sound",
+            Vector::new(14_800.0, 24_200.0),
+            5_452_574.0,
+            pixels / 5..=4 * pixels / 5,
+        ),
+        // Its cracks are frozen shut.
+        (
+            "closed winter ice",
+            Vector::new(-19_640.0, 23_560.0),
+            6_073_650.0,
+            pixels..=pixels,
+        ),
+    ] {
+        let actual = render_capture(
+            "floes",
+            &[
+                "--width",
+                &width.to_string(),
+                "--height",
+                &height.to_string(),
+                "--camera-x",
+                &camera_m.x.to_string(),
+                "--camera-y",
+                &camera_m.y.to_string(),
+                "--view-height",
+                &(pixel_m * height as f32).to_string(),
+                "--world-time",
+                &world_time_seconds.to_string(),
+                "--diagnostic",
+                "terrain_elevation",
+            ],
+        );
+        let (mut ice, mut differing) = (0, 0);
+        for row in 0..height {
+            for column in 0..width {
+                let position_m = camera_m
+                    + pixel_m
+                        * Vector::new(
+                            column as f32 + 0.5 - 0.5 * width as f32,
+                            0.5 * height as f32 - 0.5 - row as f32,
+                        );
+                let solid =
+                    procedural_ground_elevation_m(world, SEED, world_time_seconds, position_m)
+                        > 0.0;
+                let pixel = 4 * (row * width + column) as usize;
+                // The diagnostic draws solid ground redder than blue.
+                let drawn = actual[pixel] > actual[pixel + 2];
+                ice += usize::from(solid);
+                differing += usize::from(solid != drawn);
+            }
+        }
+        assert!(
+            expected_ice.contains(&ice),
+            "{label}: {ice} of {pixels} pixels are ice",
+        );
+        assert!(
+            differing < pixels / 200,
+            "{label}: {differing} of {pixels} pixels differ, {ice} of them ice",
         );
     }
 }

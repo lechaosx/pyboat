@@ -13,10 +13,13 @@ fn scene_surface_at(
     return composed_scene_surface(
         position_m,
         terrain,
-        true,
         water_height_m,
         atmosphere,
     );
+}
+
+fn composed_floe_at(position_m: vec2<f32>, spacing_m: f32) -> Floe {
+    return floe_at(position_m, spacing_m);
 }
 
 // Positions composed directly have no bake, from which the bed-light map

@@ -123,7 +123,6 @@ struct SceneSurface {
 fn composed_scene_surface(
     position_m: vec2<f32>,
     terrain: TerrainSample,
-    direct_sea_ice_detail: bool,
     water_height_m: f32,
     atmosphere: SurfaceAtmosphereSample,
 ) -> SceneSurface {
@@ -164,15 +163,15 @@ fn composed_scene_surface(
         );
     }
     if sea_ice || EVALUATE_ALL_BRANCHES {
-        var detail = SeaIceDetail(0.0, 0.0, vec2<f32>(0.0));
-        if direct_sea_ice_detail {
-            detail = sea_ice_detail_at(position_m, ice_micro_relief_sample(position_m));
-        }
         surface = select_terrain_surface(surface, sea_ice_surface(
-            position_m,
-            terrain.water_ice_amount,
-            terrain.bedrock_elevation_m,
-            detail,
+            sea_ice_detail(sampled_floe, position_m, ice_micro_relief_sample(position_m)),
+            sea_ice_openness(
+                atmosphere.climate,
+                terrain.cluster.value,
+                terrain.bedrock_elevation_m,
+            ),
+            sampled_floe.openness_gradient,
+            sea_ice_melt(atmosphere.climate),
         ), sea_ice);
     }
     let factors = surface_bake_factors;

@@ -26,6 +26,10 @@ var baked_height_output: texture_storage_2d_array<rgba16float, write>;
 @group(2) @binding(2)
 var baked_color_output: texture_storage_2d_array<rgba8unorm, write>;
 
+// How far the water's seasonal factor strays before every level bakes again.
+// Keep synchronized with baked_surface.rs.
+const BAKED_SEASON_DRIFT: f32 = 0.2;
+
 struct BakedSurfaceTexel {
     valid: bool,
     level: u32,
@@ -77,6 +81,7 @@ struct BakedSurfaceValues {
     // Premultiplied by the land ice amount, so it interpolates as a share.
     land_ice: LandIceDetail,
     sea_ice: SeaIceDetail,
+    holds_sea_ice: bool,
     kelp: KelpPose,
     // Whether the climate lets kelp grow within shadow reach, then whether
     // the texel holds the kelp in place of the land detail.
@@ -115,8 +120,9 @@ fn baked_surface_values_at(position_m: vec2<f32>, spacing_m: f32) -> BakedSurfac
     values.unresolved_slope = 0.0;
     values.lighting_gradient = lit_terrain_gradient(terrain) - terrain.gradient;
     // Sea ice follows the season per pixel and shows where water is below
-    // -1 °C, so texels hold its detail where the coldest season brings water
-    // below that anywhere within the bilinear stencil's reach. Along latitude,
+    // `FLOE_OPEN_WATER_C`, so texels hold its detail where the season, until it
+    // has drifted enough to bake again, brings water below that anywhere within
+    // the bilinear stencil's reach. Along latitude,
     // coldest water with its maritime anomaly changes by at most the coldest
     // season's slope plus the anomaly scale's slope times the cluster noise's
     // largest magnitude, 1: 1.6 °C per degree near 82.5°, where the scale's
@@ -132,19 +138,33 @@ fn baked_surface_values_at(position_m: vec2<f32>, spacing_m: f32) -> BakedSurfac
         maritime_scale * length(bedrock.cluster.gradient)
             + 1.7 * 180.0 * scene.inverse_world_size_m.y
     );
-    let freezes = coldest_water_c - reach_c < -1.0;
-    // Shallow water freezes without the anomaly, which is otherwise warm there.
-    let shore_freezes = bedrock.elevation_m + reach_m > -30.0
-        && coldest_water_c - maritime_scale * max(bedrock.cluster.value, 0.0) - reach_c < -1.0;
-    let holds_sea_ice = freezes || shore_freezes || EVALUATE_ALL_BRANCHES;
+    let hemisphere = sign(climate.seasonal_latitude_factor);
+    let icy_season = clamp(
+        scene.seasonal_phase_factors.w - 2.0 * BAKED_SEASON_DRIFT * hemisphere, -1.0, 1.0);
+    let icy_water_c = water_temperature_c_at_season(climate, icy_season) - reach_c;
+    let freezes = icy_water_c + maritime_scale * bedrock.cluster.value < FLOE_OPEN_WATER_C;
+    // Shallow water and water between islands freeze without the anomaly, which
+    // is otherwise warm there.
+    let near_islands = bedrock.cluster.value + stencil_reach_m * length(bedrock.cluster.gradient)
+        > ICE_HOLDING_ISLANDS_CLUSTER.x;
+    let shore_freezes = (bedrock.elevation_m + reach_m > -30.0 || near_islands)
+        && icy_water_c + maritime_scale * min(bedrock.cluster.value, 0.0) < FLOE_OPEN_WATER_C;
+    // Higher ground stands above the ice, out of the stencil's reach.
+    let reaches_ice = bedrock.elevation_m - reach_m < SEA_ICE_HEIGHT_M;
+    let holds_sea_ice = reaches_ice && (freezes || shore_freezes) || EVALUATE_ALL_BRANCHES;
     let ice_amount = select(0.0, clamp(iced.ice_amount, 0.0, 1.0), above_sea);
     let holds_land_ice = (ice_amount > 0.0 || EVALUATE_ALL_BRANCHES) && landscape_visibility.z > 0.0;
     var ice_micro = TerrainNoiseSample(0.0, vec2<f32>(0.0));
     if holds_sea_ice || holds_land_ice {
         ice_micro = ice_micro_relief_sample(position_m);
     }
+    values.holds_sea_ice = holds_sea_ice;
     if holds_sea_ice {
-        values.sea_ice = sea_ice_detail_at(position_m, ice_micro);
+        values.sea_ice = sea_ice_detail_at(
+            position_m,
+            spacing_m,
+            ice_micro,
+        );
     }
     if !composed && !EVALUATE_ALL_BRANCHES {
         return values;
@@ -189,7 +209,13 @@ fn baked_surface_values_at(position_m: vec2<f32>, spacing_m: f32) -> BakedSurfac
         values.sediment_share = factors.sediment_share;
         values.sand_cover = factors.sand_cover;
         values.sand_share = factors.sand_share;
-        values.height.w = kept * factors.body_height_m;
+        // Compromise: sea ice hides the stones low on a shore, however high, so
+        // they cast no shadows wherever it can show, even between floes.
+        values.height.w = select(
+            kept * factors.body_height_m,
+            0.0,
+            holds_sea_ice && terrain.elevation_m < SEA_ICE_HEIGHT_M,
+        );
         values.snow_rank = factors.snow_rank;
         values.autumn_color = kept * factors.autumn_color;
         values.dormancy_color = kept * factors.dormancy_color;
@@ -223,7 +249,12 @@ fn baked_surface_values_at(position_m: vec2<f32>, spacing_m: f32) -> BakedSurfac
     let fringe_m = KELP_SHALLOWEST_M.y - KELP_SHALLOWEST_M.x;
     let suited = select(
         0.0,
-        kelp_suitability(-terrain.elevation_m, 1.0 - values.sand_share, warmest_water_c, freezes)
+        kelp_suitability(
+            -terrain.elevation_m,
+            1.0 - values.sand_share,
+            warmest_water_c,
+            coldest_water_c - reach_c < -1.0,
+        )
             * smoothstep(hold_depth_m, hold_depth_m + fringe_m, -terrain.elevation_m),
         values.holds_kelp,
     );
@@ -240,6 +271,12 @@ fn baked_surface_values_at(position_m: vec2<f32>, spacing_m: f32) -> BakedSurfac
     values.detail_gradient = surface.detail_gradient;
     values.land_ice_amount = ice_amount;
     return values;
+}
+
+// Sixteen bits, which a wide floe's gentle slope of openness needs.
+fn encode_floe_openness(openness: f32) -> vec2<f32> {
+    let steps = round(clamp(0.5 * openness, 0.0, 1.0) * 65535.0);
+    return vec2<f32>(floor(steps / 256.0), steps % 256.0) / 255.0;
 }
 
 // Square-root companding keeps gentle gradients precise in eight bits.
@@ -290,7 +327,22 @@ fn generate_baked_surface(@builtin(global_invocation_id) invocation_id: vec3<u32
     // Texels whose land ice amount stores as nonzero hold its detail in place
     // of the autumn colour change, which they give up: land ice forms only
     // far colder in annual mean than autumn colour shows.
+    // The sea ice's snow, ponds and floe peaks take the same channels: water
+    // freezes only where no autumn colour shows, and where a glacier meets it
+    // the glacier's detail stands in for the ice's.
     var seasonal_or_ice = values.autumn_color + 0.5;
+    var snow_scale_or_brash = 0.5 * values.snow_detail_scale;
+    if values.holds_sea_ice {
+        // No pond stands from a share of 0.5 up.
+        seasonal_or_ice = vec3<f32>(
+            values.sea_ice.snow,
+            2.0 * values.sea_ice.pond,
+            0.5 * values.sea_ice.peak,
+        );
+        if values.height.x < 0.0 {
+            snow_scale_or_brash = 0.5 * values.sea_ice.brash;
+        }
+    }
     if values.land_ice_amount >= 0.5 / 255.0 {
         seasonal_or_ice = vec3<f32>(
             values.land_ice.grade,
@@ -301,7 +353,7 @@ fn generate_baked_surface(@builtin(global_invocation_id) invocation_id: vec3<u32
         baked_color_output,
         texel.slot,
         layer + 2u,
-        vec4<f32>(seasonal_or_ice, 0.5 * values.snow_detail_scale),
+        vec4<f32>(seasonal_or_ice, snow_scale_or_brash),
     );
     textureStore(
         baked_color_output,
@@ -314,7 +366,7 @@ fn generate_baked_surface(@builtin(global_invocation_id) invocation_id: vec3<u32
         texel.slot,
         layer + 4u,
         vec4<f32>(
-            0.5 + 0.5 * vec2<f32>(values.sea_ice.broad, values.sea_ice.fine),
+            encode_floe_openness(values.sea_ice.openness),
             encode_detail_gradient(values.sea_ice.gradient, BAKED_SEA_ICE_GRADIENT_RANGE),
         ),
     );
