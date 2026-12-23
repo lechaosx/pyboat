@@ -194,10 +194,6 @@ fn protocol_rejects_an_unsupported_version() {
         decode_client_message(&[1, 0]),
         Err(ProtocolError::UnsupportedVersion(1))
     );
-}
-
-#[test]
-fn rejects_protocol_14_before_decoding_its_incompatible_snapshot() {
     assert_eq!(
         decode_server_message(&[14, 1, 7, 0, 0]),
         Err(ProtocolError::UnsupportedVersion(14))

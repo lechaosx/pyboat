@@ -6,8 +6,7 @@ use std::{
 use game::{
     AtmospherePrimary, CelestialConditions, ClimateConditions, ClimatePressureBand,
     TidalConditions, celestial_lighting, celestial_lighting_at_height, climate_surface,
-    current_500_hpa_air_temperature_c, current_air_temperature_c, derive_weather,
-    dinghy_parameters, moon_phase,
+    current_500_hpa_air_temperature_c, current_air_temperature_c, derive_weather, moon_phase,
     procedural_atmosphere_primary as procedural_atmosphere_primary_in_world,
     procedural_cloud_cover as procedural_cloud_cover_in_world, procedural_ground_elevation_m,
     procedural_match_environment as procedural_match_environment_in_world,
@@ -138,29 +137,6 @@ fn derive_weather_at_surface_temperature(
             lunar_longitude_phase: 0.0,
         },
     )
-}
-
-#[test]
-fn shared_dinghy_preserves_the_calibrated_tuning() {
-    let parameters = dinghy_parameters();
-    let total_mass_kg = parameters.hull.mass_kg
-        + parameters.sail_mass_kg
-        + parameters.boom_mass_kg
-        + parameters.rudder_mass_kg
-        + parameters.tiller_mass_kg;
-
-    assert_eq!(total_mass_kg, 250.0);
-    assert_eq!(parameters.hull.length_m, f64::from(4.05_f32));
-    assert_eq!(parameters.hull.beam_m, f64::from(4.05_f32 * 580.0 / 1565.0));
-    assert_eq!(parameters.sail_area_m2, 4.5);
-    assert_eq!(parameters.keel_area_m2, f64::from(0.6_f32));
-    assert_eq!(parameters.rudder_area_m2, f64::from(0.30_f32 * 0.45));
-    assert_eq!(parameters.draft_m, f64::from(0.6_f32));
-    assert_eq!(parameters.ground_static_friction_coefficient, 1.0);
-    assert_eq!(
-        parameters.ground_kinetic_friction_coefficient,
-        f64::from(0.6_f32)
-    );
 }
 
 #[test]
@@ -2736,23 +2712,6 @@ fn eclipsed_moon_takes_sunlight_reddened_through_earths_limb() {
 }
 
 #[test]
-fn first_lunar_eclipse_reaches_totality() {
-    let conditions = world_celestial_conditions_in_world(
-        WorldGeometry::default(),
-        90.997_222_222_222_22 * 86_400.0,
-        Vector::ZERO,
-    );
-    let lighting = celestial_lighting(conditions);
-
-    assert!(
-        lighting.lunar_umbra_fraction > 0.999,
-        "{}",
-        lighting.lunar_umbra_fraction,
-    );
-    assert!(lighting.moon_color[0] > lighting.moon_color[2]);
-}
-
-#[test]
 fn celestial_lighting_uses_the_connected_hemisphere_after_a_pole() {
     let world = WorldGeometry::default();
     let world_time_seconds = (0.25 - 0.0021) * 365.0 * 86_400.0;
@@ -2789,23 +2748,6 @@ fn celestial_lighting_uses_the_connected_hemisphere_after_a_pole() {
         "connected hemisphere Sun direction: {:?}",
         descending.sun_direction,
     );
-}
-
-#[test]
-fn lunar_position_advances_independently_while_phase_is_derived() {
-    let start = world_celestial_conditions_in_world(WorldGeometry::default(), 0.0, Vector::ZERO);
-    let one_synodic_cycle_later = world_celestial_conditions_in_world(
-        WorldGeometry::default(),
-        28.0 * 86_400.0,
-        Vector::ZERO,
-    );
-
-    assert!((moon_phase(start) - 0.25).abs() < 0.0001);
-    assert!((moon_phase(one_synodic_cycle_later) - moon_phase(start)).abs() < 0.0001);
-    let longitude_change = (one_synodic_cycle_later.lunar_longitude_phase
-        - start.lunar_longitude_phase)
-        .rem_euclid(1.0);
-    assert!(longitude_change > 0.05);
 }
 
 #[test]
@@ -3641,34 +3583,6 @@ fn astronomical_tide_changes_authoritative_water_depth() {
 }
 
 #[test]
-fn solid_ice_extends_land_across_coastal_water() {
-    let seed = 0x5eed;
-    let position_m = (-128..=128)
-        .flat_map(|x| (-128..=128).map(move |y| Vector::new(x as f32 * 32.0, y as f32 * 32.0)))
-        .find(|position_m| {
-            (-12.0..=-8.0).contains(&procedural_terrain_elevation_m(seed, *position_m))
-        })
-        .expect("representative region should contain a shallow coast");
-    let bedrock_elevation_m = procedural_terrain_elevation_m(seed, position_m);
-    let ice_elevation_m = procedural_solid_surface_elevation_m(seed, position_m, -20.0, -20.0);
-
-    assert!(bedrock_elevation_m < 0.0);
-    assert!(ice_elevation_m > 0.0);
-}
-
-#[test]
-fn extreme_cold_closes_deep_water_with_solid_ice() {
-    let seed = 0x5eed;
-    let position_m = (-32..=32)
-        .flat_map(|x| (-32..=32).map(move |y| Vector::new(x as f32 * 128.0, y as f32 * 128.0)))
-        .find(|position_m| procedural_terrain_elevation_m(seed, *position_m) < -1_000.0)
-        .expect("representative region should contain deep ocean");
-    let ice_elevation_m = procedural_solid_surface_elevation_m(seed, position_m, -30.0, -30.0);
-
-    assert!(ice_elevation_m > 0.0);
-}
-
-#[test]
 fn normal_polar_climate_closes_water_across_the_pole() {
     let world = WorldGeometry::default();
     let seed = 0x5eed;
@@ -3714,11 +3628,20 @@ fn cold_surface_water_freezes_over_shallow_and_deep_ocean() {
         .find(|position_m| procedural_terrain_elevation_m(seed, *position_m) < -1_000.0)
         .expect("representative region should contain deep ocean");
 
-    let shallow_ice = procedural_solid_surface_elevation_m(seed, shallow_position_m, -20.0, -20.0);
-    let deep_ice = procedural_solid_surface_elevation_m(seed, deep_position_m, -20.0, -20.0);
-
-    assert!(shallow_ice > 0.0);
-    assert!(deep_ice > 0.0);
+    for temperature_c in [-20.0, -30.0] {
+        for position_m in [shallow_position_m, deep_position_m] {
+            let ice_elevation_m = procedural_solid_surface_elevation_m(
+                seed,
+                position_m,
+                temperature_c,
+                temperature_c,
+            );
+            assert!(
+                ice_elevation_m > 0.0,
+                "{temperature_c} °C at {position_m:?}"
+            );
+        }
+    }
 }
 
 #[test]

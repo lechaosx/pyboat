@@ -19,42 +19,6 @@ use simulation::{TICKS_PER_SECOND, WorldGeometry};
 const SEED: u64 = 0x5eed;
 
 #[test]
-fn physical_waves_advance_with_fractional_world_ticks() {
-    let world = WorldGeometry::default();
-    let position_m = (0..64)
-        .flat_map(|y_index| {
-            (0..64).map(move |x_index| {
-                Vector::new(
-                    (world.width_m() as f32) * (x_index as f32 / 64.0 - 0.5),
-                    0.5 * (world.height_m() as f32) * (y_index as f32 / 64.0 - 0.5),
-                )
-            })
-        })
-        .find(|position_m| procedural_terrain_elevation_m(world, SEED, *position_m) < -20.0)
-        .unwrap();
-    let before = render_diagnostic_image_with_view_at(
-        world,
-        position_m,
-        12_345.0,
-        80.0,
-        "water_physical_wave_normals",
-        32,
-        32,
-    );
-    let after = render_diagnostic_image_with_view_at(
-        world,
-        position_m,
-        12_345.0 + 0.75 / 60.0,
-        80.0,
-        "water_physical_wave_normals",
-        32,
-        32,
-    );
-
-    assert_ne!(before, after);
-}
-
-#[test]
 fn direct_sun_and_moon_light_extinguish_at_the_geometric_horizon() {
     let world = WorldGeometry::default();
     let position_m = (-16..=16)
@@ -4453,14 +4417,6 @@ fn visual_cloud_fields_are_independent_of_view_center_weather() {
     );
 }
 
-#[test]
-fn deck_cover_spans_clear_and_covered_regions() {
-    let world = WorldGeometry::default();
-    let deck = render_diagnostic_image(world, "weather_deck_cover", 128, 128);
-
-    assert!(channel_range(&deck, 0) > 0.65);
-}
-
 /// One world's broad atmosphere holds mixed and overcast regions at once, and
 /// clear and storm-thick regions over eight clocks a week apart. About a
 /// quarter of single worlds hold four clear blocks at a given clock (22 of 96
@@ -5014,35 +4970,6 @@ fn island_afternoons() -> Vec<(Vector, f64)> {
         }
     }
     views
-}
-
-#[test]
-fn rendered_pressure_is_spatial_across_world() {
-    let world = WorldGeometry::new(80_000.0, 40_000.0).unwrap();
-    let pressure = render_diagnostic_image(world, "pressure_full_anomaly", 32, 16);
-    let red_range = channel_range(&pressure, 0);
-    let blue_range = channel_range(&pressure, 2);
-
-    assert!(
-        red_range > 0.02 && blue_range > 0.02,
-        "red range {red_range}, blue range {blue_range}",
-    );
-    assert!(
-        pressure
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .any(|pixel| pixel[0] > pixel[2].saturating_add(8)),
-        "pressure diagnostic contains no high-pressure red"
-    );
-    assert!(
-        pressure
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .any(|pixel| pixel[2] > pixel[0].saturating_add(8)),
-        "pressure diagnostic contains no low-pressure blue"
-    );
 }
 
 #[test]

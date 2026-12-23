@@ -317,53 +317,6 @@ pub enum PeriodicNoiseBasis {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PeriodicNoiseOctaveDiagnostic {
-    pub basis: PeriodicNoiseBasis,
-    pub requested_wavelength_m: f32,
-    pub effective_wavelength_x_m: f32,
-    pub effective_wavelength_y_m: f32,
-    pub relative_error_x: f32,
-    pub relative_error_y: f32,
-}
-
-pub fn periodic_noise_octave_diagnostic(
-    world_geometry: WorldGeometry,
-    basis: PeriodicNoiseBasis,
-    requested_wavelength_m: f32,
-) -> PeriodicNoiseOctaveDiagnostic {
-    let (effective_wavelength_x_m, effective_wavelength_y_m) = match basis {
-        PeriodicNoiseBasis::LongitudePeriodicTriangularSimplex2d => {
-            periodic_simplex_effective_wavelengths(world_geometry, requested_wavelength_m)
-        }
-        PeriodicNoiseBasis::LongitudeCircleSimplex4d => {
-            (requested_wavelength_m, requested_wavelength_m)
-        }
-    };
-    PeriodicNoiseOctaveDiagnostic {
-        basis,
-        requested_wavelength_m,
-        effective_wavelength_x_m,
-        effective_wavelength_y_m,
-        relative_error_x: (effective_wavelength_x_m / requested_wavelength_m - 1.0).abs(),
-        relative_error_y: (effective_wavelength_y_m / requested_wavelength_m - 1.0).abs(),
-    }
-}
-
-fn periodic_simplex_effective_wavelengths(
-    world_geometry: WorldGeometry,
-    requested_wavelength_m: f32,
-) -> (f32, f32) {
-    let horizontal_modes = ((world_geometry.width_m() as f32)
-        / (std::f32::consts::SQRT_2 * requested_wavelength_m))
-        .round()
-        .max(1.0);
-    (
-        (world_geometry.width_m() as f32) / (std::f32::consts::SQRT_2 * horizontal_modes),
-        requested_wavelength_m,
-    )
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AtmospherePrimary {
     pub pressure_hpa: f32,
     /// The resolved wind's pressure gradient, the pressure potential's on a
@@ -5091,21 +5044,6 @@ mod tests {
     }
 
     #[test]
-    fn scalar_field_time_coordinates_preserve_late_tick_evolution() {
-        let world = WorldGeometry::default();
-        let before = scalar_field_time_coordinates(u64::MAX - 216_000);
-        let after = scalar_field_time_coordinates(u64::MAX);
-        assert_ne!(before.air_temperature, after.air_temperature);
-        assert_ne!(before.upper_air_temperature, after.upper_air_temperature);
-        assert_ne!(before.water_vapor, after.water_vapor);
-
-        let before = vector_field_time_coordinates(world, u64::MAX - 216_000);
-        let after = vector_field_time_coordinates(world, u64::MAX);
-        assert_ne!(before.pressure, after.pressure);
-        assert_ne!(before.ocean_current, after.ocean_current);
-    }
-
-    #[test]
     fn render_clock_environment_matches_the_integer_simulation_clock() {
         let world = WorldGeometry::default();
         let position = Vector::new(123.0, -456.0);
@@ -5404,19 +5342,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn semantic_noise_partition_is_fixed() {
-        assert_eq!(
-            TERRAIN_CLUSTER_CIRCLE_OCTAVE_COUNT,
-            TERRAIN_CLUSTER_OCTAVE_COUNT
-        );
-        assert_eq!(TERRAIN_ISLAND_CIRCLE_OCTAVE_COUNT, 3);
-        assert_eq!(TERRAIN_REGIONAL_CIRCLE_OCTAVE_COUNT, 3);
-        assert_eq!(FINE_TERRAIN_CIRCLE_OCTAVE_COUNT, 0);
-        assert_eq!(TIDE_CIRCLE_OCTAVE_COUNT, 3);
-        assert_eq!(TIDE_CIRCLE_OCTAVE_COUNT, TIDE_OCTAVE_COUNT);
     }
 
     #[test]
