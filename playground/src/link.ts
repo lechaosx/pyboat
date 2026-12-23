@@ -45,6 +45,29 @@ export function presetOf(detail: Detail, details: DetailPresets): Level | undefi
   });
 }
 
+const lookNames: Record<Exclude<keyof Look, keyof Detail>, string> = {
+  renderScale: "resolution",
+  autoResolution: "lower resolution when slow",
+  fps: "frame limit",
+  diagnostic: "map",
+  check: "renderer check",
+};
+const detailNames: Record<keyof Detail, string> = { waves: "waves", material: "ground", caustics: "caustics" };
+
+export function lookOf(scene: Look): Look {
+  const { waves, material, caustics, renderScale, autoResolution, fps, diagnostic, check } = scene;
+  return { waves, material, caustics, renderScale, autoResolution, fps, diagnostic, check };
+}
+
+/** What two looks differ in, in the words of the controls. */
+export function lookDifferences(a: Look, b: Look, details: DetailPresets): string[] {
+  const differing = <K extends keyof Look>(names: Record<K, string>) =>
+    (Object.keys(names) as K[]).filter((key) => a[key] !== b[key]).map((key) => names[key]);
+  const detail = differing(detailNames);
+  const presets = detail.length > 0 && presetOf(a, details) && presetOf(b, details);
+  return [...(presets ? ["visual detail"] : detail), ...differing(lookNames)];
+}
+
 /** The query that opens `scene`. Its graphics names are the game's own. */
 export function sceneQuery(scene: Scene, defaults: Scene, details: DetailPresets): string {
   const query = new URLSearchParams({

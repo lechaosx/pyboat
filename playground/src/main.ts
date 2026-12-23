@@ -63,7 +63,7 @@ import {
   droneViewScaleM,
   type DroneCamera,
 } from "./drone-camera";
-import { levels, sceneFromQuery, sceneQuery, type Detail, type DetailPresets, type Scene } from "./link";
+import { levels, lookOf, sceneFromQuery, sceneQuery, type Detail, type DetailPresets, type Scene } from "./link";
 import { Panel, type State } from "./panel";
 import { readingsAt } from "./readings";
 import { startRenderLoop } from "./render-loop";
@@ -173,8 +173,8 @@ function currentScene(): Scene {
   const boat = drivingBoat.sailing;
   // Opening the scene starts the boat at its centre.
   const [x, y] = drivingBoat.driver?.state() ?? [state.cameraX, state.cameraY];
-  const { waves, material, caustics, renderScale, autoResolution, fps, diagnostic, check } = state;
   return {
+    ...lookOf(state),
     seed: state.seed,
     x: x!,
     y: y!,
@@ -182,7 +182,6 @@ function currentScene(): Scene {
     height: state.cameraHeightM,
     time: state.worldTimeSeconds,
     clock: state.worldTimeScale,
-    waves, material, caustics, renderScale, autoResolution, fps, diagnostic, check,
     ...(boat && { boat }),
   };
 }
@@ -199,8 +198,7 @@ function goTo({ seed, x, y, view, time, height = production_camera_height_m() }:
 /** Shows the scene and chooses its boat, which doesn't sail yet. */
 function openScene(scene: Scene): void {
   goTo(scene);
-  const { waves, material, caustics, renderScale, autoResolution, fps, diagnostic, check } = scene;
-  Object.assign(state, { waves, material, caustics, renderScale, autoResolution, fps, diagnostic, check });
+  Object.assign(state, lookOf(scene));
   state.worldTimeScale = scene.clock;
   if (scene.boat) drivingBoat.choose(scene.boat);
 }
