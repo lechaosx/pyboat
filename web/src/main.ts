@@ -160,13 +160,15 @@ let submit = pressEarly;
 joinForm.addEventListener("submit", event => { event.preventDefault(); submit(); });
 if ("pressed" in joinForm.dataset && document.hasFocus()) pressEarly();
 else if (matchMedia("(pointer: fine)").matches) joinButton.focus();
-function showFailure(title: string, message: string, detail: unknown): void {
+function showFailure(title: string, message: string, detail: unknown, action = "Reload", act = (): void => location.reload()): void {
   showPanel("home");
-  course.hidden = true; captain.hidden = true; leaveButton.hidden = true; copyLinkButton.hidden = true; watch.hidden = true;
+  for (const element of [course, captain, leaveButton, copyLinkButton, watch, steeringHint]) element.hidden = true;
   welcomeTitle.textContent = title; status.textContent = message;
   errorMessage.textContent = String(detail); errorDetails.hidden = false;
   setSailWhenReady(false);
-  joinButton.disabled = false; joinButton.textContent = "Reload";
+  joinButton.disabled = false; joinButton.textContent = action;
+  submit = act;
+  canvas.classList.add("still");
   audio.setActive(false);
   document.querySelector<HTMLFieldSetElement>("#graphics-controls")!.disabled = true;
   joinButton.focus();
@@ -189,23 +191,25 @@ window.addEventListener("keydown", event => {
   event.preventDefault();
   if (!event.repeat) closeSettings();
 });
-const copyLinkLabel = copyLinkButton.textContent;
-copyLinkButton.addEventListener("click", async () => {
+async function copyLink(button: HTMLButtonElement, label: string): Promise<void> {
   try {
     await navigator.clipboard.writeText(location.href);
-    copyLinkButton.textContent = "Link copied";
-  } catch { copyLinkButton.textContent = "Copy it from the address bar"; }
-  setTimeout(() => { copyLinkButton.textContent = copyLinkLabel; }, 2000);
-});
+    button.textContent = "Link copied";
+  } catch { button.textContent = "Copy it from the address bar"; }
+  setTimeout(() => { button.textContent = label; }, 2000);
+}
+copyLinkButton.addEventListener("click", () => void copyLink(copyLinkButton, "Copy link for a friend"));
 
 // Browsers hide both on a page that is neither https nor local.
 const missing = [!navigator.gpu && "WebGPU", !("WebTransport" in window) && "WebTransport"].filter(Boolean).join(" and ");
 let stopGame = (error: unknown): void => {
-  const memoryLimited = /not enough memory|out of memory/i.test(String(error));
-  const adapterMissing = /no graphics adapter/.test(String(error));
-  showFailure("Could not set sail", missing ? !isSecureContext ? "The game needs a secure connection. Open this page with https." : `This browser lacks ${missing}, which the game needs. Update it or try another browser.` : adapterMissing ? "The browser found no graphics hardware it can use. Turn on graphics acceleration in its settings, or try another browser or device." : memoryLimited ? "The browser could not allocate graphics memory. Close this tab and open the game again." : "The game could not start. Reload to try again.", error);
-  submit = () => location.reload();
   console.error(error);
+  if (missing && !isSecureContext) showFailure("The game needs https", "Browsers only run it over a secure connection.", error, "Open with https", () => { location.protocol = "https:"; });
+  // Every browser on an iPhone or iPad runs on the system's own engine.
+  else if (missing) showFailure("This browser can’t run the game", `It lacks ${missing}. Update the browser and the system, or open the link in Chrome on a computer or an Android phone.`, error, "Copy link", () => void copyLink(joinButton, "Copy link"));
+  else if (/no graphics adapter/.test(String(error))) showFailure("No graphics hardware found", "Turn on graphics acceleration in the browser’s settings, or try another browser or device.", error, "Try again");
+  else if (/not enough memory|out of memory/i.test(String(error))) showFailure("Not enough graphics memory", "Close other tabs and programs, then try again.", error, "Try again");
+  else showFailure("The game didn’t start", "Check your internet connection and try again.", error, "Try again");
 };
 // The engine also runs between frames, where only the window sees it crash.
 function stopIfCrashed(error: unknown): void {
@@ -251,6 +255,18 @@ try {
   let nextRosterMs = 0;
   let lastRoster = "";
   let selectedPlayer: string | undefined;
+  // What keeps the player from the sea for now. The page tries again by itself
+  // as long as it is in view.
+  const troubles: Partial<Record<string, [title: string, message: string]>> = {
+    unreachable: ["Can’t reach the server", "Check your internet connection. The server may also be restarting. The page keeps trying."],
+    lost: ["Connection lost", "Your internet connection dropped or the server is restarting. The page keeps trying."],
+    refused: ["Can’t join right now", "The match may be full, or the connection dropped. The page keeps trying."],
+    incompatible: ["Waiting for the server’s update", "The game was just updated and its server follows. The page keeps trying."],
+  };
+  let trouble: string | undefined;
+  let troubleSinceMs = 0;
+  let retryAtMs = 0;
+  let lostBoat = false;
 
   function endSession(): void {
     if (pageEnded) return;
@@ -331,37 +347,53 @@ try {
   function updateSession(): void {
     const next = game.session_state();
     if (next === currentState) return;
+    const previous = currentState, previousTrouble = trouble;
     const typing = document.activeElement === nickname;
-    const wasLeaving = currentState === "leaving";
     currentState = next;
     lastRoster = "";
-    const disconnected = currentState === "disconnected";
-    const loading = currentState === "connecting" || currentState === "loading";
-    const ready = currentState === "ready" || currentState === "dead";
-    const playing = currentState === "playing";
-    const leaving = currentState === "leaving";
-    const busy = leaving || currentState === "joining";
-    canvas.classList.toggle("shown", !loading);
-    welcomeTitle.textContent = playing ? "At the helm" : currentState === "dead" ? "Your boat sank" : disconnected ? game.needs_reload() ? "Different versions" : "Connection lost" : "Under sail";
-    status.textContent = playing ? "The sea doesn’t pause. Your boat drifts until you’re back." : disconnected ? game.status() : currentState === "connecting" ? "Connecting…" : loading ? "Drawing the sea…" : "";
-    errorDetails.hidden = true;
-    captain.hidden = playing || disconnected;
-    nickname.disabled = leaving || currentState === "joining";
-    if (disconnected) setSailWhenReady(false);
-    if (!sailWhenReady) joinButton.textContent = playing ? "Keep sailing" : leaving ? "Leaving…" : disconnected ? game.needs_reload() ? "Reload" : "Reconnect" : currentState === "dead" ? "Set sail again" : currentState === "joining" ? "Setting sail…" : "Set sail";
-    joinButton.disabled = busy;
-    leaveButton.hidden = !playing || !game.supports_leaving_boat();
+    const connecting = currentState === "connecting" || currentState === "loading";
+    if (currentState in troubles) {
+      trouble = currentState;
+      const nowMs = performance.now();
+      if (!previousTrouble) troubleSinceMs = nowMs;
+      // A trouble that lasts, such as a full match, is worth fewer requests.
+      retryAtMs = nowMs + (nowMs - troubleSinceMs < 180_000 ? 5000 : 30_000);
+      if (previous === "playing") lostBoat = true;
+      takeBackPress();
+      // A server that stopped for an update needs the page published with it.
+      if (trouble !== previousTrouble || trouble === "incompatible") updatePage();
+    } else if (!connecting) {
+      trouble = undefined;
+      canvas.classList.add("shown");
+    }
+    canvas.classList.toggle("still", trouble !== undefined);
+    if (currentState === "playing") lostBoat = false;
+    showStart();
     updatePlayers();
-    // A server that stopped for an update needs the page published with it.
-    // After leaving the boat a reload interrupts nothing; after sinking it
-    // would hide why the player is no longer sailing.
-    if (disconnected || (ready && wasLeaving)) updatePage();
-    if (playing) setMenu(false);
-    else if (currentState === "dead" || (disconnected && !typing)) setMenu(true);
+    // After leaving the boat a reload interrupts nothing; after sinking it would
+    // hide why the player is no longer sailing.
+    if (currentState === "ready" && previous === "leaving") updatePage();
+    if (currentState === "playing") setMenu(false);
+    else if (currentState === "dead" || (trouble && !previousTrouble && !typing && settings.hidden)) setMenu(true);
     else {
       clearInput();
-      if (ready && !welcome.hidden && wasLeaving) joinButton.focus();
+      if (currentState === "ready" && previous === "leaving" && !welcome.hidden) joinButton.focus();
     }
+  }
+  function showStart(): void {
+    const playing = currentState === "playing", leaving = currentState === "leaving", dead = currentState === "dead";
+    const busy = leaving || currentState === "joining";
+    const [title, message] = (trouble && troubles[trouble]) || [playing ? "At the helm" : dead ? "Your boat sank" : "Under sail", playing ? "The sea doesn’t pause. Your boat drifts until you’re back." : busy || dead ? "" : currentState === "connecting" ? "Connecting…" : "Drawing the sea…"];
+    welcomeTitle.textContent = title;
+    status.textContent = message;
+    errorDetails.hidden = true;
+    course.hidden = trouble !== undefined;
+    captain.hidden = playing || trouble !== undefined;
+    nickname.disabled = busy;
+    joinButton.textContent = trouble ? currentState === trouble ? "Try now" : "Trying…"
+      : sailWhenReady ? "Sailing when it’s ready" : playing ? "Keep sailing" : leaving ? "Leaving…" : busy ? "Setting sail…" : dead ? "Set sail again" : "Set sail";
+    joinButton.disabled = busy;
+    leaveButton.hidden = !playing || !game.supports_leaving_boat();
   }
   function watchPlayer(id: string): void {
     selectedPlayer = id;
@@ -382,7 +414,7 @@ try {
     watch.hidden = !(choosing || playing) || !players.length;
     if (watch.hidden && captains.matches(":popover-open")) captains.hidePopover();
     copyLinkButton.hidden = currentState !== "ready" || players.length > 0;
-    if (currentState === "ready") status.textContent = players.length ? "" : "Nobody else is out right now. The sea is yours.";
+    if (currentState === "ready") status.textContent = lostBoat ? "You lost the connection to your boat. A new one is ready." : players.length ? "" : "Nobody else is out right now. The sea is yours.";
     watchPrevious.hidden = watchNext.hidden = playing || players.length < (selectedPlayer ? 2 : 1);
     const name = document.createElement("b");
     name.textContent = players.find(([id]) => id === selectedPlayer)?.[1] ?? "";
@@ -405,18 +437,22 @@ try {
   }
   watchPrevious.addEventListener("click", () => watchNeighbor(-1));
   watchNext.addEventListener("click", () => watchNeighbor(1));
+  function reconnect(): void {
+    game.reconnect();
+    updateSession();
+  }
   submit = () => {
     try {
       clearInput();
-      if (renderingStopped || game.needs_reload()) { location.reload(); return; }
-      if (currentState === "playing") { setMenu(false); return; }
-      if (currentState === "disconnected") game.reconnect();
+      if (trouble === "incompatible") location.reload();
+      else if (currentState === "playing") setMenu(false);
       else if (currentState === "ready" || currentState === "dead") {
         setSailWhenReady(false);
         settleName();
         game.join(nickname.value);
-      } else { pressEarly(); return; }
-      updateSession();
+        updateSession();
+      } else if (!trouble) pressEarly();
+      else if (currentState === trouble) reconnect();
     } catch (error) {
       if (error instanceof WebAssembly.RuntimeError) { stopGame(error); return; }
       status.textContent = "That did not work. Please try again."; errorDetails.hidden = false; errorMessage.textContent = String(error);
@@ -529,11 +565,11 @@ try {
 
   stopGame = (error: unknown): void => {
     console.error(error);
-    pageEnded = true; renderingStopped = true; currentState = "disconnected";
+    pageEnded = true; renderingStopped = true; currentState = "";
     clearInput();
     try { game.dispose(); } catch { /* A crashed engine cannot tidy up. */ }
-    if (error instanceof WebAssembly.RuntimeError) showFailure("The game crashed", "Something in the game failed. Reload to return to sea.", error);
-    else showFailure("Graphics stopped", "The graphics device became unavailable. Reload to return to sea.", error);
+    if (error instanceof WebAssembly.RuntimeError) showFailure("The game stopped", "Something in it failed. Reload to sail again.", error);
+    else showFailure("The graphics stopped", "The browser lost the graphics device. Reload to sail again.", error);
   };
 
   function frame(timeMs: number): void {
@@ -547,8 +583,10 @@ try {
       hintSteering(inputEnabled(), [worldX, worldY, forward, turn].some(Boolean));
       game.frame(elapsedSeconds);
       updateSession();
+      if (currentState === trouble && timeMs >= retryAtMs) reconnect();
+      const connected = ["ready", "playing", "dead", "joining", "leaving"].includes(currentState);
       if (sailWhenReady && document.hasFocus() && (currentState === "ready" || currentState === "dead") && !welcome.hidden && document.activeElement !== nickname) submit();
-      audio.setActive(!["connecting", "loading", "disconnected"].includes(currentState));
+      audio.setActive(connected);
       if (audio.due(timeMs)) audio.update(game.sound_scene(timeMs / 1000, audio.playbackEpoch));
       if (timeMs >= nextRosterMs) { updatePlayers(); nextRosterMs = timeMs + 250; }
       if (!settings.hidden && timeMs >= nextGraphicsUpdateMs) {
@@ -558,7 +596,7 @@ try {
       // The rudder uses counterclockwise world angles; CSS rotates clockwise.
       wheel.style.transform = `rotate(${-game.rudder_angle_rad()}rad)`;
       const frames = game.presented_frames();
-      if (["ready", "playing", "dead", "joining", "leaving"].includes(currentState)) {
+      if (connected) {
         if (!document.hidden && frames > lastPresentedFrames) {
           if (!fpsStart) fpsStart = { timeMs, frames };
           else if (timeMs - fpsStart.timeMs >= 1000) {
