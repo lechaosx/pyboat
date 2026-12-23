@@ -1,4 +1,8 @@
-use std::collections::{HashMap, VecDeque};
+use std::{
+    collections::{HashMap, VecDeque},
+    net::Ipv4Addr,
+    sync::atomic::{AtomicU32, Ordering},
+};
 
 use protocol::{
     BOAT_KEY_QUERY, BoatSnapshot, ClientMessage, CloseReason, PROTOCOL_VERSION, ServerMessage,
@@ -9,6 +13,7 @@ use tokio::net::UdpSocket;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::{Duration, Instant, sleep_until, timeout};
+use wtransport::config::QuicTransportConfig;
 use wtransport::endpoint::{Endpoint, endpoint_side::Client};
 use wtransport::error::ConnectionError;
 use wtransport::tls::Sha256Digest;
@@ -64,14 +69,18 @@ fn start_server_with_world_geometry(world_geometry: WorldGeometry) -> TestServer
     }
 }
 
+// At an address of its own, because the server limits connections per address.
+fn client_config(certificate_hash: Sha256Digest) -> ClientConfig {
+    static ADDRESSES: AtomicU32 = AtomicU32::new(u32::from_be_bytes([127, 1, 0, 1]));
+    let address = Ipv4Addr::from(ADDRESSES.fetch_add(1, Ordering::Relaxed));
+    ClientConfig::builder()
+        .with_bind_address((address, 0).into())
+        .with_server_certificate_hashes([certificate_hash])
+        .build()
+}
+
 fn client_endpoint(certificate_hash: Sha256Digest) -> Endpoint<Client> {
-    Endpoint::client(
-        ClientConfig::builder()
-            .with_bind_default()
-            .with_server_certificate_hashes([certificate_hash])
-            .build(),
-    )
-    .unwrap()
+    Endpoint::client(client_config(certificate_hash)).unwrap()
 }
 
 async fn connect_spectator(server: &TestServer) -> (TestClient, ServerMessage) {
@@ -871,6 +880,132 @@ async fn connection_starts_as_spectator_without_spawning_a_boat() {
     let (client, _) = connect_spectator(&server).await;
     let (_, boats, _) = next_snapshot(&client).await;
     assert!(boats.is_empty(), "connecting alone must not create a boat");
+    close(&client);
+    server.task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_address_cannot_take_every_place() {
+    let server = start_server();
+    let url = server_url(server.address);
+    let crowd = client_endpoint(server.certificate_hash.clone());
+    let mut held = Vec::new();
+    for _ in 0..64 {
+        held.extend(crowd.connect(&url).await);
+    }
+
+    let endpoint = client_endpoint(server.certificate_hash.clone());
+    let connection = endpoint.connect(&url).await.unwrap();
+    timeout(Duration::from_secs(1), connection.receive_datagram())
+        .await
+        .unwrap()
+        .expect("a player from another address must get in");
+
+    // A place is free again as soon as its connection ends.
+    held.pop().unwrap().close(0_u32.into(), b"");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    crowd.connect(&url).await.unwrap();
+    server.task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn unfinished_handshakes_give_their_places_back() {
+    let server = start_server();
+    let mut handshakes = tokio::task::JoinSet::new();
+    for _ in 0..16 {
+        // The server's answers never arrive.
+        let address = relay(server.address, Duration::ZERO, 0.001).await;
+        let endpoint = client_endpoint(server.certificate_hash.clone());
+        handshakes.spawn(async move { endpoint.connect(server_url(address)).await.is_ok() });
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    // From the address the relays share.
+    let address = relay(server.address, Duration::ZERO, f64::INFINITY).await;
+    let url = server_url(address);
+    let endpoint = client_endpoint(server.certificate_hash.clone());
+    assert!(endpoint.connect(&url).await.is_err());
+
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    endpoint.connect(&url).await.unwrap();
+    server.task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_replaced_session_ends_although_a_stream_header_is_unfinished() {
+    let server = start_server();
+    let url = format!("{}{BOAT_KEY_QUERY}7", server_url(server.address));
+    let (replaced, _) = connect_to(&url, server.certificate_hash.clone()).await;
+    let quic = replaced.connection.quic_connection();
+    let mut unfinished = quic.open_uni().await.unwrap();
+    unfinished.write_all(&[0x40]).await.unwrap();
+    next_snapshot(&replaced).await;
+
+    let _latest = connect_to(&url, server.certificate_hash.clone()).await;
+    let closed = timeout(Duration::from_secs(5), replaced.connection.closed())
+        .await
+        .unwrap();
+    // This client also closes by itself once its session ends.
+    assert!(
+        matches!(closed, ConnectionError::ApplicationClosed(_)),
+        "{closed}"
+    );
+    server.task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_returning_player_cannot_hold_connections_without_limit() {
+    let server = start_server();
+    let url = format!("{}{BOAT_KEY_QUERY}7", server_url(server.address));
+    let (player, _) = connect_to(&url, server.certificate_hash.clone()).await;
+    let join = encode_client_message(&ClientMessage::Join {
+        nickname: "Sailor".into(),
+        input_sequence: 1,
+    })
+    .unwrap();
+    send_reliable(&player.connection, &join).await;
+    while next_snapshot(&player).await.1.is_empty() {}
+
+    let mut connecting = tokio::task::JoinSet::new();
+    for _ in 0..200 {
+        // The server may open its HTTP/3 stream but none for the welcome.
+        let mut transport = QuicTransportConfig::default();
+        transport.max_concurrent_uni_streams(1_u32.into());
+        let mut config = client_config(server.certificate_hash.clone());
+        config.quic_config_mut().transport_config(transport.into());
+        let endpoint = Endpoint::client(config).unwrap();
+        let url = url.clone();
+        connecting.spawn(async move { (endpoint.connect(&url).await.unwrap(), endpoint) });
+    }
+    let stalled = connecting.join_all().await;
+    let open = || {
+        let open = stalled
+            .iter()
+            .filter(|(connection, _)| connection.quic_connection().close_reason().is_none());
+        open.count()
+    };
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(open() <= 144, "{} connections with one key", open());
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(open(), 0, "waiting for their welcome");
+    server.task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_server_stores_little_that_it_has_not_read() {
+    let server = start_server();
+    let (client, _) = connect_spectator(&server).await;
+    // While these messages stay unfinished, the server reads no later one.
+    let mut unfinished = Vec::new();
+    for _ in 0..24 {
+        let mut stream = client.connection.open_uni().await.unwrap().await.unwrap();
+        stream.write_all(&[PROTOCOL_VERSION]).await.unwrap();
+        unfinished.push(stream);
+    }
+
+    let mut stream = client.connection.open_uni().await.unwrap().await.unwrap();
+    timeout(Duration::from_secs(5), stream.write_all(&[0; 100_000]))
+        .await
+        .expect_err("the server took in 100 kB that nobody reads");
     close(&client);
     server.task.abort();
 }
