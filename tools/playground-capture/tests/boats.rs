@@ -160,12 +160,13 @@ fn a_boat_on_a_dry_beach_stays_visible() {
     assert!(pixels > 0.5 * hull_pixels(&view), "{pixels} pixels");
 }
 
-/// Over deep water of the default world, 100 clocks and four headings at
-/// each of 100 points, where the drawn water stands highest over a drawn
-/// hull's outline above the deck plane the boat is drawn at, for a scene of
-/// pixel footprint `footprint_m`: the boat's position, clock, heading in
-/// radians, and that height. The plane rises with the drawn wind sea fitted
-/// over the hull and tilts with the whole sea, swell included.
+/// Over deep water of the default world under a Sun above 30 degrees, among
+/// 100 clocks and four headings at each of 100 points, where the drawn water
+/// stands highest over a drawn hull's outline above the deck plane the boat
+/// is drawn at, for a scene of pixel footprint `footprint_m`: the boat's
+/// position, clock, heading in radians, and that height. The plane rises with
+/// the drawn wind sea fitted over the hull and tilts with the whole sea, swell
+/// included. By night a hull would barely differ from the sea around it.
 fn highest_water_over_a_hull(footprint_m: f64) -> (Vector, u64, f64, f64) {
     let world = WorldGeometry::default();
     let hull = dinghy_parameters().hull;
@@ -182,8 +183,14 @@ fn highest_water_over_a_hull(footprint_m: f64) -> (Vector, u64, f64, f64) {
                 -30_000.0 + (index % 10) as f32 * 6_011.0 + clock as f32 * 37.0,
                 -29_000.0 + (index / 10) as f32 * 5_903.0,
             );
+            let sun = celestial_lighting(world_celestial_conditions(
+                world,
+                tick as f64 / 60.0,
+                position_m,
+            ))
+            .sun_direction;
             let sample = procedural_world_environment(world, SEED, tick, position_m);
-            if sample.environment.water_depth_m < 20.0 {
+            if sun[2] < 0.5 || sample.environment.water_depth_m < 20.0 {
                 continue;
             }
             for quarter in 0..4 {
@@ -225,41 +232,18 @@ fn highest_water_over_a_hull(footprint_m: f64) -> (Vector, u64, f64, f64) {
     highest
 }
 
-/// The hull pixels a boat at `boat_m` changes in `view` at `tick`, heading
-/// `heading_rad`, drawn behind the scene's surfaces or in front of them.
-fn hull_pixels_drawn(
-    view: &View,
-    boat_m: Vector,
-    tick: u64,
-    heading_rad: f64,
-    unhidden: bool,
-) -> usize {
-    let world_time = (tick as f64 / 60.0).to_string();
-    let boat = format!("{},{},{}", boat_m.x, boat_m.y, heading_rad.to_degrees());
-    let time = ["--world-time", world_time.as_str()];
-    let without = capture(view, &time, "hull-without");
-    let mut extra = vec![
-        "--world-time",
-        world_time.as_str(),
-        "--boat",
-        boat.as_str(),
-        "--boat-hull-only",
-    ];
-    if unhidden {
-        extra.push("--boat-unhidden");
-    }
-    let with = capture(view, &extra, "hull-with");
-    without
-        .chunks(4)
-        .zip(with.chunks(4))
-        .filter(|(a, b)| a != b)
+/// Pixels where a channel differs by more than `steps` 8-bit steps.
+fn differing_pixels(a: &[u8], b: &[u8], steps: u8) -> usize {
+    a.chunks(4)
+        .zip(b.chunks(4))
+        .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > steps))
         .count()
 }
 
 /// Where the drawn water stands highest over a hull's outline above its
 /// deck plane, which the undrawn swell tilts, the hull stays wholly in view:
-/// in a 30 m view of 540 rows and a 240 m view of 1080, the hull changes as
-/// many pixels behind the scene's surfaces as in front of them.
+/// in a 30 m view of 540 rows and a 240 m view of 1080, drawing it behind the
+/// scene's surfaces gives the picture that drawing it in front of them does.
 #[test]
 fn the_water_never_hides_an_afloat_hull() {
     for (view_height_m, size) in [(30.0, (960, 540)), (240.0, (1920, 1080))] {
@@ -270,11 +254,21 @@ fn the_water_never_hides_an_afloat_hull() {
             view_height_m,
             size,
         };
-        let unhidden = hull_pixels_drawn(&view, boat_m, tick, heading_rad, true);
-        let drawn = hull_pixels_drawn(&view, boat_m, tick, heading_rad, false);
+        let world_time = (tick as f64 / 60.0).to_string();
+        let boat = format!("{},{},{}", boat_m.x, boat_m.y, heading_rad.to_degrees());
+        let time = ["--world-time", &world_time];
+        let hull = [&time[..], &["--boat", &boat, "--boat-hull-only"]].concat();
+        let in_front = [&hull[..], &["--boat-unhidden"]].concat();
+        let without = capture(&view, &time, "hull-without");
+        let behind = capture(&view, &hull, "hull-behind");
+        let in_front = capture(&view, &in_front, "hull-in-front");
+        // The sea around a boat changes faintly too, which dither turns into
+        // single steps scattered over many pixels.
+        let shown = differing_pixels(&without, &in_front, 1);
+        let hidden = differing_pixels(&behind, &in_front, 0);
         assert!(
-            unhidden as f32 > 0.5 * hull_pixels(&view) && drawn == unhidden,
-            "a {view_height_m} m view: {drawn} of {unhidden} hull pixels drawn where the water stands {height_m:.3} m over the deck plane at {boat_m:?}, tick {tick}",
+            shown as f32 > 0.5 * hull_pixels(&view) && hidden == 0,
+            "a {view_height_m} m view: {hidden} of {shown} hull pixels hidden where the water stands {height_m:.3} m over the deck plane at {boat_m:?}, tick {tick}",
         );
     }
 }
