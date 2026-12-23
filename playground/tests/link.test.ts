@@ -49,6 +49,15 @@ test("unreadable parts of a link fall back one by one", () => {
   );
 });
 
+test("an address opens the start scene's boat unless it names a place", () => {
+  const start: Scene = { ...defaults, x: -7872, boat: { shape: "Dinghy", sailor: presets.Dinghy["simple"]!.settings, course: 90 } };
+  assert.deepEqual(sceneFromQuery("", start, details), start);
+  assert.deepEqual(sceneFromQuery("?fps=30", start, details), { ...start, fps: 30 });
+  assert.equal(sceneFromQuery("?x=12&y=5", start, details).boat, undefined);
+  const { boat: _, ...left } = start;
+  assert.deepEqual(sceneFromQuery(sceneQuery(left, start, details), start, details), left);
+});
+
 test("two looks differ in what was changed between them", () => {
   assert.deepEqual(lookDifferences(defaults, { ...defaults, x: 5 } as Scene, details), []);
   assert.deepEqual(lookDifferences(defaults, { ...defaults, ...details.low, fps: 30 }, details), ["visual detail", "frame limit"]);

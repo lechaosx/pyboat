@@ -94,7 +94,10 @@ export function sceneQuery(scene: Scene, defaults: Scene, details: DetailPresets
   return `?${query}`;
 }
 
-/** The scene `search` describes; `defaults` fill in what is missing or unreadable. */
+/**
+ * The scene `search` describes; `defaults` fill in what is missing or
+ * unreadable, but their boat sails only where `search` names no other place.
+ */
 export function sceneFromQuery(search: string, defaults: Scene, details: DetailPresets): Scene {
   const query = new URLSearchParams(search);
   const number = (name: string, fallback: number, minimum = -Infinity, maximum = Infinity): number => {
@@ -105,6 +108,13 @@ export function sceneFromQuery(search: string, defaults: Scene, details: DetailP
     values.find((value) => value === query.get(name)) ?? fallback;
   const detail = details[choice("quality", levels, presetOf(defaults, details) ?? "high")];
   const shape = choice<Shape | "">("boat", Object.keys(presets) as Shape[], "");
+  const boat = shape
+    ? {
+      shape,
+      sailor: sailorSettings(shape, query.get("sailor") ?? "") ?? presets[shape][defaultPreset[shape]]!.settings,
+      course: number("course", 0, -180, 180),
+    }
+    : ["seed", "x", "y"].some((name) => query.has(name)) ? undefined : defaults.boat;
   return {
     seed: readableSeed(query.get("seed")) ?? defaults.seed,
     x: number("x", defaults.x),
@@ -121,13 +131,7 @@ export function sceneFromQuery(search: string, defaults: Scene, details: DetailP
     fps: number("fps", defaults.fps, 0, 1000),
     diagnostic: choice("diagnostic", Object.keys(mapShaders) as DiagnosticSelection[], defaults.diagnostic),
     check: choice("check", checks, defaults.check),
-    ...(shape && {
-      boat: {
-        shape,
-        sailor: sailorSettings(shape, query.get("sailor") ?? "") ?? presets[shape][defaultPreset[shape]]!.settings,
-        course: number("course", 0, -180, 180),
-      },
-    }),
+    ...(boat && { boat }),
   };
 }
 
