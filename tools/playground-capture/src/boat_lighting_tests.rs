@@ -782,44 +782,87 @@ fn probe_lightning_glow(source: [f32; 4], probes: &[[f32; 4]]) -> Vec<[f32; 2]> 
         .collect()
 }
 
+/// The light on level sea at `offset_m` from a flash at 6 km, whose light
+/// diffuses through its cloud and leaves the base at `base_m` as a diffuse
+/// glow of D / (D² + r²)^(3/2) at a depth D, summed over the whole base.
+fn diffused_base_light(intensity: f64, base_m: f64, offset_m: f64) -> f64 {
+    let depth_m = 6_000.0 - base_m;
+    let (rings, spokes) = (600, 128);
+    let mut light = 0.0;
+    for ring in 0..rings {
+        let zenith = (f64::from(ring) + 0.5) / f64::from(rings) * std::f64::consts::FRAC_PI_2;
+        let radius_m = base_m * zenith.tan();
+        // The cosine-weighted share of the sky each step covers.
+        let share = 2.0 * zenith.sin() * zenith.cos() * std::f64::consts::FRAC_PI_2
+            / f64::from(rings * spokes);
+        for spoke in 0..spokes {
+            let azimuth = (f64::from(spoke) + 0.5) / f64::from(spokes) * std::f64::consts::TAU;
+            let from_centre = offset_m * offset_m
+                + radius_m * radius_m
+                + 2.0 * offset_m * radius_m * azimuth.cos();
+            light += share * intensity * depth_m / (depth_m * depth_m + from_centre).powf(1.5);
+        }
+    }
+    light
+}
+
 #[test]
 fn flash_glow_sends_half_the_flash_down_from_a_diffusely_glowing_base() {
     let intensity = 1000.0;
-    let base_m = 2000.0;
-    // Level sea receivers along one radius out to where the rest of the
-    // downward light is under 0.1%.
+    // At any distance the sea takes about what the diffusely glowing base
+    // sends it, from the median base and the highest.
+    for (base_m, tolerance) in [(264.0, 0.08), (691.0, 0.16)] {
+        let offsets = [0.0, 2_000.0, 5_000.0, 9_000.0, 12_000.0, 15_000.0];
+        let light = probe_lightning_glow(
+            [0.0, 0.0, base_m, intensity],
+            &offsets.map(|offset_m| [offset_m, 0.0, 0.0, -1.0]),
+        );
+        let shares: Vec<_> = offsets
+            .into_iter()
+            .zip(light)
+            .map(|(offset_m, light)| {
+                f64::from(light[0])
+                    / diffused_base_light(intensity.into(), base_m.into(), offset_m.into())
+            })
+            .collect();
+        assert!(
+            shares.iter().all(|share| (share - 1.0).abs() < tolerance),
+            "{shares:?} of the diffused light at {offsets:?} m under a base at {base_m} m"
+        );
+    }
+    // Level sea under a disc takes the flash's light in its solid angle, half
+    // of all the light for an endless one.
     let radii: Vec<f32> = (0..=4000).map(|i| 25.0 * i as f32).collect();
     let probes: Vec<_> = radii.iter().map(|&r| [0.0, r, 0.0, -1.0]).collect();
-    let light = probe_lightning_glow([0.0, 0.0, base_m, intensity], &probes);
+    let light = probe_lightning_glow([0.0, 0.0, 2_000.0, intensity], &probes);
     let downward: f32 = light
         .windows(2)
         .zip(radii.windows(2))
         .map(|(e, r)| std::f32::consts::PI * (e[0][0] * r[0] + e[1][0] * r[1]) * (r[1] - r[0]))
         .sum();
-    let half_the_flash = 2.0 * std::f32::consts::PI * intensity;
+    let below = std::f32::consts::TAU * intensity * (1.0 - 6_000.0 / 6_000.0_f32.hypot(100_000.0));
     assert!(
-        (downward / half_the_flash - 1.0).abs() < 0.01,
-        "{downward} of {half_the_flash}"
+        (downward / below - 1.0).abs() < 0.01,
+        "{downward} of {below}"
     );
-    // Far away the base lights the sea as a small diffuse emitter carrying
-    // that light: by the cosines at both ends over the squared distance.
-    for distance_m in [40_000.0, 60_000.0] {
-        let lambertian = half_the_flash / std::f32::consts::PI * base_m * base_m
-            / (distance_m * distance_m + base_m * base_m).powi(2);
-        let far = light[(distance_m / 25.0) as usize][0];
-        assert!(
-            (far / lambertian - 1.0).abs() < 0.025,
-            "{far} at {distance_m} m, diffuse base {lambertian}"
+    // Just beneath the base, inside the cloud and under fog, the glow fills
+    // the view, so a level surface takes the light the mirrored view of it
+    // carries, also far from the flash.
+    for (base_m, height_m) in [
+        (2_000.0, 1_999.0),
+        (2_000.0, 2_000.0),
+        (2_000.0, 2_300.0),
+        (0.0, 0.0),
+    ] {
+        let glows = probe_lightning_glow(
+            [0.0, 0.0, base_m, intensity],
+            &[0.0, 9_000.0].map(|offset_m| [offset_m, 0.0, height_m, 1.0]),
         );
+        for glow in glows {
+            assert!(
+                glow[0] > 0.0 && (glow[1] / glow[0] - 1.0).abs() < 0.01,
+                "{height_m} m under a base at {base_m} m: {glow:?}"
+            );
+        }
     }
-    // Just beneath the base, the glow overhead fills the view, so a level
-    // surface there takes the light the mirrored view of it carries.
-    let under = probe_lightning_glow(
-        [0.0, 0.0, base_m, intensity],
-        &[[0.0, 0.0, base_m - 1.0, 1.0]],
-    )[0];
-    assert!(
-        under[0] > 0.0 && (under[1] / under[0] - 1.0).abs() < 0.01,
-        "{under:?}"
-    );
 }

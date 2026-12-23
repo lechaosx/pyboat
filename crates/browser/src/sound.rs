@@ -54,7 +54,9 @@ mod tests {
             event.position_m[0] - listener[0],
             event.position_m[1] - listener[1],
         ]);
-        let distance_m = distance_m[0].hypot(distance_m[1]).hypot(2_000.0) as f32;
+        let distance_m = distance_m[0]
+            .hypot(distance_m[1])
+            .hypot(f64::from(event.base_m)) as f32;
         let arrival = event.arrival(geometry, listener);
         // Thunder heard at 30 frames a second from before the flash until after
         // its thunder, by a listener at `listener` from `arrives`, until then

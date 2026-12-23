@@ -1142,10 +1142,8 @@ fn parse_options() -> Result<Command, String> {
             }
             "--lightning" => {
                 let light = parse_f32x4(&value(&mut arguments)?, &argument)?;
-                if light[2] <= game::BROAD_LANDFORM_HIGHEST_M as f32 || light[3] < 0.0 {
-                    return Err(
-                        "--lightning needs a source above terrain and nonnegative intensity".into(),
-                    );
+                if light[2] < 0.0 || light[3] < 0.0 {
+                    return Err("--lightning needs a nonnegative base and intensity".into());
                 }
                 options.lightning_override = Some(light);
             }
@@ -2138,8 +2136,8 @@ fn print_help() {
            --boat-speed M_S       sail every boat at M_S metres per second along its heading, with\n\
                                   the wake of a straight course behind it (default 0)\n\
            --lightning X,Y,Z,I   override flashes with one camera-relative flash whose light leaves\n\
-                                  a cloud base Z metres up, above terrain, with luminous\n\
-                                  intensity I in scene light at 1 m\n\
+                                  a cloud base Z metres up, with luminous intensity I in\n\
+                                  scene light at 1 m\n\
            --boat-hull-only       draw only the boat's hull\n\
            --boat-unhidden        draw the boat in front of every surface\n\n\
          The PNG gets a JSON sidecar containing world inputs, derived conditions,\n\
