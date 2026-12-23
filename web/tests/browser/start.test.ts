@@ -74,3 +74,27 @@ test("a name being typed while the game starts is finished before sailing", asyn
   assert.equal(await page.locator("#nickname").inputValue(), "Old Mar ten");
   assert.deepEqual(await calls(page), []);
 });
+
+test("a captain keeps their name on the next visit and never sails without one", async (t) => {
+  const page = await openPage(t);
+  const name = page.locator("#nickname");
+  const reload = async () => {
+    await page.reload();
+    await startEngine(page);
+    await answer(page, "ready");
+  };
+  await reload();
+  // Pasted from a table; the server takes no control characters.
+  await name.fill("Old\tMarten");
+  await reload();
+  assert.equal(await name.inputValue(), "Old Marten");
+  await name.fill("");
+  await reload();
+  assert.match(await name.inputValue(), /\w/);
+  await name.fill(" ");
+  await page.getByRole("button", { name: "Set sail" }).click();
+  const [joined] = await calls(page);
+  assert.match(joined!, /^join \w/);
+  await reload();
+  assert.equal(`join ${await name.inputValue()}`, joined);
+});
