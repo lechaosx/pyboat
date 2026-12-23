@@ -18,6 +18,11 @@ const SEED: u64 = 0x5eed;
 const COAST_M: [f32; 2] = [-8_500.0, 0.0];
 
 fn capture_rgba(name: &str, arguments: &[&str]) -> Vec<u8> {
+    capture_at_clocks(name, arguments, &[37.0]).remove(0)
+}
+
+/// One picture for each clock, all from one run of the capture program.
+fn capture_at_clocks(name: &str, arguments: &[&str], clocks: &[f64]) -> Vec<Vec<u8>> {
     // Tests running in parallel may capture the same view.
     static CAPTURES: AtomicUsize = AtomicUsize::new(0);
     let output = std::env::temp_dir().join(format!(
@@ -25,25 +30,35 @@ fn capture_rgba(name: &str, arguments: &[&str]) -> Vec<u8> {
         std::process::id(),
         CAPTURES.fetch_add(1, Ordering::Relaxed),
     ));
-    let capture = Command::new(env!("CARGO_BIN_EXE_playground-capture"))
-        .args(arguments)
-        .arg("--output")
-        .arg(&output)
-        .output()
-        .expect("headless capture should start");
+    let mut capture = Command::new(env!("CARGO_BIN_EXE_playground-capture"));
+    capture.args(arguments).arg("--output").arg(&output);
+    capture.args(["--world-time", &clocks[0].to_string()]);
+    for clock in &clocks[1..] {
+        capture.args(["--also-at", &clock.to_string()]);
+    }
+    let capture = capture.output().expect("headless capture should start");
     assert!(
         capture.status.success(),
         "{}",
         String::from_utf8_lossy(&capture.stderr),
     );
-    let decoder = png::Decoder::new(BufReader::new(fs::File::open(&output).unwrap()));
-    let mut reader = decoder.read_info().unwrap();
-    let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
-    let info = reader.next_frame(&mut rgba).unwrap();
-    rgba.truncate(info.buffer_size());
-    fs::remove_file(&output).unwrap();
-    fs::remove_file(output.with_extension("json")).unwrap();
-    rgba
+    (0..clocks.len())
+        .map(|number| {
+            let path = if number == 0 {
+                output.clone()
+            } else {
+                output.with_extension(format!("{number}.png"))
+            };
+            let decoder = png::Decoder::new(BufReader::new(fs::File::open(&path).unwrap()));
+            let mut reader = decoder.read_info().unwrap();
+            let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+            let info = reader.next_frame(&mut rgba).unwrap();
+            rgba.truncate(info.buffer_size());
+            fs::remove_file(&path).unwrap();
+            fs::remove_file(path.with_extension("json")).unwrap();
+            rgba
+        })
+        .collect()
 }
 
 fn srgb_channel_to_linear(channel: u8) -> f64 {
@@ -166,11 +181,11 @@ fn clear_sky_sunlight_matches_numerical_integration() {
     }
 }
 
-/// The tide's wetness along `lighting_tidal_wetness` at the coast at a world
-/// time: per elevation step, the wet share of the ground in `row` and whether
+/// The tide's wetness along `lighting_tidal_wetness` at the coast at each
+/// clock: per elevation step, the wet share of the ground in `row` and whether
 /// water covers it.
-fn tidal_wetness_row(world_time_seconds: f64, row: usize) -> Vec<(f64, bool)> {
-    let rgba = capture_rgba(
+fn tidal_wetness_row(clocks: &[f64], row: usize) -> Vec<Vec<(f64, bool)>> {
+    capture_at_clocks(
         "tidal-wetness",
         &[
             "--diagnostic",
@@ -181,23 +196,26 @@ fn tidal_wetness_row(world_time_seconds: f64, row: usize) -> Vec<(f64, bool)> {
             &COAST_M[1].to_string(),
             "--view-height",
             "0.01",
-            "--world-time",
-            &world_time_seconds.to_string(),
             "--width",
             "200",
             "--height",
             "3",
         ],
-    );
-    rgba.as_chunks::<4>().0[200 * row..200 * (row + 1)]
-        .iter()
-        .map(|pixel| (srgb_channel_to_linear(pixel[0]), pixel[1] > 127))
-        .collect()
+        clocks,
+    )
+    .iter()
+    .map(|rgba| {
+        rgba.as_chunks::<4>().0[200 * row..200 * (row + 1)]
+            .iter()
+            .map(|pixel| (srgb_channel_to_linear(pixel[0]), pixel[1] > 127))
+            .collect()
+    })
+    .collect()
 }
 
 /// The sand's wetness by `tidal_wetness_row`.
-fn tidal_wetness(world_time_seconds: f64) -> Vec<(f64, bool)> {
-    tidal_wetness_row(world_time_seconds, 0)
+fn tidal_wetness(clocks: &[f64]) -> Vec<Vec<(f64, bool)>> {
+    tidal_wetness_row(clocks, 0)
 }
 
 /// The elevation of the step `lighting_tidal_wetness` puts in `column`.
@@ -270,8 +288,9 @@ fn a_falling_tide_leaves_a_wider_wet_band_than_a_rising_tide() {
         })
         .expect("a morning low water");
     let (falling, rising) = (low - 7_200.0, low + 7_200.0);
-    let falling_band = wet_band_m(&tidal_wetness(falling), water_height_m(falling));
-    let rising_band = wet_band_m(&tidal_wetness(rising), water_height_m(rising));
+    let wetness = tidal_wetness(&[falling, rising]);
+    let falling_band = wet_band_m(&wetness[0], water_height_m(falling));
+    let rising_band = wet_band_m(&wetness[1], water_height_m(rising));
     assert!(
         falling_band > rising_band + 0.1,
         "wet band above the water on the falling tide {falling_band} m, rising {rising_band} m",
@@ -298,8 +317,7 @@ fn ground_the_tide_leaves_at_dusk_stays_wet_through_the_night() {
     let clocks: Vec<f64> = (0..=12)
         .map(|step| high + (low - high) * f64::from(step) / 12.0)
         .collect();
-    let profiles: Vec<Vec<(f64, bool)>> =
-        clocks.iter().map(|&clock| tidal_wetness(clock)).collect();
+    let profiles = tidal_wetness(&clocks);
     for (earlier, later) in profiles.iter().zip(&profiles[1..]) {
         for (column, ((before, _), (after, _))) in earlier.iter().zip(later).enumerate() {
             assert!(
@@ -365,7 +383,7 @@ fn surf_wets_the_beach_to_its_run_up() {
     let (_, highs) = tide_turns(3.0);
     let high = highs[1];
     let water_m = water_height_m(high);
-    let band_m = wet_band_m(&tidal_wetness_row(high, 2), water_m);
+    let band_m = wet_band_m(&tidal_wetness_row(&[high], 2)[0], water_m);
     assert!(
         band_m >= 0.33 + 2.542 - 0.04,
         "surf of 4 m wets {band_m} m above the water at high water",
@@ -374,13 +392,13 @@ fn surf_wets_the_beach_to_its_run_up() {
 
 /// The world's clocks that sample its weather: eight, 3.37 days apart from
 /// 37 s, so their local times of day spread.
-fn weather_clocks() -> impl Iterator<Item = f64> {
-    (0..8).map(|step| 37.0 + (f64::from(step) * 3.37 * 86_400.0).round())
+fn weather_clocks() -> [f64; 8] {
+    std::array::from_fn(|step| 37.0 + (step as f64 * 3.37 * 86_400.0).round())
 }
 
-/// A diagnostic over the whole default world, 128 by 128 points, at a clock.
-fn whole_world(diagnostic: &str, world_time_seconds: f64) -> Vec<[u8; 4]> {
-    capture_rgba(
+/// A diagnostic over the whole default world, 128 by 128 points, at each clock.
+fn whole_world(diagnostic: &str, clocks: &[f64]) -> Vec<Vec<[u8; 4]>> {
+    capture_at_clocks(
         diagnostic,
         &[
             "--diagnostic",
@@ -395,13 +413,12 @@ fn whole_world(diagnostic: &str, world_time_seconds: f64) -> Vec<[u8; 4]> {
             "128",
             "--height",
             "128",
-            "--world-time",
-            &world_time_seconds.to_string(),
         ],
+        clocks,
     )
-    .as_chunks::<4>()
-    .0
-    .to_vec()
+    .iter()
+    .map(|rgba| rgba.as_chunks::<4>().0.to_vec())
+    .collect()
 }
 
 /// The canopy can rain where the deck's own lifted cloud rains, over most of
@@ -412,10 +429,10 @@ fn whole_world(diagnostic: &str, world_time_seconds: f64) -> Vec<[u8; 4]> {
 #[test]
 fn the_rain_capable_canopy_covers_the_decks_own_rain() {
     let (mut rain_capable, mut over_deck_rain, mut deck_raining) = (0.0, 0.0, 0.0);
-    for clock in weather_clocks() {
-        let weather = whole_world("lighting_weather_wetness", clock);
-        let calibration = whole_world("lighting_weather_wetness_calibration", clock);
-        for (wetness, deck) in weather.iter().zip(&calibration) {
+    let weather = whole_world("lighting_weather_wetness", &weather_clocks());
+    let calibration = whole_world("lighting_weather_wetness_calibration", &weather_clocks());
+    for (weather, calibration) in weather.iter().zip(&calibration) {
+        for (wetness, deck) in weather.iter().zip(calibration) {
             let capable = srgb_channel_to_linear(wetness[1]);
             rain_capable += capable;
             if deck[2] > 127 {
@@ -468,13 +485,19 @@ fn fog_and_thick_decks_wet_ground_while_dry_air_and_frost_do_not() {
 #[test]
 fn weather_wetness_does_not_flicker() {
     let clock = 37.0 + 2.0 * 86_400.0;
-    let wetness = |offset_s: f64| -> Vec<f64> {
-        whole_world("lighting_weather_wetness", clock + offset_s)
+    let wetness: Vec<Vec<f64>> = whole_world(
+        "lighting_weather_wetness",
+        &[clock, clock + 60.0, clock + 1_800.0],
+    )
+    .iter()
+    .map(|world| {
+        world
             .iter()
             .map(|pixel| srgb_channel_to_linear(pixel[0]))
             .collect()
-    };
-    let (now, a_minute, half_an_hour) = (wetness(0.0), wetness(60.0), wetness(1_800.0));
+    })
+    .collect();
+    let [now, a_minute, half_an_hour] = wetness.try_into().unwrap();
     let change = |later: &[f64]| {
         now.iter()
             .zip(later)
@@ -490,10 +513,10 @@ fn weather_wetness_does_not_flicker() {
 }
 
 /// The weather's wetness of `lighting_weather_wetness_cases`' humid air,
-/// nine tenths saturated, at a view centre and world time: under clear sky,
+/// nine tenths saturated, at a view centre at each clock: under clear sky,
 /// then under full overcast.
-fn humid_air_wetness(camera_m: [f32; 2], world_time_seconds: f64) -> [f64; 2] {
-    let rgba = capture_rgba(
+fn humid_air_wetness(camera_m: [f32; 2], clocks: &[f64]) -> Vec<[f64; 2]> {
+    capture_at_clocks(
         "dew",
         &[
             "--diagnostic",
@@ -508,12 +531,12 @@ fn humid_air_wetness(camera_m: [f32; 2], world_time_seconds: f64) -> [f64; 2] {
             "6",
             "--height",
             "1",
-            "--world-time",
-            &world_time_seconds.to_string(),
         ],
-    );
-    let pixels = rgba.as_chunks::<4>().0;
-    [4, 5].map(|column| srgb_channel_to_linear(pixels[column][0]))
+        clocks,
+    )
+    .iter()
+    .map(|rgba| [4, 5].map(|column| srgb_channel_to_linear(rgba.as_chunks::<4>().0[column][0])))
+    .collect()
 }
 
 /// Humid clear air wets ground with dew through a night until the morning's
@@ -523,13 +546,13 @@ fn humid_air_wetness(camera_m: [f32; 2], world_time_seconds: f64) -> [f64; 2] {
 #[test]
 fn dew_forms_at_night_and_dries_in_the_morning() {
     let local_hour = |hour: f64| 86_400.0 + (hour - 10.812) * 3_600.0;
-    let [night, night_overcast] = humid_air_wetness(COAST_M, local_hour(3.0));
+    let wetness = humid_air_wetness(COAST_M, &[local_hour(3.0), local_hour(12.0)]);
+    let ([night, night_overcast], [noon, _]) = (wetness[0], wetness[1]);
     assert!(night > 0.9, "humid clear night {night}");
     assert!(
         night_overcast < 0.01,
         "humid overcast night {night_overcast}"
     );
-    let [noon, _] = humid_air_wetness(COAST_M, local_hour(12.0));
     assert!(noon < 0.01, "humid clear noon {noon}");
 }
 
@@ -543,9 +566,10 @@ fn latitude_m(world: WorldGeometry, degrees: f64) -> [f32; 2] {
 fn polar_day_holds_no_dew() {
     let world = WorldGeometry::default();
     // 80° north at the June solstice, 181.7 days from the world's start.
-    for hour in [0.0, 6.0, 12.0, 18.0] {
-        let clock = 181.7 * 86_400.0 + hour * 3_600.0;
-        let [dew, _] = humid_air_wetness(latitude_m(world, 80.0), clock);
+    let hours = [0.0, 6.0, 12.0, 18.0];
+    let clocks = hours.map(|hour| 181.7 * 86_400.0 + hour * 3_600.0);
+    let wetness = humid_air_wetness(latitude_m(world, 80.0), &clocks);
+    for (hour, [dew, _]) in hours.into_iter().zip(wetness) {
         assert!(dew < 0.01, "dew {dew} at {hour} h into the solstice");
     }
 }
@@ -613,8 +637,12 @@ fn dew_stays_continuous_through_short_days_and_nights() {
         ),
         ("polar night's noon", polar_noon),
     ] {
-        let dew: Vec<f64> = (-5..=5)
-            .map(|minute| humid_air_wetness(camera_m, event + 60.0 * f64::from(minute))[0])
+        let clocks: Vec<f64> = (-5..=5)
+            .map(|minute| event + 60.0 * f64::from(minute))
+            .collect();
+        let dew: Vec<f64> = humid_air_wetness(camera_m, &clocks)
+            .into_iter()
+            .map(|[clear, _]| clear)
             .collect();
         for (step, pair) in dew.windows(2).enumerate() {
             assert!(
