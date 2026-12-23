@@ -1,6 +1,7 @@
 //! Procedural transcendental functions use `libm` so native and WebAssembly
 //! builds do not silently diverge through platform math implementations.
 
+mod floes;
 mod ocean;
 
 use ocean::procedural_wave_state;
@@ -2526,6 +2527,9 @@ fn world_environment_and_hull_fit(
     let effective_water_temperature_c =
         seasonal_water_temperature_c(climate, celestial) + terrain.water_temperature_anomaly_c();
     let solid_surface_elevation_m = solid_surface_elevation_from_bedrock_m(
+        world_geometry,
+        match_seed,
+        position_m,
         terrain_elevation_m,
         warm_season_air_temperature_c(climate),
         effective_water_temperature_c,
@@ -3507,6 +3511,8 @@ pub fn procedural_coastal_sediment_amount(
 struct TerrainSurfaceCauses {
     elevation_m: f32,
     coastal_sediment_amount: f32,
+    /// Of the island groups' noise.
+    cluster: f32,
     maritime_temperature_anomaly_c: f32,
 }
 
@@ -3516,11 +3522,17 @@ impl TerrainSurfaceCauses {
     /// polar shores grow the winter's fast ice, while the deep water around
     /// their islands stays open. Observed fast ice reaches 20 to 30 m of water,
     /// where its ridges stand on the bed (Mahoney et al. 2007, J. Geophys. Res.
-    /// 112, C02001).
-    /// `shore_share` in `crates/browser/src/shader/components/terrain.wgsl`
-    /// mirrors it.
+    /// 112, C02001). Deep water between islands follows the climate too, since
+    /// they hold its ice in place: most ice of the Canadian Arctic Archipelago
+    /// is fast for much of the year (Melling 2002, J. Geophys. Res. 107, 3181).
+    /// Compromise: how close the islands are is taken from the noise that
+    /// groups them, so a wide bay in a dense group freezes as a fjord does.
+    /// `sea_ice_openness` in
+    /// `crates/browser/src/shader/components/sea-ice.wgsl` mirrors it.
     fn water_temperature_anomaly_c(self) -> f32 {
-        let shore = smoothstep_range(-30.0, -10.0, f64::from(self.elevation_m)) as f32;
+        let shallow = smoothstep_range(-30.0, -10.0, f64::from(self.elevation_m));
+        let among_islands = smoothstep_range(0.31, 0.37, f64::from(self.cluster));
+        let shore = shallow.max(among_islands) as f32;
         self.maritime_temperature_anomaly_c * (1.0 - shore)
     }
 }
@@ -3675,6 +3687,7 @@ fn procedural_terrain_surface_causes(
         return TerrainSurfaceCauses {
             elevation_m: terrain_elevation_m as f32,
             coastal_sediment_amount,
+            cluster: cluster as f32,
             maritime_temperature_anomaly_c,
         };
     }
@@ -3742,6 +3755,7 @@ fn procedural_terrain_surface_causes(
                 * (0.12 + 1.68 * ruggedness)
                 * shaped_outer_reef) as f32,
         coastal_sediment_amount,
+        cluster: cluster as f32,
         maritime_temperature_anomaly_c,
     }
 }
@@ -3994,6 +4008,9 @@ pub fn procedural_solid_surface_elevation_m(
 ) -> f32 {
     let terrain = procedural_terrain_surface_causes(world_geometry, match_seed, position_m);
     solid_surface_elevation_from_bedrock_m(
+        world_geometry,
+        match_seed,
+        position_m,
         terrain.elevation_m,
         warm_season_air_temperature_c,
         water_temperature_c + terrain.water_temperature_anomaly_c(),
@@ -4021,7 +4038,36 @@ fn glacier_cover(elevation_m: f32, warm_season_air_temperature_c: f32) -> f32 {
     1.0 - smoothstep_range(-1.0, 3.0, f64::from(temperature_c)) as f32
 }
 
+/// A gameplay solid-surface height standing in for sea-ice freeboard, above
+/// every tide. On a shore the ice reaches up to that height, standing in for
+/// the ice foot that tides and spray build.
+/// `crates/browser/src/shader/components/sea-ice.wgsl` mirrors it.
+const SEA_ICE_HEIGHT_M: f32 = 1.5;
+
+fn sea_ice_covers(
+    world_geometry: WorldGeometry,
+    match_seed: u64,
+    position_m: Vector,
+    effective_water_temperature_c: f32,
+) -> bool {
+    let openness = sea_ice_openness(effective_water_temperature_c);
+    openness < 0.0
+        || openness < floes::OPEN_WATER
+            && floes::floe_openness(world_geometry, match_seed, position_m) > openness
+}
+
+/// How far the sea ice has opened: closed below 0 and gone from
+/// `floes::OPEN_WATER`, half of it about 1 °C above seawater's freezing point.
+/// Keep this synchronized with
+/// `crates/browser/src/shader/components/sea-ice.wgsl`.
+fn sea_ice_openness(effective_water_temperature_c: f32) -> f32 {
+    (effective_water_temperature_c - SEAWATER_FREEZING_POINT_C) / 0.9
+}
+
 fn solid_surface_elevation_from_bedrock_m(
+    world_geometry: WorldGeometry,
+    match_seed: u64,
+    position_m: Vector,
     bedrock_elevation_m: f32,
     warm_season_air_temperature_c: f32,
     effective_water_temperature_c: f32,
@@ -4035,12 +4081,15 @@ fn solid_surface_elevation_from_bedrock_m(
             (20.0 * cold + 0.25 * bedrock_elevation_m).max(bedrock_elevation_m + 4.0 * cold);
         bedrock_elevation_m.max(bedrock_elevation_m + cold * (ice_surface_m - bedrock_elevation_m))
     };
-    let cover = water_freezing_potential(effective_water_temperature_c);
-    if cover > 0.5 {
-        // A gameplay solid-surface height standing in for sea-ice freeboard,
-        // above every tide. On a shore the ice reaches up to that height,
-        // standing in for the ice foot that tides and spray build.
-        ground_m.max(0.25 + 1.75 * cover)
+    if ground_m < SEA_ICE_HEIGHT_M
+        && sea_ice_covers(
+            world_geometry,
+            match_seed,
+            position_m,
+            effective_water_temperature_c,
+        )
+    {
+        SEA_ICE_HEIGHT_M
     } else {
         ground_m
     }

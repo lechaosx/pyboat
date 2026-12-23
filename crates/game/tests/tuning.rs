@@ -3703,6 +3703,42 @@ fn polar_shores_gain_and_lose_ice_while_glaciers_stay() {
     );
 }
 
+/// Deep water between polar islands, with land within 800 m on opposite sides,
+/// freezes in late winter as the open sea does.
+#[test]
+fn deep_water_between_polar_islands_freezes_in_winter() {
+    let world = WorldGeometry::default();
+    let epoch_phase = world_celestial_conditions(0.0).season_phase;
+    let winter_seconds = f64::from((0.175 - epoch_phase).rem_euclid(1.0)) * 365.0 * 86_400.0;
+    let mut sounds = 0;
+    let mut frozen = 0;
+    for seed in terrain_population_seeds(16) {
+        let bedrock_m = |position| procedural_terrain_elevation_m_in_world(world, seed, position);
+        for column in 0..512 {
+            for latitude in [72.0, 73.0, 74.0, 75.0, 76.0] {
+                let position = Vector::new(
+                    (world.width_m() as f32) * (column as f32 / 512.0 - 0.5),
+                    (world.height_m() as f32) * latitude / 180.0,
+                );
+                let land_towards = |direction: Vector| {
+                    (1..=4).any(|step| bedrock_m(position + 200.0 * step as f32 * direction) > 0.0)
+                };
+                let enclosed = |axis| land_towards(axis) && land_towards(-axis);
+                if bedrock_m(position) > -40.0 || !(enclosed(Vector::X) || enclosed(Vector::Y)) {
+                    continue;
+                }
+                sounds += 1;
+                let ground_m = procedural_ground_elevation_m(world, seed, winter_seconds, position);
+                frozen += u32::from(ground_m > 0.0);
+            }
+        }
+    }
+    assert!(
+        sounds >= 20 && frozen > sounds * 3 / 4,
+        "{frozen} of {sounds} deep sounds frozen",
+    );
+}
+
 #[test]
 fn cold_surface_water_freezes_over_shallow_and_deep_ocean() {
     let seed = 0x5eed;

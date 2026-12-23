@@ -10,7 +10,7 @@ use std::{
 
 use game::{
     broad_landform_elevation_m, dinghy_parameters, procedural_match_environment,
-    procedural_world_environment, sailor_targets,
+    procedural_water_depth_m, procedural_world_environment, sailor_targets,
 };
 use protocol::{
     BOAT_KEY_QUERY, BoatSnapshot, ClientMessage, CloseReason, PlayerSummary, ServerMessage,
@@ -91,6 +91,10 @@ const SHUTDOWN_CLOSE_TEXT: &[u8] = b"Server shutting down";
 const SPAWN_CLEARANCE_M: f64 = 8.0;
 const MINIMUM_SPAWN_WATER_DEPTH_M: f64 = 1.5;
 const SPAWN_BEARING_CANDIDATES: u32 = 32;
+/// The radius of the clear water a new boat starts in, near its upwind side.
+/// Among ice floes, open water is often a hole without a way out, and a boat
+/// nobody steers yet turns up to 45 degrees off the wind.
+const SPAWN_ROOM_M: f64 = 25.0;
 const BOAT_MAX_HEALTH: f32 = 100.0;
 const SAFE_COLLISION_IMPULSE_N_S: f64 = 100.0;
 const COLLISION_IMPULSE_PER_DAMAGE_N_S: f64 = 8.0;
@@ -551,7 +555,13 @@ impl GameMatch {
             std::f64::consts::TAU * ((random_bits >> 40) as f64 / (1_u32 << 24) as f64);
         let mut radius_m = minimum_radius_m;
         let position_m = 'spawn: loop {
-            for candidate in 0..SPAWN_BEARING_CANDIDATES {
+            // The first ring is a point.
+            let candidates = if radius_m == 0.0 {
+                1
+            } else {
+                SPAWN_BEARING_CANDIDATES
+            };
+            for candidate in 0..candidates {
                 let bearing_rad = initial_bearing_rad
                     + std::f64::consts::TAU * candidate as f64 / SPAWN_BEARING_CANDIDATES as f64;
                 let candidate_m =
@@ -565,6 +575,18 @@ impl GameMatch {
                 {
                     continue;
                 }
+                let depth_m = |position_m: Vector| {
+                    f64::from(procedural_water_depth_m(
+                        self.world_geometry,
+                        self.match_seed,
+                        self.tick as f64 / TICKS_PER_SECOND as f64,
+                        position_m.as_vec2(),
+                    ))
+                };
+                // The whole environment takes many times as long to look up.
+                if depth_m(candidate_m) < MINIMUM_SPAWN_WATER_DEPTH_M {
+                    continue;
+                }
                 // Compromise: spawning asks for the minimum depth under a
                 // trough as deep as the sea's significant height, which one
                 // linear wave in about three thousand exceeds (Rayleigh's
@@ -576,17 +598,28 @@ impl GameMatch {
                     self.tick,
                     candidate_m.as_vec2(),
                 );
-                if sample.environment.water_depth_m
-                    - f64::from(sample.ocean.significant_wave_height_m)
-                    >= MINIMUM_SPAWN_WATER_DEPTH_M
+                let least_depth_m =
+                    MINIMUM_SPAWN_WATER_DEPTH_M + f64::from(sample.ocean.significant_wave_height_m);
+                let downwind = sample
+                    .environment
+                    .true_wind_velocity_m_s
+                    .normalize_or_zero();
+                let room_centre_m = candidate_m + 0.8 * SPAWN_ROOM_M * downwind;
+                // Compromise: 5 m apart, the points can miss a small floe.
+                let mut room_m = (-5..=5)
+                    .flat_map(|row| (-5..=5).map(move |column| (column, row)))
+                    .map(|(column, row)| 5.0 * Vector::new(f64::from(column), f64::from(row)))
+                    .filter(|offset_m| offset_m.length() <= SPAWN_ROOM_M)
+                    .map(|offset_m| room_centre_m + offset_m);
+                if sample.environment.water_depth_m >= least_depth_m
+                    && room_m.all(|position_m| depth_m(position_m) >= least_depth_m)
                 {
                     break 'spawn candidate_m;
                 }
-                if radius_m == 0.0 {
-                    break;
-                }
             }
-            radius_m = radius_m.max(minimum_radius_m) + SPAWN_CLEARANCE_M;
+            // Wider steps farther out bound the search in a wide pack, which
+            // one simulation tick waits for.
+            radius_m += SPAWN_CLEARANCE_M.max(radius_m / 8.0);
         };
         let wind = procedural_world_environment(
             self.world_geometry,
@@ -1902,6 +1935,34 @@ mod tests {
                 })
                 .count();
             assert!(ways_out >= 8, "seed {seed}: {ways_out} of 32 bearings open");
+        }
+    }
+
+    #[test]
+    fn new_players_can_sail_away_in_the_pack() {
+        for player_number in 1..=6 {
+            let mut game_match =
+                game_match_with_boats(WorldGeometry::default(), &[Vector::new(30_125.0, 27_425.0)]);
+            // Summer, with small floes close together.
+            game_match.match_seed = 0x5eed;
+            game_match.tick = 21_127_331 * TICKS_PER_SECOND;
+            game_match.add_player("new".to_owned(), player_number);
+            game_match.players.remove(0);
+            game_match.simulation.remove_boat(0);
+
+            let start_m = game_match.simulation.motion(0).position_m;
+            for _ in 0..40 * TICKS_PER_SECOND {
+                let player = &mut game_match.players[0];
+                player.intent.forward = 1.0;
+                player.last_command_tick = game_match.tick;
+                game_match.advance();
+            }
+
+            let sailed_m = (game_match.simulation.motion(0).position_m - start_m).length();
+            assert!(
+                sailed_m > 30.0,
+                "player number {player_number} got {sailed_m} m from {start_m}",
+            );
         }
     }
 

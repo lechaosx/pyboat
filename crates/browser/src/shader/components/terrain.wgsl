@@ -113,54 +113,8 @@ fn maritime_temperature_scale_c(climate: SurfaceClimateSample) -> f32 {
     return 16.0 * (1.0 - smoothstep(75.0, 90.0, abs(climate.latitude_degrees)));
 }
 
-// How far water over `bed`, or ground, follows its climate's temperature, by
-// `water_temperature_anomaly_c` in crates/game/src/lib.rs.
-fn shore_share(bed: TerrainNoiseSample) -> TerrainNoiseSample {
-    return terrain_smoothstep_sample(-30.0, -10.0, bed);
-}
-
-// The share of the water left open by sea ice, which shows where it covers
-// more than half.
-fn sea_ice_open_water(
-    climate: SurfaceClimateSample,
-    maritime_temperature: TerrainNoiseSample,
-    bed: TerrainNoiseSample,
-) -> TerrainNoiseSample {
-    let maritime_scale = maritime_temperature_scale_c(climate);
-    let shore = shore_share(bed);
-    var water_temperature: TerrainNoiseSample;
-    water_temperature.value = water_temperature_c_from_climate(climate)
-        + maritime_scale * maritime_temperature.value * (1.0 - shore.value);
-    water_temperature.gradient = maritime_scale * (
-        maritime_temperature.gradient * (1.0 - shore.value)
-            - maritime_temperature.value * shore.gradient
-    );
-    return terrain_smoothstep_sample(-2.0, 0.0, water_temperature);
-}
-
-// The highest sea ice stands above mean sea level.
-const SEA_ICE_HIGHEST_M: f32 = 2.0;
-
-// The sea ice over `ground` where `open_water` leaves the water covered. Its
-// height is a gameplay solid surface standing in for sea-ice freeboard, above
-// every tide, and on a shore the ice reaches up to that height, standing in
-// for the ice foot that tides and spray build.
-fn sea_ice_sample(ground: TerrainSample, open_water: TerrainNoiseSample) -> TerrainSample {
-    var surface = ground;
-    let cover = 1.0 - open_water.value;
-    let height_m = SEA_ICE_HIGHEST_M - 1.75 * open_water.value;
-    if cover <= 0.5 || ground.elevation_m >= height_m {
-        return surface;
-    }
-    surface.elevation_m = height_m;
-    surface.gradient = -1.75 * open_water.gradient;
-    surface.unresolved_gradient = vec2<f32>(0.0);
-    surface.unresolved_slope_variance = 0.0;
-    surface.ice_amount = smoothstep(0.5, 0.65, cover);
-    surface.water_ice_amount = cover;
-    surface.bedrock_elevation_m = ground.elevation_m;
-    return surface;
-}
+// The floe at the point `solid_ice_sample` last found sea ice on.
+var<private> sampled_floe: Floe;
 
 fn solid_ice_sample(
     terrain: TerrainSample,
@@ -168,11 +122,27 @@ fn solid_ice_sample(
     climate: SurfaceClimateSample,
     position_m: vec2<f32>,
 ) -> TerrainSample {
-    var ground = land_ice_sample(terrain, climate, position_m);
-    ground.maritime_temperature_anomaly_c =
+    var surface = land_ice_sample(terrain, climate, position_m);
+    surface.maritime_temperature_anomaly_c =
         maritime_temperature_scale_c(climate) * maritime_temperature.value;
-    let bed = TerrainNoiseSample(terrain.elevation_m, terrain.gradient);
-    return sea_ice_sample(ground, sea_ice_open_water(climate, maritime_temperature, bed));
+    let openness = sea_ice_openness(climate, maritime_temperature.value, terrain.elevation_m);
+    if surface.elevation_m >= SEA_ICE_HEIGHT_M || openness >= FLOE_OPEN_WATER {
+        return surface;
+    }
+    let floe = composed_floe_at(position_m, visual_pixel_footprint_m);
+    // Closed ice covers its cracks too, whose floes hold less than 0.
+    if openness >= 0.0 && floe.openness <= openness {
+        return surface;
+    }
+    sampled_floe = floe;
+    surface.bedrock_elevation_m = surface.elevation_m;
+    surface.elevation_m = SEA_ICE_HEIGHT_M;
+    surface.gradient = vec2<f32>(0.0);
+    surface.unresolved_gradient = vec2<f32>(0.0);
+    surface.unresolved_slope_variance = 0.0;
+    surface.ice_amount = 1.0;
+    surface.water_ice_amount = 1.0;
+    return surface;
 }
 
 // Ground with its glaciers, by `glacier_cover` and
@@ -2129,146 +2099,6 @@ fn land_ice_surface(detail: LandIceDetail) -> TerrainSurface {
         ),
         LAND_ICE_DETAIL_NORMAL_SCALE * detail.gradient,
         LAND_ICE_DETAIL_NORMAL_SCALE * material_micro_relief_unresolved_slope(4.0),
-        vec2<f32>(0.0),
-    );
-}
-
-// The sea-ice plate noises and their relief, which depend only on position.
-struct SeaIceDetail {
-    broad: f32,
-    fine: f32,
-    gradient: vec2<f32>,
-};
-
-fn sea_ice_detail_at(position_m: vec2<f32>, micro: TerrainNoiseSample) -> SeaIceDetail {
-    let fine = material_fractal_sample(
-        SEA_ICE_FINE_NOISE_FIELD,
-        position_m,
-        72.0,
-        3u,
-    );
-    return SeaIceDetail(
-        material_fractal_value(SEA_ICE_BROAD_NOISE_FIELD, position_m, 768.0, 4u),
-        fine.value,
-        0.20 * fine.gradient + SEA_ICE_MICRO_RELIEF * micro.gradient,
-    );
-}
-
-// Sea ice's relief per unit of the micro-relief field's.
-const SEA_ICE_MICRO_RELIEF: f32 = 0.16;
-const SEA_ICE_SLAB_SIZE_M: f32 = 192.0;
-
-fn sea_ice_surface(
-    position_m: vec2<f32>,
-    cover: f32,
-    bedrock_elevation_m: f32,
-    detail: SeaIceDetail,
-) -> TerrainSurface {
-    let color_visibility = solid_material_color_visibility().w;
-    if landscape_visibility.z <= 0.0 {
-        return TerrainSurface(
-            color_visibility * vec3<f32>(0.78, 0.86, 0.88),
-            vec2<f32>(0.0),
-            0.0,
-            vec2<f32>(0.0),
-        );
-    }
-    let slab_x_cycles = max(1, i32(round(scene.world_size_m.x / SEA_ICE_SLAB_SIZE_M)));
-    let slab_size_m = vec2<f32>(
-        scene.world_size_m.x / f32(slab_x_cycles),
-        SEA_ICE_SLAB_SIZE_M,
-    );
-    let canonical_position = canonical_world_position(position_m);
-    let positive_x = select(
-        canonical_position.x,
-        canonical_position.x + scene.world_size_m.x,
-        canonical_position.x < 0.0,
-    );
-    let slab_position = vec2<f32>(positive_x, position_m.y) / slab_size_m;
-    let slab_base = vec2<i32>(floor(slab_position));
-    let slab_local = fract(slab_position);
-    var nearest_distance_m = 1e9;
-    var second_distance_m = 1e9;
-    let slab_key = noise_key(SEA_ICE_SLAB_NOISE_FIELD, 0u);
-    var slab_hash = 0u;
-    for (var offset_y = -1; offset_y <= 1; offset_y++) {
-        for (var offset_x = -1; offset_x <= 1; offset_x++) {
-            let unwrapped_cell = slab_base + vec2<i32>(offset_x, offset_y);
-            let wrapped_cell = vec2<i32>(
-                positive_mod(unwrapped_cell.x, slab_x_cycles),
-                unwrapped_cell.y,
-            );
-            let candidate_hash = hash32(
-                slab_key
-                    ^ (u32(wrapped_cell.x) * LATTICE_KEY_MULTIPLIERS[0])
-                    ^ (bitcast<u32>(wrapped_cell.y) * LATTICE_KEY_MULTIPLIERS[1]),
-            );
-            let jitter = 0.05 + 0.90 * visual_hash_unit_pair(candidate_hash);
-            let delta_m = (
-                vec2<f32>(f32(offset_x), f32(offset_y)) + jitter - slab_local
-            ) * slab_size_m;
-            let distance_m = length(delta_m);
-            if distance_m < nearest_distance_m {
-                second_distance_m = nearest_distance_m;
-                nearest_distance_m = distance_m;
-                slab_hash = candidate_hash;
-            } else if distance_m < second_distance_m {
-                second_distance_m = distance_m;
-            }
-        }
-    }
-    let slab_visibility = 1.0 - smoothstep(
-        0.18 * min(slab_size_m.x, slab_size_m.y),
-        0.45 * min(slab_size_m.x, slab_size_m.y),
-        visual_pixel_footprint_m,
-    );
-    let fracture_geometry = 1.0 - smoothstep(
-        1.5,
-        5.0 + visual_pixel_footprint_m,
-        second_distance_m - nearest_distance_m,
-    );
-    let fracture_stress = smoothstep(
-        -0.45,
-        0.45,
-        0.72 * detail.broad + 0.28 * detail.fine,
-    );
-    let fracture = slab_visibility
-        * fracture_geometry
-        * mix(0.22, 1.0, fracture_stress);
-    let slab_shading_hash = hash32(slab_hash);
-    let slab_tone = visual_hash_unit(hash32(slab_shading_hash));
-    let slab_tilt = 0.025 * (2.0 * visual_hash_unit_pair(slab_shading_hash) - 1.0);
-    // Compromise: the bedrock beneath tints frozen water, which stands in for
-    // landfast and grounded ice and keeps shallows readable under the ice.
-    let shallow = smoothstep(-120.0, -3.0, bedrock_elevation_m);
-    let shore = smoothstep(-18.0, -1.0, bedrock_elevation_m);
-    let compactness = smoothstep(0.50, 0.90, cover);
-    let plate_boundary = 1.0 - smoothstep(0.0, 0.16, abs(detail.broad));
-    let surface_grade = clamp(
-        0.55
-            + 0.28 * detail.broad
-            + 0.10 * detail.fine
-            + 0.12 * slab_visibility * (slab_tone - 0.5)
-            + 0.10 * compactness
-            - 0.12 * plate_boundary
-            - 0.22 * fracture,
-        0.0,
-        1.0,
-    );
-    let deep_color = mix(
-        vec3<f32>(0.48, 0.68, 0.75),
-        vec3<f32>(0.94, 0.98, 0.98),
-        surface_grade,
-    );
-    let shallow_color = mix(
-        deep_color,
-        vec3<f32>(0.56, 0.82, 0.85),
-        0.28 + 0.18 * shore,
-    );
-    return TerrainSurface(
-        color_visibility * mix(deep_color, shallow_color, shallow),
-        (1.0 - fracture) * slab_visibility * slab_tilt + detail.gradient,
-        SEA_ICE_MICRO_RELIEF * material_micro_relief_unresolved_slope(4.0),
         vec2<f32>(0.0),
     );
 }

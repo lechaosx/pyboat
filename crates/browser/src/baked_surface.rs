@@ -44,6 +44,10 @@ const COLD_START_OCTAVES: i32 = 2;
 const STANDBY_FLOOR_FRACTION: f64 = 1.0 / 32.0;
 /// The standby completes this many frames before its rung is due.
 const STANDBY_LEAD_FRAMES: f64 = 2.0;
+/// How far the water's seasonal factor strays before every level bakes again.
+/// Texels hold sea ice only where it can show until then. Keep synchronized
+/// with baked-surface-generate.wgsl.
+const SEASON_DRIFT: f32 = 0.2;
 
 fn rung_ratio() -> f64 {
     2.0_f64.powf(f64::from(RUNGS_PER_OCTAVE).recip())
@@ -234,6 +238,7 @@ pub struct BakedSurface {
     /// paced to the next rung change.
     footprint_m: Option<f64>,
     kelp: bool,
+    water_season: f32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -306,6 +311,7 @@ impl BakedSurface {
             finer_kept_at_m: None,
             footprint_m: None,
             kelp: false,
+            water_season: 0.0,
         }
     }
 
@@ -358,6 +364,14 @@ impl BakedSurface {
     pub fn bake_kelp(&mut self, kelp: bool) {
         if self.kelp != kelp {
             self.kelp = kelp;
+            self.invalidate();
+        }
+    }
+
+    /// The water's seasonal factor, from -1 to 1.
+    pub fn bake_season(&mut self, water_season: f32) {
+        if (self.water_season - water_season).abs() > SEASON_DRIFT {
+            self.water_season = water_season;
             self.invalidate();
         }
     }
@@ -1633,10 +1647,10 @@ mod tests {
     }
 
     #[test]
-    fn seed_world_kelp_and_invalidation_rebake_from_the_view() {
+    fn seed_world_kelp_season_and_invalidation_rebake_from_the_view() {
         let world = WorldGeometry::default();
         let camera_m = [800.0, 0.0];
-        let changes: [&dyn Fn(&mut BakedSurface) -> BakedSurfaceFrame; 4] = [
+        let changes: [&dyn Fn(&mut BakedSurface) -> BakedSurfaceFrame; 5] = [
             &|surface| {
                 surface.frame(
                     world,
@@ -1657,6 +1671,10 @@ mod tests {
             },
             &|surface| {
                 surface.bake_kelp(true);
+                surface.frame(world, SEED, camera_m, BOAT_VIEW_M, footprint_m(BOAT_VIEW_M))
+            },
+            &|surface| {
+                surface.bake_season(0.9);
                 surface.frame(world, SEED, camera_m, BOAT_VIEW_M, footprint_m(BOAT_VIEW_M))
             },
             &|surface| {

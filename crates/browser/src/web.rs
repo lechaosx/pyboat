@@ -976,6 +976,9 @@ pub fn playground_scene_uniforms(
             .frame(geometry, match_seed, [camera_x_m, camera_y_m], view_size_m);
     let pixel_footprint_m = visual_pixel_footprint_m(view_height_m, scene_height_px);
     baked_surface.0.bake_kelp(caustics.draws_kelp());
+    baked_surface
+        .0
+        .bake_season(seasonal_phase_factors(celestial.season_phase)[3]);
     let baked_surface_frame = baked_surface.0.frame(
         geometry,
         match_seed,
@@ -2475,6 +2478,8 @@ impl Renderer {
         );
         let baked_surface_frame = if self.bake_memory_bytes.is_some() {
             self.baked_surface.bake_kelp(caustics.draws_kelp());
+            self.baked_surface
+                .bake_season(seasonal_phase_factors(celestial.season_phase)[3]);
             self.baked_surface.frame(
                 world_geometry,
                 match_seed,
