@@ -55,7 +55,8 @@ Keep the generated name or choose your own, then Set sail. Until then you can
 watch any player. Escape or Menu opens the menu during play, where you can leave
 the boat; it stays at sea as a wreck for a few minutes and then sinks. While the
 match is full, or the server is away or runs another version, the page keeps trying
-to connect.
+to connect. For about half a minute after a lost
+connection it takes you back to your boat.
 
 Settings open before joining and from the menu during play. Presets set the visual
 detail, and each part of it can be changed on its own. Touch screens start with

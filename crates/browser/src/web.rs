@@ -3034,6 +3034,7 @@ pub struct BrowserGame {
     camera_boat_id: Option<String>,
     spawn_camera: Option<(Vector, f64)>,
     sound_sampler: crate::sound::SoundSampler,
+    boat_key: u128,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -3085,8 +3086,14 @@ impl BrowserGame {
         let pending_viewport = Rc::new(RefCell::new(None));
         let sending_datagrams = Rc::new(Cell::new(false));
         let sending_reliable = Rc::new(Cell::new(false));
+        let mut boat_key = [0; 16];
+        window
+            .crypto()?
+            .get_random_values_with_u8_array(&mut boat_key)?;
+        let boat_key = u128::from_be_bytes(boat_key);
 
         connect_webtransport(
+            boat_key,
             Rc::clone(&client),
             Rc::clone(&pending_snapshot),
             Rc::clone(&connection_status),
@@ -3140,6 +3147,7 @@ impl BrowserGame {
             camera_boat_id: None,
             spawn_camera: None,
             sound_sampler: crate::sound::SoundSampler::default(),
+            boat_key,
         })
     }
 
@@ -3341,6 +3349,7 @@ impl BrowserGame {
         self.camera_boat_id = None;
         self.spawn_camera = None;
         connect_webtransport(
+            self.boat_key,
             Rc::clone(&self.client),
             Rc::clone(&self.pending_snapshot),
             Rc::clone(&self.connection_status),
@@ -3515,6 +3524,7 @@ impl BrowserGame {
 
 #[allow(clippy::too_many_arguments)]
 fn connect_webtransport(
+    boat_key: u128,
     protocol_client: Rc<RefCell<MultiplayerClient>>,
     pending_snapshot: Rc<RefCell<Option<ServerMessage>>>,
     connection_status: Rc<Cell<ConnectionStatus>>,
@@ -3524,7 +3534,12 @@ fn connect_webtransport(
     sending_datagrams: Rc<Cell<bool>>,
     sending_reliable: Rc<Cell<bool>>,
 ) -> Result<(), JsValue> {
-    let url = Url::parse(&server_url()?).map_err(js_error)?;
+    let url = format!(
+        "{}{}{boat_key:032x}",
+        server_url()?,
+        protocol::BOAT_KEY_QUERY
+    );
+    let url = Url::parse(&url).map_err(js_error)?;
     let builder = ClientBuilder::new()
         .with_pooling(false)
         .with_unreliable(true);

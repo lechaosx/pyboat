@@ -1,8 +1,8 @@
 use std::collections::{HashMap, VecDeque};
 
 use protocol::{
-    BoatSnapshot, ClientMessage, PROTOCOL_VERSION, ServerMessage, decode_server_message,
-    encode_client_message,
+    BOAT_KEY_QUERY, BoatSnapshot, ClientMessage, PROTOCOL_VERSION, ServerMessage,
+    decode_server_message, encode_client_message,
 };
 use simulation::WorldGeometry;
 use tokio::net::UdpSocket;
@@ -75,18 +75,16 @@ fn client_endpoint(certificate_hash: Sha256Digest) -> Endpoint<Client> {
 }
 
 async fn connect_spectator(server: &TestServer) -> (TestClient, ServerMessage) {
-    connect_to(server.address, server.certificate_hash.clone()).await
+    connect_to(&server_url(server.address), server.certificate_hash.clone()).await
 }
 
-async fn connect_to(
-    address: std::net::SocketAddr,
-    certificate_hash: Sha256Digest,
-) -> (TestClient, ServerMessage) {
+fn server_url(address: std::net::SocketAddr) -> String {
+    format!("https://127.0.0.1:{}/game", address.port())
+}
+
+async fn connect_to(url: &str, certificate_hash: Sha256Digest) -> (TestClient, ServerMessage) {
     let endpoint = client_endpoint(certificate_hash);
-    let connection = endpoint
-        .connect(&format!("https://127.0.0.1:{}/game", address.port()))
-        .await
-        .unwrap();
+    let connection = endpoint.connect(url).await.unwrap();
     let welcome = receive_reliable(&connection).await;
     (
         TestClient {
@@ -903,7 +901,7 @@ async fn snapshot_ages(boats: usize, bytes_per_second: f64) -> Vec<i64> {
         fleet.push(client);
     }
     let address = relay(server.address, Duration::from_millis(40), bytes_per_second).await;
-    let (player, _) = connect_to(address, server.certificate_hash.clone()).await;
+    let (player, _) = connect_to(&server_url(address), server.certificate_hash.clone()).await;
     let join = encode_client_message(&ClientMessage::Join {
         nickname: "Sailor".into(),
         input_sequence: 1,
@@ -979,5 +977,94 @@ async fn the_match_catches_up_after_a_short_stall_but_not_a_long_one() {
         );
     }
     close(&client);
+    server.task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_player_whose_connection_drops_gets_their_boat_back() {
+    let server = start_server();
+    let (watcher, _) = connect_spectator(&server).await;
+    let connect_with_key = async |key: u128| {
+        let url = format!("{}{BOAT_KEY_QUERY}{key:032x}", server_url(server.address));
+        connect_to(&url, server.certificate_hash.clone()).await.0
+    };
+    let input = |sequence| {
+        encode_client_message(&ClientMessage::Input {
+            sequence,
+            forward: 1.0,
+            turn: 0.0,
+        })
+        .unwrap()
+    };
+    // The controlled boat, once the server has applied command `sequence`.
+    let controlled_boat = async |client: &TestClient, sequence| {
+        timeout(Duration::from_secs(1), async {
+            loop {
+                let (_, boats, _) = next_snapshot(client).await;
+                if let Some(boat) = boats
+                    .into_iter()
+                    .find(|boat| boat.acknowledged_input == Some(sequence))
+                {
+                    break boat.id;
+                }
+            }
+        })
+        .await
+        .unwrap()
+    };
+    // The server first believes the old connection is still open.
+    for drops in [false, true] {
+        let player = connect_with_key(7).await;
+        let join = encode_client_message(&ClientMessage::Join {
+            nickname: "Sailor".into(),
+            input_sequence: 1,
+        })
+        .unwrap();
+        send_reliable(&player.connection, &join).await;
+        let boat_id = controlled_boat(&player, 0).await;
+        player.connection.send_datagram(input(40)).unwrap();
+        assert_eq!(controlled_boat(&player, 40).await, boat_id);
+        if drops {
+            player.connection.close(1_u32.into(), b"");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+
+        let stranger = connect_with_key(8).await;
+        let (_, boats, _) = next_snapshot(&stranger).await;
+        let boat = boats.iter().find(|boat| boat.id == boat_id).unwrap();
+        assert_eq!(boat.acknowledged_input, None);
+
+        let returned = connect_with_key(7).await;
+        assert_eq!(controlled_boat(&returned, 0).await, boat_id);
+        returned.connection.send_datagram(input(1)).unwrap();
+        assert_eq!(controlled_boat(&returned, 1).await, boat_id);
+
+        // Leaving on purpose takes the boat along.
+        close(&returned);
+        timeout(Duration::from_secs(1), async {
+            while !next_snapshot(&watcher).await.1.is_empty() {}
+        })
+        .await
+        .unwrap();
+        close(&stranger);
+    }
+    server.task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_player_returns_although_their_dead_connection_fills_the_last_place() {
+    let server = start_server();
+    let url = format!("{}{BOAT_KEY_QUERY}7", server_url(server.address));
+    let connect = async || connect_to(&url, server.certificate_hash.clone()).await.0;
+    let _dead = connect().await;
+    let mut spectators = Vec::new();
+    for _ in 1..64 {
+        spectators.push(connect_spectator(&server).await.0);
+    }
+
+    let returned = connect().await;
+    timeout(Duration::from_secs(1), next_snapshot(&returned))
+        .await
+        .unwrap();
     server.task.abort();
 }
