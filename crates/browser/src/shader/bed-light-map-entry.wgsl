@@ -257,7 +257,7 @@ fn bed_light_beam(reference_m: vec2<f32>) -> BedLightBeam {
         let height = baked_height_at(bed);
         elevation_m = height.elevation.value;
         depth_m = frame.sun_and_water.w - elevation_m;
-        kelp = height.kelp;
+        kelp = height.standing;
     }
     // Deeper beams would also stretch cells across the whole map.
     let shows = depth_m > 0.0 && sun.z > 0.0 && depth_m < caustics_unseen_depth_m();

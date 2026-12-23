@@ -657,6 +657,16 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
             0.0,
         )), 1.0);
     }
+    if LIGHTING_MODEL_REGRESSION_OUTPUT == 68u {
+        // The year's rain at latitudes 10° apart from the equator, in mm in
+        // 16 bits, its high byte in red and its low in green.
+        let units = u32(round(ANNUAL_RAIN_MM[min(u32(input.position.x), 9u)]));
+        return vec4<f32>(linear_material_color(vec3<f32>(
+            f32(units / 256u) / 255.0,
+            f32(units % 256u) / 255.0,
+            0.0,
+        )), 1.0);
+    }
     if LIGHTING_MODEL_REGRESSION_OUTPUT == 49u {
         // The sand cover of ground's dry composition at the view centre,
         // without coastal rock, in red: columns step its elevation by 10 cm

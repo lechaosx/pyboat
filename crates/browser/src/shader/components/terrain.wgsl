@@ -1753,8 +1753,8 @@ fn terrain_rock_surface(
         1.0,
     );
     let rock_color = mix(
-        vec3<f32>(0.25, 0.23, 0.20),
-        vec3<f32>(0.49, 0.46, 0.40),
+        vec3<f32>(0.36, 0.33, 0.29),
+        vec3<f32>(0.62, 0.58, 0.52),
         0.18 * smoothstep(20.0, 240.0, elevation_m) + 0.82 * geology_grade,
     );
     let plate_slope_scale = surface_height_m * abs(mix(1.0, plate_direction, fracture_amount));

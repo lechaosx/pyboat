@@ -4,6 +4,7 @@
 //! Kelp grows where its bed suits it, sways by the surface water's
 //! excursion and shades the bed where the refracted beam crossed it.
 //! The view refracted through the waves moves sand ripples by their phase.
+//! The year's rain that greens or dries the land follows the weather's.
 
 use std::{
     fs,
@@ -344,6 +345,48 @@ fn the_wind_climate_matches_the_games_wind() {
             "quantile {quantile}: climate {shipped} m/s, game {sampled} m/s",
         );
     }
+}
+
+/// The shaders' year of rain by latitude lies within 15% of the game's
+/// weather's, averaged over 100 000 places, times and worlds at each latitude,
+/// whose means scatter by about 4%.
+#[test]
+fn the_years_rain_matches_the_games_weather() {
+    let world = WorldGeometry::default();
+    let shipped = &sixteen_bit_pixels("lighting_annual_rain", 10, 1)[0];
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut unit = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) as f64 / (1_u64 << 53) as f64
+    };
+    let samples = 100_000;
+    let measured: Vec<f64> = (0..10)
+        .map(|knot| {
+            let latitude_m = f64::from(knot) / 18.0 * world.height_m();
+            let rain_mm_h: f64 = (0..samples)
+                .map(|sample| {
+                    let hemisphere = if sample % 2 == 0 { 1.0 } else { -1.0 };
+                    let position_m = Vector::new(
+                        (unit() * world.width_m()) as f32,
+                        (hemisphere * latitude_m) as f32,
+                    );
+                    let tick = (unit() * 365.0 * 86_400.0 * 60.0) as u64;
+                    let weather = game::procedural_weather(world, sample % 20, tick, position_m);
+                    f64::from(game::rain_rate_mm_h(weather.rain_intensity))
+                })
+                .sum();
+            rain_mm_h / samples as f64 * 365.0 * 24.0
+        })
+        .collect();
+    assert!(
+        shipped
+            .iter()
+            .zip(&measured)
+            .all(|(shipped, measured)| (shipped / measured - 1.0).abs() <= 0.15),
+        "shipped {shipped:?}, measured {measured:.0?}",
+    );
 }
 
 fn srgb_channel_to_linear(channel: u8) -> f64 {

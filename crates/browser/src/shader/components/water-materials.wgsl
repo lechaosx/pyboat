@@ -99,19 +99,37 @@ struct SurfaceBakeFactors {
     wettable_share: f32,
     sediment_share: f32,
     sand_cover: f32,
+    // The bed's sand before its cover breaks up.
+    sand_share: f32,
     unresolved_slope: f32,
     // Colour changes at full autumn and at full dormancy, each alone.
     autumn_color: vec3<f32>,
     dormancy_color: vec3<f32>,
-    surface_grade: f32,
+    snow_rank: f32,
+    // How high the stone, shrub or tree here stands above the ground.
+    body_height_m: f32,
     snow_detail_gradient: vec2<f32>,
 };
 
 var<private> surface_baking: bool = false;
+// Whether covers break into patches and bodies, as the bake and direct
+// composition do. The scene's stand-in for texels not baked yet leaves it
+// unset and shows the smooth shares, whose means the patches keep.
+var<private> covers_broken: bool = false;
 var<private> surface_bake_factors: SurfaceBakeFactors;
 
 // Snow's relief per unit of the micro-relief field's.
 const SNOW_MICRO_RELIEF: f32 = 0.22;
+
+// Beach sand as sRGB palette colours: temperate quartz sand returns about
+// 0.42, 0.34 and 0.24 of red, green and blue light, tropical sand of shell and
+// coral 0.60, 0.53 and 0.42 (typical dry sands, rounded from memory,
+// unverified). Compromise: the climate alone picks between them.
+const QUARTZ_SAND_COLOR = vec3<f32>(0.68, 0.62, 0.53);
+const CARBONATE_SAND_COLOR = vec3<f32>(0.80, 0.76, 0.67);
+
+const WRACK_COLOR = vec3<f32>(0.24, 0.19, 0.14);
+const SHINGLE_COLOR = vec3<f32>(0.46, 0.43, 0.37);
 
 fn snow_color(surface_grade: f32) -> vec3<f32> {
     return mix(
@@ -121,23 +139,36 @@ fn snow_color(surface_grade: f32) -> vec3<f32> {
     );
 }
 
+// Plant and litter colours as sRGB palette colours of canopy reflectances
+// typical of published leaf and canopy spectra: chlorophyll wells near 450 and
+// 675 nm around a peak at 550 nm, so green canopies return 0.6-0.8 parts of
+// red per part of green in linear light, and cured ones more red than green.
+// The curves behind them are rounded from memory, unverified.
+const GREEN_GRASS_COLOR = vec3<f32>(0.28, 0.32, 0.19);
+const CURED_GRASS_COLOR = vec3<f32>(0.54, 0.46, 0.31);
+const CROWN_COLOR = vec3<f32>(0.23, 0.28, 0.16);
+const DRY_CROWN_COLOR = vec3<f32>(0.32, 0.32, 0.21);
+const BARE_TWIG_COLOR = vec3<f32>(0.36, 0.31, 0.25);
+const BARE_SOIL_COLOR = vec3<f32>(0.47, 0.405, 0.31);
+const AUTUMN_YELLOW_COLOR = vec3<f32>(0.52, 0.41, 0.17);
+const AUTUMN_RUSSET_COLOR = vec3<f32>(0.44, 0.26, 0.16);
+
+// Autumn cures part of the grass; frost cures most of it.
 fn seasoned_grass_color(color: vec3<f32>, autumn: f32, dormancy: f32) -> vec3<f32> {
-    let autumn_color = mix(color, vec3<f32>(0.52, 0.28, 0.04), 0.62 * autumn);
-    return mix(autumn_color, vec3<f32>(0.23, 0.22, 0.15), 0.42 * dormancy);
+    return mix(mix(color, CURED_GRASS_COLOR, 0.35 * autumn), CURED_GRASS_COLOR * 0.85, 0.65 * dormancy);
 }
 
+// The `deciduous` share of the crowns turns, each to its own `hue` between
+// yellow and russet, then stands bare.
 fn seasoned_forest_color(
     color: vec3<f32>,
     autumn: f32,
     dormancy: f32,
-    canopy_cluster: f32,
+    deciduous: f32,
+    hue: f32,
 ) -> vec3<f32> {
-    let autumn_color = mix(
-        color,
-        vec3<f32>(0.62, 0.18, 0.025),
-        0.80 * autumn * (0.45 + 0.55 * canopy_cluster),
-    );
-    return mix(autumn_color, vec3<f32>(0.12, 0.13, 0.10), 0.32 * dormancy);
+    let turned = mix(AUTUMN_YELLOW_COLOR, AUTUMN_RUSSET_COLOR, hue);
+    return mix(mix(color, turned, 0.75 * autumn * deciduous), BARE_TWIG_COLOR, 0.9 * dormancy * deciduous);
 }
 
 // The covers that grow on rock at the shore and beneath water, as sRGB
@@ -153,10 +184,13 @@ fn seasoned_forest_color(
 //   wave exposure trades fucoids for barnacles and mussels (Lewis 1964,
 //   The Ecology of Rocky Shores).
 // - The littoral fringe's black lichen, Verrucaria (Hydropunctaria) maura,
-//   with cyanobacteria: near black, about 4%.
+//   with cyanobacteria: near black when wet, a dull dark brown when dry,
+//   about 4-6%.
 const SUBTIDAL_BIOTA_COLOR = vec3<f32>(0.33, 0.28, 0.21);
 const INTERTIDAL_BIOTA_COLOR = vec3<f32>(0.29, 0.27, 0.19);
-const SPLASH_LICHEN_COLOR = vec3<f32>(0.22, 0.22, 0.21);
+const SPLASH_LICHEN_COLOR = vec3<f32>(0.27, 0.255, 0.23);
+// Crusts of pale map and crab's-eye lichens on dry rock (placeholder).
+const ROCK_LICHEN_COLOR = vec3<f32>(0.58, 0.57, 0.47);
 
 fn terrain_surface(
     position_m: vec2<f32>,
@@ -215,13 +249,13 @@ fn terrain_surface(
     if dry {
         snow_amount = 0.0;
     }
-    let snow_surface = TerrainSurface(
+    var snow_surface = TerrainSurface(
         solid_color_gate.y * snow_color(surface_grade),
         SNOW_MICRO_RELIEF * micro_height.gradient,
         SNOW_MICRO_RELIEF * micro_unresolved,
         vec2<f32>(0.0),
     );
-    if snow_amount >= 1.0 && !EVALUATE_ALL_BRANCHES {
+    if snow_amount >= 1.0 && !covers_broken && !EVALUATE_ALL_BRANCHES {
         return snow_surface;
     }
     var vegetation = 0.0;
@@ -256,13 +290,17 @@ fn terrain_surface(
     let beach_bottom_m = mix(-0.15, -4.0, beach_sediment);
     let beach_top_m = mix(-0.15, 1.4, beach_sediment);
     let beach_micro_height_m = mix(
-        0.42,
-        0.10,
+        0.22,
+        0.06,
         smoothstep(0.25, 0.85, beach_sediment),
     );
     let beach_color = mix(
-        vec3<f32>(0.48, 0.43, 0.33),
-        vec3<f32>(0.84, 0.76, 0.50),
+        vec3<f32>(0.50, 0.46, 0.39),
+        mix(QUARTZ_SAND_COLOR, CARBONATE_SAND_COLOR, smoothstep(
+            17.0,
+            25.0,
+            atmosphere.climate.annual_mean_air_temperature_c,
+        )),
         clamp(0.18 + 0.62 * beach_sediment + 0.16 * surface_grade, 0.0, 1.0),
     );
     let above_beach_bottom = smoothstep(
@@ -270,12 +308,14 @@ fn terrain_surface(
         beach_bottom_m + 0.3,
         material_elevation_m,
     );
-    // Below the beach, the bed's slope bares rock only beyond sand's angle of
-    // rest, which the bed's sand cover takes, rather than by the land's cliff
-    // rule; the two meet across the beach's lower edge.
-    let rock_cover = clamp(
+    // Swash carries sand off all but gentle slopes. Its hold fades from the
+    // waterline to the beach's lower edge, below which slopes bare rock only
+    // beyond sand's angle of rest, which the bed's sand cover takes, rather
+    // than by the land's cliff rule.
+    let swash = smoothstep(beach_bottom_m, 0.0, material_elevation_m);
+    var rock_cover = clamp(
         1.0
-            - (1.0 - above_beach_bottom * slope_rock)
+            - (1.0 - swash * slope_rock)
                 * (1.0 - outcrop_rock)
                 * (1.0 - alpine_rock)
                 * (1.0 - coastal_rock),
@@ -301,8 +341,12 @@ fn terrain_surface(
     // same under water as in air (Carrigy 1970, Sedimentology 14): 30-35° for
     // natural sands, figures taken from the paper's body as others cite it
     // (unverified; Kleinhans et al. 2011 cite it for 25-45° by grain shape).
-    let sediment_capacity = clamp(
-        beach_sediment * beach_elevation * (1.0 - smoothstep(0.10, 0.30, slope))
+    var sediment_capacity = clamp(
+        beach_sediment * beach_elevation * (1.0 - smoothstep(
+            mix(0.577, 0.10, swash),
+            mix(0.700, 0.30, swash),
+            slope,
+        ))
             + bed_sand * (1.0 - above_beach_bottom) * (1.0 - smoothstep(0.577, 0.700, slope)),
         0.0,
         1.0,
@@ -311,34 +355,148 @@ fn terrain_surface(
     // never uncovers is bare rock where sand leaves it, taking it across the
     // same width as the beach's lower edge.
     let intertidal_ceiling_m = 0.5 * tide_reference_range_m();
-    let tidal_capacity = 1.0 - smoothstep(
+    var tidal_capacity = 1.0 - smoothstep(
         intertidal_ceiling_m - 0.2,
         intertidal_ceiling_m + 1.0,
         material_elevation_m,
     );
+    surface_bake_factors.sand_share = (1.0 - rock_cover) * sediment_capacity;
+    // The covers fall apart into patches with ragged edges, rock at its edges
+    // into boulders and cobbles.
+    var boulders: Strewn;
+    var cobbles: Strewn;
+    var wrack = 0.0;
+    var body_height_m = 0.0;
+    var rock_share = rock_cover;
+    // How far inside its plants' patch a spot lies, to 1.
+    var patch_depth = 0.0;
+    var foot = 0.0;
+    var sunk = 0.0;
+    if covers_broken {
+        // Water blurs the bed's edges with depth. Compromise: the bake blurs
+        // them, whatever the tide and the water's clarity.
+        sunk = smoothstep(-0.5, 5.0, -material_elevation_m);
+        // The patches the longest octaves draw alone.
+        patch_depth = smoothstep(
+            0.5,
+            0.95,
+            (1.0 - broken_share(min(rock_cover, 0.9), ROCK_COVER_NOISE_FIELD, position_m, 70.0, 4u, 0.68, 0.3))
+                * (1.0 - broken_share(sediment_capacity, SEDIMENT_COVER_NOISE_FIELD, position_m, 60.0, 4u, 0.76, 0.3))
+                * (1.0 - broken_share(tidal_capacity, TIDAL_COVER_NOISE_FIELD, position_m, 40.0, 4u, 0.66, 0.3)),
+        );
+        // Soil and sand gather in the hollows of the barest rock.
+        rock_share = broken_share(
+            min(rock_cover, 0.9),
+            ROCK_COVER_NOISE_FIELD,
+            position_m,
+            70.0,
+            7u,
+            0.68,
+            mix(0.18, 0.8, sunk),
+        );
+        rock_cover = rock_share;
+        if (rock_share > 0.002 && sunk < 1.0) || EVALUATE_ALL_BRANCHES {
+            let stone_share = split_share(rock_share);
+            boulders = strewn(
+                STONE_NOISE_FIELD,
+                0u,
+                roughened(STONE_OUTLINE_NOISE_FIELD, position_m, 0.9, 0.16),
+                2.6,
+                stone_share,
+            );
+            cobbles = strewn(STONE_NOISE_FIELD, 1u, position_m, 0.6, stone_share);
+            // Solid rock closes the gaps between its blocks.
+            rock_cover = mix(max(
+                1.0 - (1.0 - boulders.cover) * (1.0 - cobbles.cover),
+                smoothstep(0.75, 1.0, rock_share),
+            ), rock_share, sunk);
+        }
+        // Boulders lie sunk in the ground; solid rock stands out of it in low
+        // ledges. Compromise: both are only drawn, so boats sail through them
+        // and run aground on the terrain alone.
+        body_height_m = max(
+            step(0.5, boulders.cover) * 0.6 * boulders.radius_m * sqrt(max(boulders.dome, 0.0)),
+            0.75 * smoothstep(0.4, 0.95, rock_share),
+        );
+        // Ground at the foot of stones and ledges stays wet and shaded.
+        foot = max(max(boulders.foot, 0.7 * cobbles.foot), smoothstep(0.35, 0.75, rock_share)) * (1.0 - sunk);
+        sediment_capacity = broken_share(
+            sediment_capacity,
+            SEDIMENT_COVER_NOISE_FIELD,
+            position_m,
+            60.0,
+            7u,
+            0.76,
+            mix(0.12, 0.8, sunk),
+        );
+        tidal_capacity = broken_share(tidal_capacity, TIDAL_COVER_NOISE_FIELD, position_m, 40.0, 7u, 0.66, 0.12);
+        // Scraps of weed the last tides left along their highest reach, in thin
+        // lines that swell, thin out and stop with the supply. Compromise: every
+        // beach has some, whatever grows offshore.
+        for (var line = 0u; line < 2u; line++) {
+            let line_m = intertidal_ceiling_m + 0.3 - 0.16 * f32(line);
+            let near = abs(material_elevation_m - line_m) <= 0.13 + slope;
+            if !near && !EVALUATE_ALL_BRANCHES {
+                continue;
+            }
+            // Each line reads the noise at its own place.
+            let place_m = position_m + vec2<f32>(0.0, 3000.0 * f32(line + 1u));
+            let supply = exp(1.2 * cover_noise(WRACK_NOISE_FIELD, place_m, 61.0, 5u, 0.8).value - 0.7);
+            let wandering_m = 0.07 * terrain_simplex_noise_value(noise_key(WRACK_NOISE_FIELD, 8u), place_m, 31.0)
+                + 0.03 * terrain_simplex_noise_value(noise_key(WRACK_NOISE_FIELD, 9u), place_m, 7.0);
+            let from_line = (material_elevation_m - line_m - wandering_m)
+                / max((0.12 + 0.12 * min(supply, 3.0)) * slope, 0.003);
+            wrack += select(0.0, 0.22 * min(supply, 2.5) * exp(-from_line * from_line), near);
+        }
+        if wrack > 0.001 || EVALUATE_ALL_BRANCHES {
+            wrack = 0.7 * broken_share(min(wrack, 0.8), WRACK_NOISE_FIELD, position_m, 1.3, 5u, 0.85, 0.4);
+        }
+    }
+    let non_rock_cover = 1.0 - rock_cover;
+    let sediment_cover = non_rock_cover * sediment_capacity;
+    let non_rock_sediment_cover = non_rock_cover - sediment_cover;
+    let tidal_cover = non_rock_sediment_cover * tidal_capacity;
+    let vegetation_cover = non_rock_sediment_cover - tidal_cover;
     let above_intertidal_floor = smoothstep(
         -intertidal_ceiling_m - 0.8,
         -intertidal_ceiling_m + 0.3,
         material_elevation_m,
     );
+    let intertidal_cover = tidal_cover * above_intertidal_floor;
     let intertidal_grade = clamp(
         0.20 + 0.42 * surface_grade + 0.22 * coastal_rock_amount,
         0.0,
         1.0,
     );
-    let intertidal_color = mix(
+    var intertidal_color = mix(
         vec3<f32>(0.20, 0.22, 0.18),
         vec3<f32>(0.43, 0.40, 0.31),
         intertidal_grade,
     );
+    var intertidal_gradient = mix(0.12, 0.28, coastal_rock_amount) * micro_height.gradient;
+    if covers_broken && (intertidal_cover > 0.002 || EVALUATE_ALL_BRANCHES) {
+        // Shingle, half of it under weed.
+        let weed = broken_share(0.45, WEED_COVER_NOISE_FIELD, position_m, 15.0, 7u, 0.75, 0.35);
+        let shingle = strewn(STONE_NOISE_FIELD, 2u, position_m, 0.4, 0.85);
+        intertidal_color = mix(
+            SHINGLE_COLOR * mix(
+                1.0,
+                (0.75 + 0.5 * visual_hash_unit(shingle.hash)) * (0.75 + 0.4 * shingle.dome),
+                shingle.seen,
+            ),
+            INTERTIDAL_BIOTA_COLOR,
+            weed,
+        );
+        intertidal_gradient += (0.5 - 0.35 * weed) * shingle.slope;
+    }
     let intertidal_surface = TerrainSurface(
         land_color_gate.z * intertidal_color,
-        mix(0.12, 0.28, coastal_rock_amount) * micro_height.gradient,
+        intertidal_gradient,
         mix(0.12, 0.28, coastal_rock_amount) * micro_unresolved,
         vec2<f32>(0.0),
     );
     let beach_surface = TerrainSurface(
-        land_color_gate.w * beach_color,
+        land_color_gate.w * (1.0 - 0.25 * foot) * mix(beach_color, WRACK_COLOR, wrack),
         beach_micro_height_m * micro_height.gradient,
         beach_micro_height_m * micro_unresolved,
         vec2<f32>(0.0),
@@ -371,19 +529,75 @@ fn terrain_surface(
             canopy_detail.value + 0.32 * vegetation,
         ), canopy_visible);
     }
-    var grass_color = mix(
-        vec3<f32>(0.09, 0.24, 0.10),
-        vec3<f32>(0.32, 0.38, 0.17),
-        0.20 * surface_grade
-            + 0.20 * (0.5 + 0.5 * vegetation)
-            + 0.18 * (0.5 + 0.5 * micro_height.value)
-            + 0.42 * smoothstep(8.0, 150.0, material_elevation_m),
+    let dryness = ground_dryness(atmosphere.climate, vegetation);
+    var forest_visibility = clamp(
+        forest_amount
+            * canopy_cluster
+            * landscape_visibility.y,
+        0.0,
+        1.0,
     );
-    var forest_color = mix(
-        vec3<f32>(0.03, 0.12, 0.06),
-        vec3<f32>(0.09, 0.27, 0.11),
-        0.18 + 0.34 * canopy_cluster + 0.18 * (0.5 + 0.5 * micro_height.value),
-    );
+    // Heights cure grass as drought does.
+    var cured = clamp(0.08 + 0.75 * dryness + 0.25 * smoothstep(8.0, 150.0, material_elevation_m), 0.0, 1.0);
+    var bare = 0.03 + 0.35 * dryness;
+    var forest_color = mix(CROWN_COLOR, DRY_CROWN_COLOR, dryness);
+    var grass_tone = 0.9 + 0.2 * surface_grade;
+    var crown_slope = 3.5 * canopy_detail.gradient;
+    // Conifers and the evergreens of warm climates keep their leaves.
+    let annual_temperature_c = atmosphere.climate.annual_mean_air_temperature_c
+        - 0.0065 * max(material_elevation_m, 0.0);
+    var deciduous = 0.75 * smoothstep(0.0, 8.0, annual_temperature_c)
+        * (1.0 - smoothstep(14.0, 20.0, annual_temperature_c));
+    var autumn_hue = 0.5;
+    if covers_broken && (vegetation_cover > 0.002 || EVALUATE_ALL_BRANCHES) {
+        bare = broken_share(bare, BARE_COVER_NOISE_FIELD, position_m, 17.0, 6u, 0.7, 0.25);
+        cured = broken_share(cured, CURED_COVER_NOISE_FIELD, position_m, 40.0, 7u, 0.75, 0.6);
+        // Trees stand where the wood is, with scrub around it, thinner where
+        // the ground is dry or cold, all in thickets and clearings.
+        // Compromise: the scrub's shares are guesses.
+        let scrub_share = mix(0.6, 0.15, dryness) * smoothstep(-5.0, 5.0, annual_temperature_c);
+        let crown_share = split_share(broken_share(
+            max(forest_visibility, scrub_share),
+            SCRUB_COVER_NOISE_FIELD,
+            position_m,
+            45.0,
+            6u,
+            0.72,
+            0.6,
+        ));
+        let outline_m = roughened(CROWN_OUTLINE_NOISE_FIELD, position_m, 1.6, 0.42);
+        let trees = strewn(CROWN_NOISE_FIELD, 0u, outline_m, 5.5, crown_share * smoothstep(0.0, 0.3, forest_visibility));
+        let shrubs = strewn(CROWN_NOISE_FIELD, 1u, mix(position_m, outline_m, 0.5), 1.9, crown_share);
+        let under_tree = trees.cover >= 0.5;
+        var crown = shrubs;
+        if under_tree {
+            crown = trees;
+        }
+        let shade = 1.0 - forest_visibility;
+        forest_visibility = 1.0 - (1.0 - trees.cover) * (1.0 - shrubs.cover);
+        // Trees carry their round crowns on low trunks.
+        let crown_height_m = step(0.5, crown.cover) * step(1e-3, crown.radius_m)
+            * (select(0.1, 0.8, under_tree) + crown.radius_m * sqrt(max(crown.dome, 0.0)));
+        if rock_cover < 0.5 && sediment_capacity < 0.5 && tidal_capacity < 0.5 {
+            // Scraps of a patch hold no whole tree, and bodies narrower than
+            // the steps of `ground_body_light` would cast a row of shadows.
+            body_height_m = patch_depth * crown_height_m;
+        }
+        let kind = visual_hash_unit_pair(crown.hash);
+        let foliage = creases(LEAF_NOISE_FIELD, position_m, 0.7, 5u, 0.8);
+        // A crown's rim holds lower, shaded leaves and its top young ones.
+        forest_color *= mix(
+            1.0,
+            (0.76 + 0.42 * crown.dome) * (0.85 + 0.3 * kind.x),
+            crown.seen,
+        ) * max(1.0 + 0.24 * foliage, 0.35);
+        deciduous = mix(deciduous, step(kind.y, deciduous), crown.seen);
+        autumn_hue = mix(0.5, kind.x, crown.seen);
+        crown_slope = 0.7 * crown.slope;
+        // Grass under a closing wood stands in litter and shade.
+        grass_tone = (1.0 + 0.11 * foliage) * (0.65 + 0.35 * shade);
+    }
+    var grass_color = grass_tone * mix(mix(GREEN_GRASS_COLOR, CURED_GRASS_COLOR, cured), BARE_SOIL_COLOR, bare);
     var autumn = autumn_vegetation_amount_from_anomaly(
         material_elevation_m,
         atmosphere.temperature_anomaly.value,
@@ -401,36 +615,23 @@ fn terrain_surface(
     let unseasoned_grass_color = grass_color;
     let unseasoned_forest_color = forest_color;
     grass_color = seasoned_grass_color(grass_color, autumn, dormancy);
-    forest_color = seasoned_forest_color(forest_color, autumn, dormancy, canopy_cluster);
-    let forest_visibility = clamp(
-        forest_amount
-            * canopy_cluster
-            * landscape_visibility.y,
-        0.0,
-        1.0,
-    );
+    forest_color = seasoned_forest_color(forest_color, autumn, dormancy, deciduous, autumn_hue);
     let vegetation_surface = TerrainSurface(
         land_color_gate.x * (1.0 - forest_visibility) * grass_color
             + land_color_gate.y * forest_visibility * forest_color,
         mix(
-            0.45 * micro_height.gradient,
-            3.5 * canopy_detail.gradient + 0.24 * micro_height.gradient,
+            0.14 * micro_height.gradient,
+            crown_slope + 0.24 * micro_height.gradient,
             forest_visibility,
         ),
         mix(
-            0.45 * micro_unresolved,
+            0.14 * micro_unresolved,
             length(vec2<f32>(3.5 * canopy_unresolved, 0.24 * micro_unresolved)),
             forest_visibility,
         ),
         vec2<f32>(0.0),
     );
-    let non_rock_cover = 1.0 - rock_cover;
-    let sediment_cover = non_rock_cover * sediment_capacity;
-    let non_rock_sediment_cover = non_rock_cover - sediment_cover;
-    let tidal_cover = non_rock_sediment_cover * tidal_capacity;
-    let intertidal_cover = tidal_cover * above_intertidal_floor;
     let bare_rock_cover = rock_cover + tidal_cover - intertidal_cover;
-    let vegetation_cover = non_rock_sediment_cover - tidal_cover;
     var rock_surface = vegetation_surface;
     if bare_rock_cover > 0.0 || EVALUATE_ALL_BRANCHES {
         rock_surface = select_terrain_surface(rock_surface, terrain_rock_surface(
@@ -445,13 +646,12 @@ fn terrain_surface(
         // barnacles, and rock above it black lichen as far as the climate's
         // mean wind sea and swell run up a shore of its slope. Lichen fades
         // above the run-up R that 2% of run-up maxima pass as the share that
-        // pass a height z above high water, 0.02^((z/R)²). Compromises: lichen
-        // covers the rock fully wherever 2% of maxima reach; the maxima are
-        // taken as Rayleigh-distributed, as wave heights are; splash, which
-        // reaches many metres higher on exposed cliffs, even tens (Lewis
-        // 1964), runs up as on the steepest shore Stockdon et al. fitted; and
-        // the swell enters at its root-mean-square height, the wind sea at its
-        // mean.
+        // pass a height z above high water, 0.02^((z/R)²). Compromises: a coast
+        // sheltered from the sea has as much; the maxima are taken as
+        // Rayleigh-distributed, as wave heights are; splash, which reaches
+        // many metres higher on exposed cliffs, even tens (Lewis 1964), runs
+        // up as on the steepest shore Stockdon et al. fitted; and the swell
+        // enters at its root-mean-square height, the wind sea at its mean.
         let mean_sea = wave_climate_mean_sea();
         let swell = background_swell_climate(atmosphere.climate.latitude_degrees);
         let run_up_m = wave_run_up_m(
@@ -460,19 +660,92 @@ fn terrain_surface(
             min(slope, STEEPEST_FITTED_SHORE_SLOPE),
         );
         let reach = max(material_elevation_m - intertidal_ceiling_m, 0.0) / run_up_m;
-        let lichen = min(pow(0.02, reach * reach - 1.0), 1.0);
+        var lichen = pow(0.02, reach * reach);
+        let rock_broken = covers_broken && (bare_rock_cover > 0.002 || EVALUATE_ALL_BRANCHES);
+        if rock_broken {
+            // Grazers and loose blocks keep a third of the band bare
+            // (placeholder).
+            lichen = broken_share(0.65 * lichen, LICHEN_COVER_NOISE_FIELD, position_m, 14.0, 7u, 0.75, 0.4);
+            rock_surface.color = mix(
+                rock_surface.color,
+                solid_color_gate.x * ROCK_LICHEN_COLOR,
+                0.7 * broken_share(
+                    0.25 * above_intertidal_floor,
+                    ROCK_LICHEN_NOISE_FIELD,
+                    position_m,
+                    7.0,
+                    6u,
+                    0.78,
+                    0.4,
+                ),
+            );
+        }
         let above_tides = above_intertidal_floor * (1.0 - tidal_capacity);
+        var tidal_color = INTERTIDAL_BIOTA_COLOR;
+        if rock_broken && (above_intertidal_floor * tidal_capacity > 0.002 || EVALUATE_ALL_BRANCHES) {
+            // Barnacles and grazed rock, about as pale as the dry rock above,
+            // show between the weed, more of them the longer the tide leaves
+            // the rock dry. Compromise: the two shares are placeholders for the
+            // trade between weed and barnacles that waves set.
+            let weed = broken_share(
+                mix(0.8, 0.45, smoothstep(-intertidal_ceiling_m, intertidal_ceiling_m, material_elevation_m)),
+                WEED_COVER_NOISE_FIELD,
+                position_m,
+                9.0,
+                6u,
+                0.8,
+                0.3,
+            );
+            tidal_color = mix(0.92 * rock_surface.color, INTERTIDAL_BIOTA_COLOR, weed);
+        }
         rock_surface.color = solid_color_gate.x * (
             (1.0 - above_intertidal_floor) * SUBTIDAL_BIOTA_COLOR
-                + above_intertidal_floor * tidal_capacity * INTERTIDAL_BIOTA_COLOR
+                + above_intertidal_floor * tidal_capacity * tidal_color
                 + above_tides * lichen * SPLASH_LICHEN_COLOR
         ) + above_tides * (1.0 - lichen) * rock_surface.color;
+        if rock_broken {
+            // Stones stand out by their own shade and rounded relief.
+            var stone = cobbles;
+            if boulders.cover >= 0.5 {
+                stone = boulders;
+            }
+            // Each lies tilted its own way, with a worn flat top and a rim
+            // that falls away, until they close into solid rock.
+            let kind = visual_hash_unit_pair(stone.hash);
+            let rim = smoothstep(0.45, 1.0, sqrt(max(1.0 - stone.dome, 0.0)));
+            let solid = smoothstep(0.45, 0.9, rock_share);
+            let loose = stone.seen * (1.0 - solid);
+            let slab = rock_slab(roughened(ROCK_JOINT_NOISE_FIELD, position_m, 3.0, 0.2));
+            // What grows on sunk rock hides its grain and most of its joints.
+            let overgrown = smoothstep(-0.5, 1.5, -material_elevation_m);
+            let split = slab.shown * solid * (1.0 - 0.7 * overgrown);
+            var grain = 0.0;
+            if overgrown < 1.0 || EVALUATE_ALL_BRANCHES {
+                // Grain finer than the eye follows from afar blurs.
+                grain = mix(0.15, 0.07, smoothstep(0.04, 0.2, visual_pixel_footprint_m)) * (1.0 - overgrown)
+                    * cover_noise(ROCK_TONE_NOISE_FIELD, slab.bedding_m, 14.0, 6u, 0.75).value;
+            }
+            if overgrown > 0.0 || EVALUATE_ALL_BRANCHES {
+                grain += 0.2 * overgrown
+                    * cover_noise(ROCK_TONE_NOISE_FIELD, position_m, 9.0, 6u, 0.8).value;
+            }
+            rock_surface.color *= mix(1.0, (0.86 + 0.28 * kind.x) * (1.0 - 0.35 * rim), loose)
+                * mix(1.0, (0.92 + 0.16 * slab.kind.z) * (1.0 - 0.45 * slab.crack), split)
+                * max(
+                    1.0 + 0.11 * creases(LEAF_NOISE_FIELD, position_m, 1.7, 5u, 0.9) + grain,
+                    0.45,
+                );
+            rock_surface.detail_gradient += loose * (1.1 * (0.3 + 0.7 * rim) * stone.slope + 0.5 * (kind - 0.5))
+                + 0.5 * split * (slab.kind.xy - 0.5);
+        }
     }
     let composed_surface = TerrainSurface(
-        vegetation_cover * vegetation_surface.color
-            + intertidal_cover * intertidal_surface.color
-            + sediment_cover * beach_surface.color
-            + bare_rock_cover * rock_surface.color,
+        // Palette colours average by their squares, close to their linear
+        // light, so a mix keeps the colour of the covers it averages.
+        sqrt(vegetation_cover * vegetation_surface.color * vegetation_surface.color
+            + intertidal_cover * intertidal_surface.color * intertidal_surface.color
+            + sediment_cover * beach_surface.color * beach_surface.color
+            + bare_rock_cover * rock_surface.color * rock_surface.color),
         vegetation_cover * vegetation_surface.detail_gradient
             + intertidal_cover * intertidal_surface.detail_gradient
             + sediment_cover * beach_surface.detail_gradient
@@ -483,6 +756,12 @@ fn terrain_surface(
             + bare_rock_cover * rock_surface.unresolved_slope,
         vec2<f32>(0.0),
     );
+    if covers_broken {
+        let rank = snow_rank(position_m, max(bare_rock_cover, vegetation_cover * forest_visibility));
+        surface_bake_factors.snow_rank = rank;
+        snow_amount = ranked_snow(snow_amount, rank);
+        snow_surface.color = solid_color_gate.y * snow_color(rank);
+    }
     surface_bake_factors.wettable_share = (1.0 - vegetation_cover) * (1.0 - snow_amount);
     surface_bake_factors.sediment_share = (sediment_cover + intertidal_cover)
         / max(1.0 - vegetation_cover, 1e-4);
@@ -495,16 +774,16 @@ fn terrain_surface(
         surface_bake_factors.autumn_color = grass_share
             * (seasoned_grass_color(unseasoned_grass_color, 1.0, 0.0) - unseasoned_grass_color)
             + forest_share * (
-                seasoned_forest_color(unseasoned_forest_color, 1.0, 0.0, canopy_cluster)
+                seasoned_forest_color(unseasoned_forest_color, 1.0, 0.0, deciduous, autumn_hue)
                     - unseasoned_forest_color
             );
         surface_bake_factors.dormancy_color = grass_share
             * (seasoned_grass_color(unseasoned_grass_color, 0.0, 1.0) - unseasoned_grass_color)
             + forest_share * (
-                seasoned_forest_color(unseasoned_forest_color, 0.0, 1.0, canopy_cluster)
+                seasoned_forest_color(unseasoned_forest_color, 0.0, 1.0, deciduous, autumn_hue)
                     - unseasoned_forest_color
             );
-        surface_bake_factors.surface_grade = surface_grade;
+        surface_bake_factors.body_height_m = body_height_m;
         surface_bake_factors.snow_detail_gradient = snow_surface.detail_gradient;
     }
     let land_surface = select_terrain_surface(
