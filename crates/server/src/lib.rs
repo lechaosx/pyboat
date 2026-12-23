@@ -13,8 +13,8 @@ use game::{
     procedural_world_environment, sailor_targets,
 };
 use protocol::{
-    BoatSnapshot, ClientMessage, PlayerSummary, ServerMessage, decode_client_message,
-    encode_server_message,
+    BOAT_KEY_QUERY, BoatSnapshot, ClientMessage, PlayerSummary, ServerMessage,
+    decode_client_message, encode_server_message,
 };
 use rapier2d::prelude::Vector;
 use simulation::{
@@ -27,7 +27,7 @@ use wtransport::{
     Connection, Endpoint, Identity, ServerConfig, VarInt,
     config::QuicTransportConfig,
     endpoint::{IncomingSession, endpoint_side::Server},
-    error::{SendDatagramError, StreamReadError},
+    error::{ConnectionError, SendDatagramError, StreamReadError},
     stream::RecvStream,
 };
 
@@ -50,6 +50,9 @@ const STANDING_DELAY_TICKS: u64 = TICKS_PER_SECOND / 2;
 // A page sends a command every tick while it runs. One that has gone quiet for
 // this long is hidden, frozen or cut off, and its last order no longer counts.
 const ORDER_LAPSE_TICKS: u64 = TICKS_PER_SECOND;
+// Counts from when the server notices the loss, which for a connection that
+// falls silent is only after QUIC's idle timeout.
+const ADRIFT_TICKS: u64 = 30 * TICKS_PER_SECOND;
 const MAX_PENDING_CONNECTION_EVENTS: usize = 256;
 // The widest view the game shows: the camera's pan after joining, from the boat
 // watched until then to one that spawned some 100 m away. While sailing the
@@ -58,8 +61,9 @@ const MAX_VISIBILITY_RADIUS_M: f64 = 200.0;
 // Room for the largest snapshot a datagram can hold, so that newer snapshots
 // push out those the connection has not taken yet.
 const DATAGRAM_SEND_BUFFER_BYTES: usize = 2048;
-// Counts wrecks until they founder. A view takes in every boat it covers, so
-// only this count bounds the simulation, the snapshots and what clients draw.
+// Counts wrecks until they founder and boats adrift until they are removed. A
+// view takes in every boat it covers, so only this count bounds the simulation,
+// the snapshots and what clients draw.
 const MAX_MATCH_BOATS: usize = 64;
 const MAX_ACTIVE_SESSIONS: usize = MAX_MATCH_BOATS;
 const MAX_PENDING_CONNECTION_MESSAGES: usize = 16;
@@ -92,9 +96,11 @@ const WRECK_FOUNDERING_TICKS: u64 = 3 * 60 * TICKS_PER_SECOND;
 enum ConnectionEvent {
     Upgraded {
         connection: Connection,
+        key: Option<u128>,
     },
     Connected {
         player_id: String,
+        key: Option<u128>,
         outbound: watch::Sender<Option<OutboundMessage>>,
         registered: oneshot::Sender<()>,
     },
@@ -120,6 +126,7 @@ enum ConnectionEvent {
     },
     Disconnected {
         player_id: String,
+        on_purpose: bool,
     },
 }
 
@@ -135,6 +142,7 @@ enum OutboundMessage {
 }
 
 struct SessionState {
+    key: Option<u128>,
     outbound: watch::Sender<Option<OutboundMessage>>,
     boat_id: Option<String>,
     last_viewport: Option<i64>,
@@ -158,16 +166,23 @@ impl SessionState {
         }) {
             return;
         }
-        if !game_match.has_player_capacity() && !game_match.founder_oldest_wreck() {
+        if !game_match.has_player_capacity() && !game_match.make_room() {
             self.outbound
                 .send_replace(Some(OutboundMessage::Close("Match is full".into())));
             return;
         }
         let boat_id = format!("player-{next_boat_number}");
+        // The key returns only the player's latest boat.
+        for boat in &mut game_match.players {
+            if boat.key == self.key {
+                boat.key = None;
+            }
+        }
         game_match.add_player(boat_id.clone(), *next_boat_number);
         *next_boat_number += 1;
         let boat = game_match.players.last_mut().unwrap();
         boat.nickname = nickname.trim().into();
+        boat.key = self.key;
         // A delayed datagram from the previous boat must not steer its replacement.
         boat.acknowledged_input = input_sequence - 1;
         boat.last_received_input = input_sequence - 1;
@@ -184,6 +199,7 @@ impl SessionState {
             .find(|boat| boat.id == boat_id)
         {
             boat.make_wreck(game_match.tick);
+            boat.key = None;
         }
         self.boat_id = None;
     }
@@ -270,6 +286,8 @@ struct Player {
     pending_inputs: VecDeque<(i64, MotionIntent)>,
     caught_up_tick: u64,
     last_command_tick: u64,
+    key: Option<u128>,
+    adrift_tick: Option<u64>,
     health: f32,
     last_hit_tick: Option<u64>,
     wreck: bool,
@@ -400,10 +418,18 @@ impl GameMatch {
         self.players.len() < MAX_MATCH_BOATS
     }
 
-    fn founder_oldest_wreck(&mut self) -> bool {
+    /// Removes the oldest wreck or, without any, the boat adrift the longest.
+    fn make_room(&mut self) -> bool {
         let oldest = (0..self.players.len())
-            .filter(|&boat| self.players[boat].wreck)
-            .min_by_key(|&boat| self.players[boat].wrecked_tick);
+            .filter(|&boat| self.players[boat].wreck || self.players[boat].adrift_tick.is_some())
+            .min_by_key(|&boat| {
+                let player = &self.players[boat];
+                if player.wreck {
+                    (false, Some(player.wrecked_tick))
+                } else {
+                    (true, player.adrift_tick)
+                }
+            });
         if let Some(boat) = oldest {
             self.players.remove(boat);
             self.simulation.remove_boat(boat);
@@ -558,6 +584,8 @@ impl GameMatch {
             pending_inputs: VecDeque::new(),
             caught_up_tick: self.tick,
             last_command_tick: self.tick,
+            key: None,
+            adrift_tick: None,
             health: BOAT_MAX_HEALTH,
             last_hit_tick: None,
             wreck: false,
@@ -580,6 +608,30 @@ impl GameMatch {
         self.simulation.remove_boat(player);
         self.active_hull_contacts
             .retain(|(first, second), _| first != player_id && second != player_id);
+    }
+
+    fn set_adrift(&mut self, player_id: &str) {
+        if let Some(player) = self
+            .players
+            .iter_mut()
+            .find(|player| player.id == player_id)
+        {
+            player.adrift_tick = Some(self.tick);
+        }
+    }
+
+    /// Hands the boat under `key` to a page that connects again, whose
+    /// commands count from one. It may have been wrecked in the meantime.
+    fn reclaim(&mut self, key: u128) -> Option<String> {
+        let player = self
+            .players
+            .iter_mut()
+            .find(|player| player.key == Some(key))?;
+        player.adrift_tick = None;
+        player.pending_inputs.clear();
+        player.acknowledged_input = 0;
+        player.last_received_input = 0;
+        Some(player.id.clone())
     }
 
     fn set_input(&mut self, player_id: &str, sequence: i64, intent: MotionIntent) {
@@ -606,9 +658,14 @@ impl GameMatch {
     fn advance(&mut self) {
         for boat in (0..self.players.len()).rev() {
             let player = &self.players[boat];
-            if player.wreck
-                && self.tick.saturating_sub(player.wrecked_tick) >= WRECK_FOUNDERING_TICKS
-            {
+            let gone = if player.wreck {
+                self.tick.saturating_sub(player.wrecked_tick) >= WRECK_FOUNDERING_TICKS
+            } else {
+                player
+                    .adrift_tick
+                    .is_some_and(|adrift_tick| self.tick - adrift_tick >= ADRIFT_TICKS)
+            };
+            if gone {
                 self.players.remove(boat);
                 self.simulation.remove_boat(boat);
             }
@@ -911,7 +968,7 @@ where
                         let Some(event) = incoming_events.recv().await else {
                             break;
                         };
-                        if let ConnectionEvent::Disconnected { player_id } = event
+                        if let ConnectionEvent::Disconnected { player_id, .. } = event
                             && let Some(session) = connections.remove(&player_id)
                             && let Some(boat_id) = session.boat_id {
                             game_match.remove_player(&boat_id);
@@ -929,8 +986,8 @@ where
                 let events = events.clone();
                 upgrades.spawn(async move {
                     match upgrade_connection(incoming_session).await {
-                        Ok(connection) => {
-                            drop(events.send(ConnectionEvent::Upgraded { connection }).await);
+                        Ok((connection, key)) => {
+                            drop(events.send(ConnectionEvent::Upgraded { connection, key }).await);
                         }
                         Err(error) => eprintln!("WebTransport connection failed: {error}"),
                     }
@@ -947,8 +1004,18 @@ where
                 }
             }
             Some(event) = incoming_events.recv() => match event {
-                ConnectionEvent::Upgraded { connection } => {
-                    if sessions.len() >= MAX_ACTIVE_SESSIONS
+                ConnectionEvent::Upgraded { connection, key } => {
+                    // A page has one session. The server may not have noticed
+                    // yet that the earlier one is dead, so it ends here and
+                    // leaves its place to the new one.
+                    let replaced = connections
+                        .extract_if(|_, session| key.is_some() && session.key == key)
+                        .map(|(_, session)| session.boat_id)
+                        .collect::<Vec<_>>();
+                    for boat_id in replaced.iter().flatten() {
+                        game_match.set_adrift(boat_id);
+                    }
+                    if sessions.len() >= MAX_ACTIVE_SESSIONS + replaced.len()
                         || connections.len() >= MAX_ACTIVE_SESSIONS
                     {
                         connection.close(VarInt::from_u32(1), b"Match is full");
@@ -961,6 +1028,7 @@ where
                     sessions.spawn(async move {
                         if let Err(error) = handle_connection(
                             connection,
+                            key,
                             player_id,
                             game_match.match_seed,
                             game_match.world_geometry,
@@ -972,10 +1040,19 @@ where
                 }
                 ConnectionEvent::Connected {
                     player_id,
+                    key,
                     outbound,
                     registered,
                 } => {
-                    connections.insert(player_id, SessionState { outbound, boat_id: None, last_viewport: None, radius_m: DEFAULT_VISIBILITY_RADIUS_M, spectator_target: None });
+                    let boat_id = key.and_then(|key| game_match.reclaim(key));
+                    // A page that connected twice in a row steers from its
+                    // latest connection.
+                    for session in connections.values_mut() {
+                        if session.boat_id == boat_id {
+                            session.boat_id = None;
+                        }
+                    }
+                    connections.insert(player_id, SessionState { key, outbound, boat_id, last_viewport: None, radius_m: DEFAULT_VISIBILITY_RADIUS_M, spectator_target: None });
                     let _registration_result = registered.send(());
                 }
                 ConnectionEvent::Join { player_id, nickname, input_sequence } => {
@@ -996,10 +1073,14 @@ where
                 ConnectionEvent::Viewport { player_id, sequence, radius_m, spectator_target } => {
                     if let Some(session) = connections.get_mut(&player_id) { session.set_viewport(sequence, radius_m, spectator_target); }
                 }
-                ConnectionEvent::Disconnected { player_id } => {
+                ConnectionEvent::Disconnected { player_id, on_purpose } => {
                     if let Some(session) = connections.remove(&player_id)
                         && let Some(boat_id) = session.boat_id {
-                        game_match.remove_player(&boat_id);
+                        if on_purpose || session.key.is_none() {
+                            game_match.remove_player(&boat_id);
+                        } else {
+                            game_match.set_adrift(&boat_id);
+                        }
                     }
                 }
             },
@@ -1017,17 +1098,24 @@ where
     }
 }
 
-async fn upgrade_connection(incoming_session: IncomingSession) -> ConnectionResult<Connection> {
+async fn upgrade_connection(
+    incoming_session: IncomingSession,
+) -> ConnectionResult<(Connection, Option<u128>)> {
     let request = timeout(WEBTRANSPORT_HANDSHAKE_TIMEOUT, incoming_session).await??;
-    if request.path() != WEBTRANSPORT_PATH {
+    let (path, key) = match request.path().split_once(BOAT_KEY_QUERY) {
+        Some((path, key)) => (path, u128::from_str_radix(key, 16).ok()),
+        None => (request.path(), None),
+    };
+    if path != WEBTRANSPORT_PATH {
         request.not_found().await;
         return Err(io::Error::new(io::ErrorKind::NotFound, "unknown WebTransport path").into());
     }
-    Ok(request.accept().await?)
+    Ok((request.accept().await?, key))
 }
 
 async fn handle_connection(
     connection: Connection,
+    key: Option<u128>,
     player_id: String,
     match_seed: u64,
     world_geometry: WorldGeometry,
@@ -1044,6 +1132,7 @@ async fn handle_connection(
     events
         .send(ConnectionEvent::Connected {
             player_id: player_id.clone(),
+            key,
             outbound,
             registered,
         })
@@ -1135,6 +1224,8 @@ async fn handle_connection(
                                 match connection.send_datagram(&message) {
                                     Ok(()) => continue,
                                     Err(SendDatagramError::TooLarge) => {}
+                                    // The receiving side reports why.
+                                    Err(SendDatagramError::NotConnected) => continue,
                                     Err(error) => break Err(error.into()),
                                 }
                             }
@@ -1169,9 +1260,20 @@ async fn handle_connection(
     for task in receive_tasks {
         task.abort();
     }
+    // The page closes its session with code 0 when the player closes it.
+    let on_purpose = match &result {
+        Ok(()) => true,
+        Err(error) => matches!(
+            error.downcast_ref(),
+            Some(ConnectionError::ApplicationClosed(close)) if close.code() == VarInt::from_u32(0)
+        ),
+    };
     drop(
         events
-            .send(ConnectionEvent::Disconnected { player_id })
+            .send(ConnectionEvent::Disconnected {
+                player_id,
+                on_purpose,
+            })
             .await,
     );
     result?;
@@ -1309,6 +1411,8 @@ mod tests {
                 pending_inputs: VecDeque::new(),
                 caught_up_tick: 0,
                 last_command_tick: 0,
+                key: None,
+                adrift_tick: None,
                 health: BOAT_MAX_HEALTH,
                 last_hit_tick: None,
                 wreck: false,
@@ -1376,6 +1480,8 @@ mod tests {
                     pending_inputs: VecDeque::new(),
                     caught_up_tick: 0,
                     last_command_tick: 0,
+                    key: None,
+                    adrift_tick: None,
                     health: BOAT_MAX_HEALTH,
                     last_hit_tick: None,
                     wreck: false,
@@ -1423,6 +1529,7 @@ mod tests {
     fn session_for(boat_id: &str) -> SessionState {
         let (outbound, _) = watch::channel(None);
         SessionState {
+            key: None,
             outbound,
             boat_id: Some(boat_id.into()),
             last_viewport: None,
@@ -2160,6 +2267,61 @@ mod tests {
         for split in [[40.0, 300.0], [140.0, 200.0], [300.0, 40.0]] {
             assert!((health_after(&split) - whole).abs() < 1e-3, "{split:?}");
         }
+    }
+
+    #[test]
+    fn a_boat_adrift_is_removed_after_half_a_minute() {
+        let mut game_match = game_match_with_boats(WorldGeometry::default(), &[Vector::ZERO]);
+        game_match.players[0].key = Some(7);
+        game_match.set_adrift("player-1");
+
+        game_match.tick = 30 * TICKS_PER_SECOND - 1;
+        game_match.advance();
+        assert_eq!(game_match.live_players().len(), 1);
+
+        game_match.advance();
+        assert!(game_match.players.is_empty());
+        assert_eq!(game_match.reclaim(7), None);
+    }
+
+    #[test]
+    fn a_boat_adrift_makes_room_in_a_full_match_without_wrecks() {
+        let mut game_match = GameMatch::new(42);
+        let mut next = 1;
+        for _ in 0..MAX_MATCH_BOATS {
+            let mut visitor = session_for("");
+            visitor.boat_id = None;
+            visitor.join(&mut game_match, "Visitor".into(), 1, &mut next);
+            game_match.set_adrift(visitor.boat_id.as_ref().unwrap());
+            game_match.tick += 1;
+        }
+        game_match.players[63].make_wreck(game_match.tick);
+
+        for removed in ["player-64", "player-1", "player-2"] {
+            let mut newcomer = session_for("");
+            newcomer.boat_id = None;
+            newcomer.join(&mut game_match, "Newcomer".into(), 1, &mut next);
+
+            assert!(newcomer.boat_id.is_some());
+            assert_eq!(game_match.players.len(), MAX_MATCH_BOATS);
+            assert!(game_match.players.iter().all(|boat| boat.id != removed));
+        }
+    }
+
+    #[test]
+    fn a_player_who_joined_again_cannot_reclaim_their_old_wreck() {
+        let mut game_match = GameMatch::new(42);
+        let mut next = 1;
+        let mut session = session_for("");
+        session.boat_id = None;
+        session.key = Some(7);
+        session.join(&mut game_match, "Sailor".into(), 1, &mut next);
+        game_match.apply_collision_damage("player-1", 2000.0, -1.5);
+        session.join(&mut game_match, "Sailor".into(), 1, &mut next);
+
+        assert_eq!(game_match.reclaim(7).as_deref(), Some("player-2"));
+        game_match.remove_player("player-2");
+        assert_eq!(game_match.reclaim(7), None);
     }
 
     #[test]
