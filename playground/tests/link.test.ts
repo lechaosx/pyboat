@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { presets } from "../src/controller-settings.ts";
-import { sceneFromQuery, sceneQuery, type DetailPresets, type Scene } from "../src/link.ts";
+import { lookDifferences, sceneFromQuery, sceneQuery, type DetailPresets, type Scene } from "../src/link.ts";
 
 const details: DetailPresets = {
   low: { waves: "low", material: "low", caustics: "off" },
@@ -47,4 +47,10 @@ test("unreadable parts of a link fall back one by one", () => {
     sceneFromQuery("?boat=Dinghy&sailor=gone", defaults, details).boat,
     { shape: "Dinghy", sailor: presets.Dinghy["simple"]!.settings, course: 0 },
   );
+});
+
+test("two looks differ in what was changed between them", () => {
+  assert.deepEqual(lookDifferences(defaults, { ...defaults, x: 5 } as Scene, details), []);
+  assert.deepEqual(lookDifferences(defaults, { ...defaults, ...details.low, fps: 30 }, details), ["visual detail", "frame limit"]);
+  assert.deepEqual(lookDifferences(defaults, { ...defaults, material: "low", check: "direct" }, details), ["ground", "renderer check"]);
 });

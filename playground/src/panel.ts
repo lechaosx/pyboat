@@ -1,7 +1,7 @@
 import { isTyping, type DrivingBoat } from "./boat";
 import { mapGroups } from "./diagnostics";
 import { droneCameraShowing, droneViewHeightLimitsM, droneViewHeightM, type DroneCamera } from "./drone-camera";
-import { presetOf, type DetailPresets, type Look } from "./link";
+import { lookDifferences, lookOf, presetOf, type DetailPresets, type Look } from "./link";
 import { sunHeight, type Readings } from "./readings";
 import { knownScenes, type KnownScene } from "./scenes";
 import { atLocalDay, atLocalMinutes, localDate, worldDaySeconds, worldYearDays } from "./world-date";
@@ -42,6 +42,7 @@ const eclipses = {
   "solar-eclipse": { worldTimeSeconds: 105 * worldDaySeconds - 2 * 60, cameraX: 1_700, cameraY: -20_300 },
 };
 const syncIntervalMs = 250;
+const pressable = "button, select, summary, a, input:is([type=checkbox], [type=range])";
 
 const element = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 
@@ -71,6 +72,8 @@ export class Panel {
   private resumedSpeed = 1;
   private syncedAt = -Infinity;
   private dayBarKey = "";
+  // The look not shown now, and which of the two it is.
+  private otherLook: { name: "a" | "b"; look: Look } | undefined;
   private toastTimer = 0;
 
   constructor(host: PanelHost) {
@@ -94,6 +97,7 @@ export class Panel {
         button.setAttribute("aria-pressed", String(button.value === preset));
       }
     });
+    this.buildLooks();
     this.select("#waves", () => state.waves, (value) => { state.waves = value; });
     this.select("#material", () => state.material, (value) => { state.material = value; });
     this.select("#caustics", () => state.caustics, (value) => { state.caustics = value; });
@@ -352,6 +356,38 @@ export class Panel {
     element("#year-bar").style.background = `linear-gradient(90deg, ${[...seasons, seasons[0]].join()})`;
   }
 
+  private buildLooks(): void {
+    const { state, details } = this.host;
+    const looks = element("#looks");
+    const keep = element("#keep-look");
+    keep.addEventListener("click", () => {
+      this.otherLook = { name: "a", look: lookOf(state) };
+      this.sync();
+    });
+    looks.addEventListener("click", (event) => {
+      if (event.target instanceof HTMLButtonElement && event.target.value === this.otherLook?.name) this.flipLook();
+    });
+    this.syncs.push(() => {
+      if (!this.otherLook) return;
+      const { name, look } = this.otherLook;
+      looks.hidden = false;
+      for (const button of looks.querySelectorAll("button")) {
+        button.setAttribute("aria-pressed", String(button.value !== name));
+      }
+      setText(keep, "Keep the present look as A instead");
+      const differences = lookDifferences(look, state, details);
+      setText(element("#look-hint"), `Differs in: ${differences.join(", ") || "nothing yet"}. Space flips A and B.`);
+    });
+  }
+
+  private flipLook(): void {
+    if (!this.otherLook) return;
+    const { name, look } = this.otherLook;
+    this.otherLook = { name: name === "a" ? "b" : "a", look: lookOf(this.host.state) };
+    Object.assign(this.host.state, look);
+    this.sync();
+  }
+
   private togglePause(): void {
     const { state, boat } = this.host;
     if (boat.driver) boat.setPaused(!boat.paused);
@@ -370,6 +406,17 @@ export class Panel {
         for (const other of tabs) other.setAttribute("aria-pressed", String(other.value === panel.dataset["tab"]));
       });
     }
+    // What a pointer pressed gives up the focus, so that Space flips the looks
+    // instead of pressing it again.
+    let usingPointer = false;
+    window.addEventListener("pointerdown", () => { usingPointer = true; }, true);
+    window.addEventListener("keydown", () => { usingPointer = false; }, true);
+    for (const type of ["click", "change"]) {
+      document.addEventListener(type, ({ target }) => {
+        const pressed = target instanceof Element && target.closest<HTMLElement>(pressable);
+        if (usingPointer && pressed && (type === "change" || !(pressed instanceof HTMLSelectElement))) pressed.blur();
+      });
+    }
     const show = element("#show");
     const toggleControls = () => { show.hidden = !document.body.classList.toggle("bare"); };
     element("#hide").addEventListener("click", toggleControls);
@@ -384,6 +431,7 @@ export class Panel {
       if (event.repeat || event.ctrlKey || event.metaKey || event.altKey || isTyping(event.target)) return;
       if (event.code === "KeyH") toggleControls();
       else if (event.code === "KeyP") this.togglePause();
+      else if (event.code === "Space" && !(event.target instanceof Element && event.target.closest(pressable))) this.flipLook();
       else return;
       event.preventDefault();
     });
