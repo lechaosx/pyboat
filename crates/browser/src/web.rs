@@ -3,6 +3,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
     mem,
+    pin::pin,
     rc::Rc,
     sync::{
         Arc, Mutex,
@@ -85,16 +86,15 @@ export function buildPipelinesAsynchronously(oneAtATime) {
         encoder.setPipeline = function (pipeline) { setPipeline.call(this, built.get(pipeline) ?? pipeline); };
     }
 }
-export const pipelinesHandedOver = () => new Promise(done => setTimeout(done));
+export const nextTask = () => new Promise(done => setTimeout(done));
 export async function pipelinesBuilt() { await Promise.all(building.splice(0)); }
 ")]
 extern "C" {
     #[wasm_bindgen(js_name = buildPipelinesAsynchronously)]
     fn build_pipelines_asynchronously(one_at_a_time: bool);
-    /// Browsers may keep commands for the graphics process until the page's
-    /// thread is idle.
-    #[wasm_bindgen(js_name = pipelinesHandedOver)]
-    async fn pipelines_handed_over();
+    /// Leaves the page's thread to whatever waits for it.
+    #[wasm_bindgen(js_name = nextTask)]
+    async fn next_task();
     #[wasm_bindgen(js_name = pipelinesBuilt, catch)]
     async fn pipelines_built() -> Result<JsValue, JsValue>;
 }
@@ -2294,8 +2294,8 @@ impl Renderer {
         );
         let vision = crate::VisionPass::new(&device, config.format);
         // Pictures decode on this thread, so they come after what the browser can
-        // build meanwhile.
-        pipelines_handed_over().await;
+        // build meanwhile, whose commands it may keep until this thread is idle.
+        next_task().await;
         let boat_sprites =
             BoatSprites::new(&device, &queue, &scene_layout, crate::VISION_COLOR_FORMAT)
                 .map_err(js_error)?;
@@ -3080,6 +3080,30 @@ impl Renderer {
     }
 }
 
+/// Builds the world's open-water map for one slice, and tells whether the map
+/// is there.
+fn advance_open_water(
+    build: &mut Option<game::OpenWaterMapBuild>,
+    world: (WorldGeometry, u64),
+) -> bool {
+    /// Leaves the loading page about 25 frames a second.
+    const SLICE_MS: f64 = 30.0;
+    if game::open_water_map_is_kept(world.0, world.1) {
+        return true;
+    }
+    let map = build.get_or_insert_with(|| game::OpenWaterMapBuild::new(world.0, world.1));
+    let slice_end_ms = now_ms() + SLICE_MS;
+    while map.step() {
+        if now_ms() >= slice_end_ms {
+            return false;
+        }
+    }
+    if let Some(map) = build.take() {
+        map.keep();
+    }
+    true
+}
+
 #[wasm_bindgen]
 pub struct BrowserGame {
     client: Rc<RefCell<MultiplayerClient>>,
@@ -3186,7 +3210,22 @@ impl BrowserGame {
             Rc::clone(&sending_reliable),
         )?;
         build_pipelines_asynchronously(touch_screen);
-        let renderer = async {
+        let mut open_water_build = None;
+        // The page's thread is mostly idle while the browser builds pipelines.
+        let prepare_open_water = async {
+            loop {
+                let world = {
+                    let client = client.borrow();
+                    client.world_geometry().zip(client.match_seed())
+                };
+                if world.is_some_and(|world| advance_open_water(&mut open_water_build, world)) {
+                    break;
+                }
+                next_task().await;
+            }
+            std::future::pending::<()>().await;
+        };
+        let build_renderer = async {
             let renderer = Renderer::new(
                 canvas,
                 graphics,
@@ -3199,8 +3238,11 @@ impl BrowserGame {
                 ));
             }
             Ok(renderer)
+        };
+        let renderer = match select(pin!(build_renderer), pin!(prepare_open_water)).await {
+            Either::Left((renderer, _)) => renderer,
+            Either::Right(_) => unreachable!("preparing the open water never ends"),
         }
-        .await
         .inspect_err(|_| {
             // A session that opens after this closes itself.
             connection_status.set(ConnectionStatus::Lost);
@@ -3222,7 +3264,7 @@ impl BrowserGame {
             touch_screen,
             reference_view_height_m: DEFAULT_VIEW_HEIGHT_M,
             presented_view_height_m: DEFAULT_VIEW_HEIGHT_M,
-            open_water_build: None,
+            open_water_build,
             world_presented: false,
             joining_seconds: None,
             leaving: false,
@@ -3249,30 +3291,9 @@ impl BrowserGame {
         client.world_geometry().zip(client.match_seed())
     }
 
-    /// Builds the world's open-water map over the frames after it is known, and
-    /// tells whether it is there.
     fn open_water_is_ready(&mut self) -> bool {
-        /// Leaves the loading page about 25 frames a second.
-        const SLICE_MS: f64 = 30.0;
-        let Some(world) = self.world() else {
-            return false;
-        };
-        if game::open_water_map_is_kept(world.0, world.1) {
-            return true;
-        }
-        let build = self
-            .open_water_build
-            .get_or_insert_with(|| game::OpenWaterMapBuild::new(world.0, world.1));
-        let slice_end_ms = now_ms() + SLICE_MS;
-        while build.step() {
-            if now_ms() >= slice_end_ms {
-                return false;
-            }
-        }
-        if let Some(build) = self.open_water_build.take() {
-            build.keep();
-        }
-        true
+        self.world()
+            .is_some_and(|world| advance_open_water(&mut self.open_water_build, world))
     }
 
     pub fn frame(&mut self, elapsed_seconds: f64) -> Result<(), JsValue> {
