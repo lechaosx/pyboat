@@ -1053,35 +1053,50 @@ async fn relay(
 }
 
 // How many ticks old each snapshot is as it reaches a player 40 ms away who
-// sees `boats` boats, over 2.5 s of the flight after joining, in which a player
-// sees them all.
+// sees at least `boats` boats, over 2.5 s of the flight after joining.
 async fn snapshot_ages(boats: usize, bytes_per_second: f64) -> Vec<i64> {
     let server = start_server();
-    let mut fleet = Vec::new();
-    for _ in 1..boats {
-        let client = connect_spectator(&server).await.0;
-        let join = encode_client_message(&ClientMessage::Join {
-            // The longest name, so that few boats exceed a datagram.
-            nickname: "🚢".repeat(24),
-            input_sequence: 1,
-        })
-        .unwrap();
-        send_reliable(&client.connection, &join).await;
-        fleet.push(client);
-    }
-    let address = relay(server.address, Duration::from_millis(40), bytes_per_second).await;
-    let (player, _) = connect_to(&server_url(address), server.certificate_hash.clone()).await;
-    // The boat farthest from where the player then spawns.
-    let watched = format!("player-{}", boats - 1);
-    send_reliable(&player.connection, &watch_message(1, &watched)).await;
-    wait_until_watching(&player, &watched).await;
+    // The longest name, so that few boats exceed a datagram.
     let join = encode_client_message(&ClientMessage::Join {
-        nickname: "Sailor".into(),
+        nickname: "🚢".repeat(24),
         input_sequence: 1,
     })
     .unwrap();
-    send_reliable(&player.connection, &join).await;
-    while next_snapshot(&player).await.1.len() < boats {}
+    let mut fleet = Vec::new();
+    for _ in 1..boats {
+        let client = connect_spectator(&server).await.0;
+        send_reliable(&client.connection, &join).await;
+        fleet.push(client);
+    }
+    // The flight reaches little farther than the boat watched before. Where boats
+    // spawn depends on the waves at the tick their joins arrive, so a player who
+    // sees too few stays in the fleet and another one joins.
+    let player = loop {
+        assert!(
+            fleet.len() < boats + 8,
+            "no player saw {boats} boats after joining"
+        );
+        let address = relay(server.address, Duration::from_millis(40), bytes_per_second).await;
+        let (player, _) = connect_to(&server_url(address), server.certificate_hash.clone()).await;
+        let watched = format!("player-{}", fleet.len());
+        send_reliable(&player.connection, &watch_message(1, &watched)).await;
+        wait_until_watching(&player, &watched).await;
+        send_reliable(&player.connection, &join).await;
+        let seen = timeout(Duration::from_secs(2), async {
+            loop {
+                let (_, seen, _) = next_snapshot(&player).await;
+                if seen.iter().any(|boat| boat.acknowledged_input.is_some()) {
+                    break seen.len();
+                }
+            }
+        })
+        .await
+        .expect("the player should get a boat");
+        if seen >= boats {
+            break player;
+        }
+        fleet.push(player);
+    };
 
     let (nearby, _) = connect_spectator(&server).await;
     let start = Instant::now();
