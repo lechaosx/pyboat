@@ -629,10 +629,8 @@ fn drawn_surface(
     let fraction = (tick_position - tick as f64) as f32;
     let sample = procedural_world_environment_interpolated(world, SEED, tick, fraction, position_m);
     let forcing = OceanWaveForcing {
-        surface_wind_velocity_m_s: sample.weather.wind_velocity_m_s
-            - sample.weather.surface_gust_velocity_m_s,
         swell: Swell::NONE,
-        water_depth_m: sample.environment.water_depth_m as f32,
+        ..sample.wave_forcing
     };
     let point = Waterplane {
         heading_rad: 0.0,

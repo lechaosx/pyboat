@@ -35,6 +35,16 @@ fn generate_environment_fields(
                 0.0,
             ),
         );
+        textureStore(
+            environment_field_output,
+            invocation_id.xy,
+            SEA_FIELD,
+            vec4<f32>(
+                sea_wind_m_s_from_pressure(position_m, sample.atmosphere.pressure),
+                0.0,
+                0.0,
+            ),
+        );
     }
     if all(invocation_id.xy < scene.cloud_weather_texels.xy) {
         let position_m = canonical_world_position(

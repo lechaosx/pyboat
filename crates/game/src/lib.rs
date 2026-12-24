@@ -2196,6 +2196,8 @@ struct PressureSample {
     climate_gradient_m_s: Vector,
     climate_hessian_per_s: [f32; 3],
     synoptic_gradient_m_s: Vector,
+    /// The slower wind's that raises the sea (`SEA_SYNOPTIC_WIND_SHARE`).
+    sea_gradient_m_s: Vector,
     surface_gust_signal: f32,
 }
 
@@ -2253,6 +2255,26 @@ const WIND_BANDS: [WindBand; 4] = [
         synoptic_coupling: 0.0,
     },
 ];
+
+// A sea answers the wind of the past hours along the water its waves crossed,
+// so high seas are wider than the strong winds that raise them: about 1.8 times
+// in 30 global fields of NOAA's operational WAVEWATCH III and its winds. The
+// sea keeps no history here. It takes a wind of its own at the same clock:
+// the zonal belts, the climate band, this share of the 3.2 km band and none of
+// the 960 m band, with the climate band raised by the wind energy the other two
+// give up, so the sea keeps the wind's climate.
+// Compromises: the share is a choice, not a measurement: more of the band
+// follows the wind better but changes the sea faster under a sailing boat. The
+// climate band stands in for waves that travel out of storms. The sea also
+// answers a change of wind at once, where a real one lags behind it.
+// `sea_wind_m_s_from_pressure` in
+// `crates/browser/src/shader/components/environment.wgsl` mirrors it.
+const SEA_SYNOPTIC_WIND_SHARE: f32 = 0.5;
+// The energy the climate band holds for each unit of its variance fraction,
+// against the shorter bands': 0.75-0.88 by latitude, measured at 90 000 places
+// and times in 60 seeds of the default world, whose width fits few of its
+// waves.
+const CLIMATE_BAND_RELATIVE_ENERGY: f32 = 0.81;
 
 // Pressure systems strengthen in each hemisphere's winter: the resolved bands'
 // variance takes the factor 1 − m·Λ·P, Λ the signed `seasonal_latitude_factor`
@@ -2497,7 +2519,7 @@ fn world_environment_and_hull_fit(
     let scalar_time = scalar_field_time_coordinates_interpolated(tick, tick_fraction);
     let vector_time =
         vector_field_time_coordinates_interpolated(world_geometry, tick, tick_fraction);
-    let (primary, pressure_potential_m2_s) = procedural_atmosphere_primary_with_conditions(
+    let (primary, pressure) = procedural_atmosphere_primary_with_conditions(
         world_geometry,
         match_seed,
         position_m,
@@ -2542,18 +2564,15 @@ fn world_environment_and_hull_fit(
         position_m,
         weather.wind_velocity_m_s,
     );
-    // A 256 m gust changes boat forcing immediately but does not build a fully
-    // developed wind sea. Resolved pressure flow is the stateless sustained-wind
-    // proxy used by the wave spectrum, unsheltered as the rendered sea takes it.
     // Compromise: bays and island lees take the open sea's waves until fetch
     // limits them.
-    let wave_forcing_wind_velocity_m_s = wind_from_pressure_gradient(
-        weather.primary.pressure_potential_gradient_hpa_per_m,
+    let sea_wind_velocity_m_s = wind_from_pressure_gradient(
+        pressure.sea_gradient_m_s / PRESSURE_WIND_SCALE_M_S_PER_HPA_PER_M,
         celestial.geographic_latitude_degrees,
     );
     let water_depth_m = (water_height_m - solid_surface_elevation_m).max(0.0);
     let wave_forcing = OceanWaveForcing {
-        surface_wind_velocity_m_s: wave_forcing_wind_velocity_m_s,
+        surface_wind_velocity_m_s: sea_wind_velocity_m_s,
         swell: if water_depth_m > 0.0 {
             background_swell(world_geometry, match_seed, tick, tick_fraction, position_m)
         } else {
@@ -2570,7 +2589,7 @@ fn world_environment_and_hull_fit(
         position_m,
         celestial,
         weather,
-        pressure_potential_m2_s,
+        pressure_potential_m2_s: pressure.potential_m2_s,
         tidal_sample,
         wave_forcing,
         waterplane,
@@ -2943,8 +2962,8 @@ const WATER_VAPOR_SATURATION_RATIO_DEVIATION: [f32; 10] = [
 ];
 const WATER_VAPOR_NOISE_DEVIATION: f32 = 0.191;
 
-/// The primary atmosphere, and the pressure potential that also drives the
-/// ocean currents.
+/// The primary atmosphere, and the pressure whose potential also drives the
+/// ocean currents and whose sea gradient raises the waves.
 fn procedural_atmosphere_primary_with_conditions(
     world_geometry: WorldGeometry,
     match_seed: u64,
@@ -2953,7 +2972,7 @@ fn procedural_atmosphere_primary_with_conditions(
     celestial: CelestialConditions,
     scalar_time: ScalarFieldTimeCoordinates,
     vector_time: VectorFieldTimeCoordinates,
-) -> (AtmospherePrimary, f64) {
+) -> (AtmospherePrimary, PressureSample) {
     let pressure = procedural_pressure_sample_at_time(
         world_geometry,
         match_seed,
@@ -3045,7 +3064,7 @@ fn procedural_atmosphere_primary_with_conditions(
             surface_wind_strain_per_s: climate_wind_gradient.strain_per_s,
         },
     };
-    (primary, pressure.potential_m2_s)
+    (primary, pressure)
 }
 
 /// The meridional gradient of `marine_air_climate_c` at `position_m`, whose
@@ -5119,6 +5138,12 @@ fn procedural_pressure_sample_at_time(
     let mut climate_gradient_m_s = Vector::ZERO;
     let mut climate_hessian_per_s = [0.0; 3];
     let mut synoptic_gradient_m_s = Vector::ZERO;
+    let mut sea_gradient_m_s = Vector::ZERO;
+    let sea_band_weights = [
+        sea_climate_band_weight(midlatitude),
+        SEA_SYNOPTIC_WIND_SHARE,
+        0.0,
+    ];
     let mut surface_gust_signal = 0.0;
     for (band_index, band) in WIND_BANDS.into_iter().enumerate().take(band_count) {
         let (zonal_wavelength_m, meridional_wavelength_m) = if band.wavelength_m == 0.0 {
@@ -5220,6 +5245,7 @@ fn procedural_pressure_sample_at_time(
         }
         gradient_m_s += band_gradient_m_s;
         synoptic_gradient_m_s += band.synoptic_coupling * band_gradient_m_s;
+        sea_gradient_m_s += sea_band_weights[band_index] * band_gradient_m_s;
     }
     // NOAA's idealized global circulation has an equatorial low, subtropical
     // highs near 30°, subpolar lows near 60°, and polar highs. Scaling potential
@@ -5240,6 +5266,7 @@ fn procedural_pressure_sample_at_time(
     hessian_per_s[2] += zonal_hessian_yy_per_s;
     climate_hessian_per_s[2] += zonal_hessian_yy_per_s;
     synoptic_gradient_m_s += zonal_gradient_m_s;
+    sea_gradient_m_s += zonal_gradient_m_s;
     PressureSample {
         potential_m2_s: f64::from(potential_m2_s),
         gradient_m_s,
@@ -5247,8 +5274,20 @@ fn procedural_pressure_sample_at_time(
         climate_gradient_m_s,
         climate_hessian_per_s,
         synoptic_gradient_m_s,
+        sea_gradient_m_s,
         surface_gust_signal,
     }
+}
+
+/// The climate band's weight in the wind that raises the sea
+/// (`SEA_SYNOPTIC_WIND_SHARE`), where `midlatitude` is sin²(2 latitude).
+fn sea_climate_band_weight(midlatitude: f32) -> f32 {
+    let [climate, synoptic, local] = [0, 1, 2].map(|band: usize| {
+        let band = WIND_BANDS[band];
+        band.variance_fraction + band.midlatitude_variance_transfer * midlatitude
+    });
+    let given_up = (1.0 - SEA_SYNOPTIC_WIND_SHARE * SEA_SYNOPTIC_WIND_SHARE) * synoptic + local;
+    libm::sqrtf(1.0 + given_up / (CLIMATE_BAND_RELATIVE_ENERGY * climate))
 }
 
 fn noise_time_coordinate_interpolated(

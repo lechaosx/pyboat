@@ -60,9 +60,9 @@ pub use terrain_cache::{TerrainCache, TerrainCacheFrame};
 
 use game::{
     CloudFieldTimeCoordinates, NoiseTime, OCEAN_WAVE_BAND_COUNT, OCEAN_WAVE_DIRECTIONS,
-    OceanWaveMode, SeaComponents, WorldEnvironment, cloud_field_time_coordinates_interpolated,
-    dinghy_parameters, procedural_match_environment, procedural_world_environment,
-    procedural_world_environment_interpolated, sailor_targets,
+    OceanWaveForcing, OceanWaveMode, SeaComponents, WorldEnvironment,
+    cloud_field_time_coordinates_interpolated, dinghy_parameters, procedural_match_environment,
+    procedural_world_environment, procedural_world_environment_interpolated, sailor_targets,
 };
 use protocol::{BoatSnapshot, ClientMessage, ServerMessage};
 use rapier2d_f64::glamx::Vec2 as Vector;
@@ -1464,16 +1464,22 @@ fn cubic_vector_correction(
     (PhysicsVector::new(x, y), PhysicsVector::new(vx, vy))
 }
 
-/// The surface water's orbital displacement at the view centre, which the
-/// short-wave tiles ride: the whole sea's there, swell included, as the
-/// boats' orbital velocity takes it.
-pub fn view_orbital_displacement_m(
+/// The sea at the view centre: what raises it, and the surface water's orbital
+/// displacement, which the short-wave tiles ride: the whole sea's there, swell
+/// included, as the boats' orbital velocity takes it.
+#[derive(Clone, Copy, Debug)]
+pub struct ViewSea {
+    pub forcing: OceanWaveForcing,
+    pub orbital_displacement_m: [f64; 2],
+}
+
+pub fn view_sea(
     world_geometry: WorldGeometry,
     match_seed: u64,
     world_tick: u64,
     world_tick_fraction: f32,
     camera_m: [f32; 2],
-) -> [f64; 2] {
+) -> ViewSea {
     let centre = Vector::new(camera_m[0], camera_m[1]);
     let environment = procedural_world_environment_interpolated(
         world_geometry,
@@ -1482,15 +1488,18 @@ pub fn view_orbital_displacement_m(
         world_tick_fraction,
         centre,
     );
-    game::sea_orbital_displacement_m(
-        world_geometry,
-        match_seed,
-        world_tick,
-        world_tick_fraction,
-        centre,
-        &environment.sea,
-    )
-    .to_array()
+    ViewSea {
+        forcing: environment.wave_forcing,
+        orbital_displacement_m: game::sea_orbital_displacement_m(
+            world_geometry,
+            match_seed,
+            world_tick,
+            world_tick_fraction,
+            centre,
+            &environment.sea,
+        )
+        .to_array(),
+    }
 }
 
 #[cfg(test)]

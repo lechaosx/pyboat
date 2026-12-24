@@ -956,13 +956,20 @@ pub fn playground_scene_uniforms(
         Vector::new(camera_x_m, camera_y_m),
     )
     .low_wind_velocity_m_s;
+    let sea = crate::view_sea(
+        geometry,
+        match_seed,
+        tick,
+        tick_fraction,
+        [camera_x_m, camera_y_m],
+    );
     let grids = field_grids(
         geometry,
         world_time_seconds,
         [camera_x_m, camera_y_m],
         view_size_m,
         view_cloud_motion_m,
-        wind_m_s.length(),
+        sea.forcing.surface_wind_velocity_m_s.length(),
         FieldGridTuning {
             landform_shadow_reach_m,
         },
@@ -1007,13 +1014,7 @@ pub fn playground_scene_uniforms(
         pixel_footprint_m,
         wind_m_s.into(),
         wave_tile_layers,
-        crate::view_orbital_displacement_m(
-            geometry,
-            match_seed,
-            tick,
-            tick_fraction,
-            [camera_x_m, camera_y_m],
-        ),
+        &sea,
     );
     let uniforms = SceneUniforms {
         camera_and_view_m: [camera_x_m, camera_y_m, view_size_m[0], view_size_m[1]],
@@ -2426,13 +2427,20 @@ impl Renderer {
             self.cloud_motion.upper_offset_m[0] as f32,
             self.cloud_motion.upper_offset_m[1] as f32,
         ];
+        let sea = crate::view_sea(
+            world_geometry,
+            match_seed,
+            tick,
+            tick_fraction,
+            canonical_camera_m,
+        );
         let field_grids = field_grids(
             world_geometry,
             world_time_seconds,
             canonical_camera_m,
             [view_width_m, view_height_m],
             view_cloud_motion_m,
-            view_cloud_state.low_wind_velocity_m_s.length(),
+            sea.forcing.surface_wind_velocity_m_s.length(),
             FieldGridTuning::PRODUCTION,
             &mut self.field_grid_history,
         );
@@ -2507,13 +2515,7 @@ impl Renderer {
             pixel_footprint_m,
             view_cloud_state.low_wind_velocity_m_s.into(),
             self.graphics.detail.waves.wave_tile_layers(),
-            crate::view_orbital_displacement_m(
-                world_geometry,
-                match_seed,
-                tick,
-                tick_fraction,
-                canonical_camera_m,
-            ),
+            &sea,
         );
         self.wave_tiles.write(&self.queue, &wave_tiles);
         self.queue.write_buffer(

@@ -36,10 +36,11 @@ pub const ENVIRONMENT_FIELD_TEXTURE_TEXELS: u32 =
 /// fivefold amplified, which softens low cloud in dim, wide views against the
 /// direct reference.
 const CLOUD_WEATHER_FIELD_SPACING_M: f64 = 960.0 / 8.0;
-/// The scene's six layers and its layer of surface gusts and the deck's rain,
-/// then the cumulus and deck drivers and the ground-sky bounce conditions on
-/// the cloud weather grid. Keep synchronized with environment-fields.wgsl.
-pub const ENVIRONMENT_FIELD_LAYERS: u32 = 10;
+/// The scene's six layers, its layer of surface gusts and the deck's rain and
+/// its sea layer, then the cumulus and deck drivers and the ground-sky bounce
+/// conditions on the cloud weather grid. Keep synchronized with
+/// environment-fields.wgsl.
+pub const ENVIRONMENT_FIELD_LAYERS: u32 = 11;
 /// The finest stored octaves are the 960 m local pressure band and 512 m water
 /// vapour. Eight or more texels per wavelength keep bilinear error below 8% of
 /// that octave's amplitude, about 0.3% of the water-vapour field.
@@ -305,7 +306,7 @@ pub fn field_grids(
     camera_m: [f32; 2],
     view_size_m: [f32; 2],
     view_cloud_motion_m: [f32; 4],
-    surface_wind_speed_m_s: f32,
+    sea_wind_speed_m_s: f32,
     tuning: FieldGridTuning,
     history: &mut FieldGridHistory,
 ) -> FieldGrids {
@@ -508,7 +509,7 @@ pub fn field_grids(
     );
     let wave_bands = wave_grid_bands(
         f64::from(wave.uniforms[2].max(wave.uniforms[3])),
-        surface_wind_speed_m_s,
+        sea_wind_speed_m_s,
     );
     if wave_bands == 0 {
         wave.texels = [0; 2];
@@ -551,7 +552,7 @@ pub fn field_grids(
 
 /// The bands the wave grid holds at `spacing_m`: none while the window of the
 /// sea under the view centre's wind starts above them.
-fn wave_grid_bands(spacing_m: f64, surface_wind_speed_m_s: f32) -> u32 {
+fn wave_grid_bands(spacing_m: f64, sea_wind_speed_m_s: f32) -> u32 {
     let bands_per_octave = OCEAN_WAVE_BANDS_PER_OCTAVE as f64;
     // Band b's shortest wave is the table's longest over 2^((b + 1) / bands per octave).
     let bands = (bands_per_octave
@@ -564,7 +565,7 @@ fn wave_grid_bands(spacing_m: f64, surface_wind_speed_m_s: f32) -> u32 {
     let highest_held_wavenumber_per_m =
         TAU / OCEAN_WAVE_LONGEST_M * 2.0_f64.powf(bands / bands_per_octave);
     let window_start_per_m = OCEAN_GAMEPLAY_WINDOW[0]
-        * game::wind_sea(f64::from(surface_wind_speed_m_s)).peak_wavenumber_per_m;
+        * game::wind_sea(f64::from(sea_wind_speed_m_s)).peak_wavenumber_per_m;
     if window_start_per_m < highest_held_wavenumber_per_m {
         bands as u32
     } else {

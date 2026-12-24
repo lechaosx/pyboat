@@ -1,10 +1,10 @@
 // Environment noise evaluated once per frame on the lattice in
 // `scene.environment_field_grid_m`: the first texel centre relative to the
 // camera, then the texel spacing. `scene.environment_field_texels.xy` counts
-// the texels written this frame; lookups clamp to them. A further layer
-// holds the surface gusts' velocity on the same lattice, which only water
-// reads. It is stored whole, weather terms included, because evaluating it per
-// pixel lowers the illumination pass's occupancy.
+// the texels written this frame; lookups clamp to them. Two further layers
+// hold the surface gusts' velocity and the wind that raises the sea on the same
+// lattice. The gusts are stored whole, weather terms included, because
+// evaluating them per pixel lowers the illumination pass's occupancy.
 // Three later layers hold the cumulus and deck drivers and the ground-sky
 // bounce conditions on the cloud weather lattice, which
 // `scene.cloud_weather_grid_m` places the same way. Layers are rgba32float
@@ -19,9 +19,10 @@ var environment_fields: texture_2d_array<f32>;
 const ENVIRONMENT_FIELD_LAYERS: u32 = 6u;
 // The gusts' velocity, then the deck's rain index.
 const SURFACE_GUST_FIELD: u32 = 6u;
-const CUMULUS_DRIVER_FIELD: u32 = 7u;
-const DECK_DRIVER_FIELD: u32 = 8u;
-const GROUND_BOUNCE_FIELD: u32 = 9u;
+const SEA_FIELD: u32 = 7u;
+const CUMULUS_DRIVER_FIELD: u32 = 8u;
+const DECK_DRIVER_FIELD: u32 = 9u;
+const GROUND_BOUNCE_FIELD: u32 = 10u;
 
 struct EnvironmentFieldSample {
     atmosphere: AtmosphereNoiseSample,
@@ -94,9 +95,9 @@ fn environment_field_sample_from_layers(
     return EnvironmentFieldSample(
         AtmosphereNoiseSample(
             // The stored pressure omits the potential, the Hessian, the
-            // surface-gust band and the climate band's share, which only the
-            // stored wind gradient and deck and diagnostics read, through
-            // direct evaluation.
+            // surface-gust band and the climate and 3.2 km bands' shares, which
+            // only the stored wind gradient, deck and sea wind and diagnostics
+            // read, through direct evaluation.
             PressureFieldSample(
                 0.0,
                 layers[0].yz,
@@ -106,6 +107,7 @@ fn environment_field_sample_from_layers(
                 layers[0].x,
                 vec2<f32>(0.0),
                 vec3<f32>(0.0),
+                vec2<f32>(0.0),
             ),
             TerrainNoiseSample(layers[2].x, layers[2].yz),
             layers[2].w,
@@ -195,6 +197,15 @@ fn deck_rain_index_from_environment_fields(position_m: vec2<f32>) -> f32 {
         scene.environment_field_texels,
     );
     return environment_field_layer(lookup.texel, lookup.weight, SURFACE_GUST_FIELD).z;
+}
+
+fn sea_wind_m_s_from_environment_fields(position_m: vec2<f32>) -> vec2<f32> {
+    let lookup = environment_field_lookup(
+        position_m,
+        scene.environment_field_grid_m,
+        scene.environment_field_texels,
+    );
+    return environment_field_layer(lookup.texel, lookup.weight, SEA_FIELD).xy;
 }
 
 fn cloud_weather_lookup(position_m: vec2<f32>) -> EnvironmentFieldLookup {

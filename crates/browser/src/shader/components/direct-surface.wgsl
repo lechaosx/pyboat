@@ -74,3 +74,10 @@ fn deck_rain_index(position_m: vec2<f32>, atmosphere: SurfaceAtmosphereSample) -
         climate_air_temperature_gradient_at(position_m, atmosphere.climate),
     ).z;
 }
+
+fn sea_wind_m_s(position_m: vec2<f32>) -> vec2<f32> {
+    return sea_wind_m_s_from_pressure(
+        position_m,
+        procedural_pressure_sample_without_surface_gust(position_m),
+    );
+}

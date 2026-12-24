@@ -17,12 +17,9 @@ use browser::{
     LANDFORM_HORIZON_LAYER, NAMED_PLACES, OCCLUDER_FIELD_LAYERS, OCCLUDER_FIELD_TEXELS,
     OCCLUDER_FIELD_TEXTURE_LAYERS, OCEAN_WAVE_BAND_ROTATION_ROWS, PLACE_QUANTITIES,
     PlaceConditions, PlaceView, SETTLED_ADAPTATION_SECONDS, SURFACE_HEIGHT_CLEAR,
-    SURFACE_HEIGHT_FORMAT, ScenePicture, TerrainCache, TerrainCacheFrame, TerrainCachePass,
-    TerrainDepth, WAVE_GRID_LAYER, WaveTileUniforms, WaveTiles, baked_surface_sizes, boat_scene,
-    cloud_noise_time_uniforms, describe_place, exposure_target, field_grids, find_place,
+    SURFACE_HEIGHT_FORMAT, ScenePicture, TerrainCache, TerrainCacheFrame, TerrainCachePass, TerrainDepth, WAVE_GRID_LAYER, WaveTileUniforms, WaveTiles, baked_surface_sizes, boat_scene, ViewSea, cloud_noise_time_uniforms, describe_place, exposure_target, field_grids, find_place,
     noise_time_uniform, ocean_wave_uniforms, sample_view_cloud_state, seasonal_phase_factors,
-    surface_height_texture, view_orbital_displacement_m, view_width_m, visual_pixel_footprint_m,
-    wave_tile_uniforms,
+    surface_height_texture, view_sea, view_width_m, visual_pixel_footprint_m, wave_tile_uniforms,
 };
 use bytemuck::{Pod, Zeroable};
 use game::{
@@ -3403,8 +3400,16 @@ fn capture_surface_wind_m_s(world_geometry: WorldGeometry, options: &Options) ->
     .low_wind_velocity_m_s
 }
 
-/// The wave tiles of the capture's view, under the sustained surface wind at
-/// its centre.
+fn capture_view_sea(world_geometry: WorldGeometry, options: &Options) -> ViewSea {
+    let camera_m = world_geometry
+        .wrap_position_m([f64::from(options.camera_x_m), f64::from(options.camera_y_m)])
+        .map(|v| v as f32);
+    let (tick, tick_fraction) = split_tick_seconds(options.world_time_seconds);
+    view_sea(world_geometry, options.seed, tick, tick_fraction, camera_m)
+}
+
+/// The wave tiles of the capture's view, under the sustained surface wind and
+/// over the sea at its centre.
 fn capture_wave_tile_uniforms(options: &Options) -> Result<WaveTileUniforms, String> {
     let world_geometry = WorldGeometry::new(
         f64::from(options.world_width_m),
@@ -3436,7 +3441,7 @@ fn capture_wave_tile_uniforms(options: &Options) -> Result<WaveTileUniforms, Str
             .quality
             .unwrap_or(options.detail.waves)
             .wave_tile_layers(),
-        view_orbital_displacement_m(world_geometry, options.seed, tick, tick_fraction, camera_m),
+        &capture_view_sea(world_geometry, options),
     ))
 }
 
@@ -3480,7 +3485,10 @@ fn capture_field_grids(options: &Options) -> Result<FieldGrids, String> {
             options.view_height_m,
         ],
         view_cloud_motion_m(options),
-        capture_surface_wind_m_s(world_geometry, options).length(),
+        capture_view_sea(world_geometry, options)
+            .forcing
+            .surface_wind_velocity_m_s
+            .length(),
         FieldGridTuning {
             landform_shadow_reach_m: options.landform_lighting[2],
         },

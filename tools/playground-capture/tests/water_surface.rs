@@ -16,12 +16,11 @@ use game::{procedural_weather, rain_rate_mm_h};
 use rapier2d_f64::glamx::Vec2 as Vector;
 use simulation::{TICKS_PER_SECOND, WorldGeometry};
 
-/// Open ocean, the bench's open-ocean view centre, at the capture's default
-/// world time.
-const OPEN_OCEAN_M: [f64; 2] = [-14_900.0, -5_330.0];
-const OPEN_OCEAN_WORLD_TIME_SECONDS: f64 = 37.0;
-/// Open ocean where gusts blow at that time.
-const GUSTY_OPEN_OCEAN_M: [f64; 2] = [-12_000.0, -21_000.0];
+/// Open ocean where the sea's wind and the local wind blow alike: Cox and Munk
+/// measured slopes of a sea raised by the wind over it, so elsewhere the mean
+/// glint departs from theirs.
+const OPEN_OCEAN_M: [f64; 2] = [-8_590.0, 15_800.0];
+const OPEN_OCEAN_WORLD_TIME_SECONDS: f64 = 4_151_360.0;
 /// Water's refractive index, written out here so the oracle shares no code
 /// with the shader.
 const WATER_REFRACTIVE_INDEX: f64 = 1.34;
@@ -292,8 +291,9 @@ fn gusts_roughen_the_glint() {
         view_height_m: 240.0,
         camera_height_m: f64::from(DroneCamera::PRODUCTION_HEIGHT_M),
         sun_degrees: 60.0,
-        camera_m: GUSTY_OPEN_OCEAN_M,
-        world_time_seconds: OPEN_OCEAN_WORLD_TIME_SECONDS,
+        // Open ocean where gusts blow over a sea that agrees with the wind.
+        camera_m: [19_380.0, -6_400.0],
+        world_time_seconds: 3_946_600.0,
     };
     let pixels = view.capture("high");
     let sun = view.sun_direction();
@@ -350,10 +350,11 @@ fn gusts_roughen_the_glint() {
 /// follows it at the game's rain rate under each pixel.
 #[test]
 fn rain_roughens_the_glint() {
+    // Here the sea's wind and the local wind agree.
     let start = PlaceView {
-        center_m: Vector::new(-17_750.0, -27_300.0),
+        center_m: Vector::new(-13_480.0, -20_200.0),
         height_m: 240.0,
-        world_time_seconds: 100_837.0,
+        world_time_seconds: 1_135_360.0,
     };
     let rainy = find_place(
         0x5eed,
@@ -426,15 +427,10 @@ fn rain_roughens_the_glint() {
 /// The scene reads the gusts over water from the environment grid as direct
 /// evaluation computes them: lit by the Sun alone at the gusty view, grid
 /// water's mean luminance matches direct water's within 3%. The grid's
-/// bilinear reconstruction and cell means leave 1.3%; a grid without gusts
-/// leaves 6.5%.
+/// bilinear reconstruction and cell means leave 0.4%; a grid without gusts
+/// leaves 7%.
 #[test]
 fn grid_water_takes_the_gusts_direct_evaluation_takes() {
-    let (camera_x, camera_y) = (
-        GUSTY_OPEN_OCEAN_M[0].to_string(),
-        GUSTY_OPEN_OCEAN_M[1].to_string(),
-    );
-    let world_time = OPEN_OCEAN_WORLD_TIME_SECONDS.to_string();
     let mean_light = |diagnostic| {
         let rgba = capture_rgba(
             &format!("gusty-{diagnostic}"),
@@ -446,13 +442,13 @@ fn grid_water_takes_the_gusts_direct_evaluation_takes() {
                 "--height",
                 "300",
                 "--camera-x",
-                &camera_x,
+                "-14010",
                 "--camera-y",
-                &camera_y,
+                "-13600",
                 "--view-height",
                 "240",
                 "--world-time",
-                &world_time,
+                "2787680",
                 "--cloud-shadows",
                 "0",
                 "--light-contributions",

@@ -1,6 +1,7 @@
 struct OceanForcingSample {
     water_depth_m: f32,
-    surface_wind_m_s: vec2<f32>,
+    // The wind that raises the sea, slower than the surface wind.
+    sea_wind_m_s: vec2<f32>,
     sea: WindSea,
 }
 
@@ -11,14 +12,11 @@ fn ocean_forcing_from_surface(
     surface_tide: SurfaceTideSample,
 ) -> OceanForcingSample {
     let tide_height_m = ocean_tide_height_sample(atmosphere, surface_tide).value;
-    let surface_wind_m_s = resolved_surface_wind_m_s_from_pressure(
-        position_m,
-        atmosphere.pressure,
-    );
+    let wind_m_s = sea_wind_m_s(position_m);
     return OceanForcingSample(
         max(tide_height_m - terrain_elevation_m, 0.0),
-        surface_wind_m_s,
-        wind_sea(length(surface_wind_m_s)),
+        wind_m_s,
+        wind_sea(length(wind_m_s)),
     );
 }
 
@@ -51,9 +49,7 @@ fn wind_sea(surface_speed_m_s: f32) -> WindSea {
     );
 }
 
-// The wind sea's significant wave height over water `depth_m` deep, of the
-// sustained resolved winds: wave energy responds to sustained resolved flow,
-// not an instantaneous 256 m surface gust.
+// The wind sea's significant wave height over water `depth_m` deep.
 fn wind_sea_height_m(sea: WindSea, depth_m: f32) -> f32 {
     return depth_limited_height_m(4.0 * sqrt(sea.variance_m2), depth_m);
 }
@@ -295,8 +291,11 @@ fn physical_water_wave_sample_from_surface(
         tide,
     );
     sampled_wave_forcing = forcing;
-    // The wind sets the slope statistics of waves too fine to show.
-    sample.surface_wind_m_s = forcing.surface_wind_m_s;
+    // The local wind sets the slope statistics of waves too fine to show.
+    sample.surface_wind_m_s = resolved_surface_wind_m_s_from_pressure(
+        position_m,
+        atmosphere.pressure,
+    );
     if material_feature_visibility().y <= 0.0 {
         return sample;
     }
@@ -309,7 +308,7 @@ fn physical_water_wave_sample_from_surface(
         return sample;
     }
 
-    let surface_wind = forcing.surface_wind_m_s;
+    let sea_wind = forcing.sea_wind_m_s;
     let sea = forcing.sea;
     let depth_scale = significant_height_m / max(4.0 * sqrt(sea.variance_m2), 1.0e-6);
     let relative_m = camera_relative_position_m(position_m);
@@ -337,7 +336,7 @@ fn physical_water_wave_sample_from_surface(
     // over the whole window, so it holds as the footprint drops bands.
     var weighted_wavenumber = 0.0;
     var window_variance = 0.0;
-    let wind_angle = atan2(surface_wind.y, surface_wind.x);
+    let wind_angle = atan2(sea_wind.y, sea_wind.x);
     let first_band = wind_sea_first_band(sea);
     for (var visited = 0u; visited < WAVE_VISITED_BANDS; visited++) {
         let band = first_band + i32(visited);
@@ -714,6 +713,18 @@ fn stirred_fine_sediment_g_m3(availability: f32, orbital_speed_m_s: f32, depth_m
     );
 }
 
+// What wave modes of slope variance `modes_variance`, in a sea raised by
+// `sea_speed_m_s`, leave of Cox and Munk's total at `wind_speed_m_s` for the
+// short waves. In a lull or a lee the modes may alone hold more than that
+// total, yet the wind there still raises short waves: they then get the share
+// of their total that the modes leave of the total at the sea's own wind.
+fn short_wave_slope_budget(wind_speed_m_s: f32, sea_speed_m_s: f32, modes_variance: f32) -> f32 {
+    let total = cox_munk_slope_variance(wind_speed_m_s);
+    let raised = cox_munk_slope_variance(sea_speed_m_s);
+    let share = min((total.x + total.y) / (raised.x + raised.y), 1.0);
+    return total.x + total.y - share * modes_variance;
+}
+
 // The slope variance of each octave the wave tiles draw, then that of the
 // octaves no layer resolves, as `decorative_water_normal_sample` shares Cox
 // and Munk's total among them.
@@ -809,9 +820,9 @@ fn water_surface_wind_m_s(position_m: vec2<f32>, resolved_m_s: vec2<f32>) -> vec
 // slope leaves beyond the resolved slopes', and always at least the short
 // waves' share. Cox and Munk's total takes the gusting wind and the resolved
 // slopes the sustained wind, so a gust's roughness is unresolved. While the
-// resolved modes hold no more slope variance than Cox and Munk's total less
-// that share, the mean squared slope is theirs at every zoom and graphics
-// tier. Compromises: beyond that, the surface is rougher than theirs by the
+// wind that raised the sea is no stronger than the local one, and the resolved
+// modes hold no more slope variance than Cox and Munk's total less that share,
+// the mean squared slope is theirs at every zoom and graphics tier. Compromises: beyond that, the surface is rougher than theirs by the
 // modes' excess, alike on every tier; the unresolved slopes split between the
 // axes along and across the wind as the positive part of the remainder does,
 // so where resolved slopes overfill one axis while leaving the short waves'
@@ -838,13 +849,16 @@ fn visual_water_slopes_from_surface(
         tide,
     );
     let sustained_speed_m_s = length(waves.surface_wind_m_s);
-    let sustained = cox_munk_slope_variance(sustained_speed_m_s);
     // The wave sample leaves its forcing in `sampled_wave_forcing`.
     let decorative = decorative_water_normal_sample(
         position_m,
         sustained_speed_m_s,
         wave_peak_wavelength_m(sampled_wave_forcing.sea),
-        sustained.x + sustained.y - waves.slope_covariance.x - waves.slope_covariance.y,
+        short_wave_slope_budget(
+            sustained_speed_m_s,
+            length(sampled_wave_forcing.sea_wind_m_s),
+            waves.slope_covariance.x + waves.slope_covariance.y,
+        ),
     );
     let resolved_covariance = waves.slope_covariance + decorative.slope_covariance;
     let wind_m_s = water_surface_wind_m_s(position_m, waves.surface_wind_m_s);

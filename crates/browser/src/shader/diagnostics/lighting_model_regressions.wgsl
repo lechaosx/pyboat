@@ -257,12 +257,7 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
         ) / sin(sun);
         let wind = water_surface_wind_m_s(
             position_m,
-            ocean_forcing_from_surface(
-                position_m,
-                surface.elevation_m,
-                initialized.atmosphere,
-                surface_tide_sample,
-            ).surface_wind_m_s,
+            resolved_surface_wind_m_s_from_pressure(position_m, initialized.atmosphere.pressure),
         );
         let speed = length(wind);
         return vec4<f32>(

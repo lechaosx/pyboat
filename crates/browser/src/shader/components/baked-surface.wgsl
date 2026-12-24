@@ -40,6 +40,11 @@ fn deck_rain_index(position_m: vec2<f32>, atmosphere: SurfaceAtmosphereSample) -
     return deck_rain_index_from_environment_fields(position_m);
 }
 
+// The wind that raises the sea, from the same grid.
+fn sea_wind_m_s(position_m: vec2<f32>) -> vec2<f32> {
+    return sea_wind_m_s_from_environment_fields(position_m);
+}
+
 struct BakedSurfaceCell {
     valid: bool,
     lower: vec2<u32>,
