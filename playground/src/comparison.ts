@@ -1,48 +1,11 @@
 import type { State } from "./panel";
 import { defaultPreset, describe, presets, serialize, type Settings, type Shape } from "./controller-settings";
 import type { DrivingBoat } from "./boat";
-import type { SampleReply, SampleRequest } from "./sampler-worker";
+import type { Conditions, SampleReply, SampleRequest } from "./sampler-worker";
+import { read, sails, StickMaps, type Push } from "./stick-maps";
 
 const colours = ["#d5b47b", "#86bfe6"] as const;
 const replaySamples = 97;
-// `sample_stick_map` covers every push of the stick on a square this many
-// samples wide, ahead at the top and to port on the left.
-const mapWidth = 129;
-const arrows: Record<string, readonly [right: number, down: number]> = {
-  ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0],
-};
-// How far an arrow key moves on a map; 16 presses reach a full push.
-const arrowCells = 4;
-
-const sails: Record<Shape, Array<[id: string, name: string]>> = {
-  Dinghy: [["main", "Sail"]],
-  Brig: [["fore_yard", "Fore yard"], ["main_yard", "Main yard"], ["jib", "Jib"], ["spanker", "Spanker"]],
-};
-// The order of the values `sample_stick_map` gives for each push.
-const mapFields: Record<Shape, string[]> = {
-  Dinghy: ["target_deg", "motor_deg", "load_pose_deg", "canvas"].map((field) => `main_${field}`),
-  Brig: sails.Brig.flatMap(([sail]) => ["target_deg", "load_pose_deg", "canvas"].map((field) => `${sail}_${field}`)),
-};
-for (const own of Object.values(mapFields)) {
-  own.unshift(
-    "sail_forward_n", "sail_lateral_n", "sail_yaw_nm",
-    "total_forward_n", "total_lateral_n", "total_yaw_nm",
-    "rudder_target_deg", "rudder_load_pose_deg",
-  );
-}
-
-type Metric = { field: string; name: string; unit: string; scale: number };
-function metrics(shape: Shape): Metric[] {
-  return [
-    ...sails[shape].map(([sail, name]) => ({ field: `${sail}_canvas`, name: `${name} open`, unit: "%", scale: 100 })),
-    { field: "total_yaw_nm", name: "Turning force", unit: "N·m", scale: 1 },
-    { field: "total_forward_n", name: "Forward force", unit: "N", scale: 1 },
-    { field: "total_lateral_n", name: "Sideways force", unit: "N", scale: 1 },
-    ...sails[shape].map(([sail, name]) => ({ field: `${sail}_target_deg`, name: `${name} angle`, unit: "°", scale: 1 })),
-    { field: "rudder_target_deg", name: "Rudder angle", unit: "°", scale: 1 },
-  ];
-}
-
 type Trace = { name: string; unit: string; scale: number };
 function traces(shape: Shape): Trace[] {
   return [
@@ -56,33 +19,24 @@ function traces(shape: Shape): Trace[] {
   ];
 }
 
-function read(value: number, unit: string): string {
-  if (!Number.isFinite(value)) return "let go";
-  const digits = Math.abs(value) < 10 && unit !== "%" ? 1 : 0;
-  return `${value.toLocaleString("en", { maximumFractionDigits: digits, signDisplay: "negative" }).replace("-", "−")} ${unit}`;
-}
-
-type Rgb = readonly [number, number, number];
-const oneSided: readonly Rgb[] = [[16, 30, 42], [70, 80, 72], [213, 180, 123]];
-const twoSided: readonly Rgb[] = [[134, 191, 230], [52, 92, 122], [16, 30, 42], [122, 96, 56], [230, 200, 152]];
-const letGo: Rgb = [66, 48, 74];
-
-function colour(stops: readonly Rgb[], fraction: number): Rgb {
-  const position = Math.min(1, Math.max(0, fraction)) * (stops.length - 1);
-  const index = Math.min(stops.length - 2, Math.floor(position));
-  const [from, to] = [stops[index]!, stops[index + 1]!];
-  const mix = (channel: 0 | 1 | 2) => from[channel] + (to[channel] - from[channel]) * (position - index);
-  return [mix(0), mix(1), mix(2)];
-}
-
-const views = ["sail", "replay", "forces"] as const;
+const views = ["sail", "replay"] as const;
 type View = typeof views[number];
 // Which conditions each view asks for.
 const conditions: Record<View, string[]> = {
-  sail: ["course", "restart"],
+  sail: ["course", "restart", "conditions"],
   replay: ["input", "bearing", "wind", "speed"],
-  forces: ["metric", "bearing", "wind", "speed"],
 };
+const byHand = ["bearing", "wind", "speed"];
+// Conditions that follow the boats are sampled again no sooner than this.
+const samplePauseMs = 250;
+
+/** In words: "8 m/s from 40° to port, at 1.5 m/s". */
+function describeConditions({ windFromDegrees, windMS, speedMS }: Conditions): string {
+  const side = windFromDegrees > 0 ? " to port" : " to starboard";
+  const from = windFromDegrees === 0 ? "ahead" : Math.abs(windFromDegrees) === 180 ? "astern" : `${Math.abs(windFromDegrees)}°${side}`;
+  return `wind ${windMS} m/s from ${from}, boat ${describeSpeed(speedMS)}`;
+}
+const describeSpeed = (speedMS: number): string => `${Math.abs(speedMS)} m/s${speedMS < 0 ? " astern" : ""}`;
 
 // A track gets a point every 15 ticks and remembers about 2.5 minutes.
 const trackTicks = 15;
@@ -91,8 +45,8 @@ type Point = [x: number, y: number];
 const hullOutline = "M-.5-.09C-.36-.15-.22-.18-.06-.18.14-.18.3-.1.5 0 .3.1.14.18-.06.18-.22.18-.36.15-.5.09Z";
 
 /**
- * Two ways of steering side by side: two boats on one set of controls, the same
- * input in still water, or their forces for every push.
+ * Two ways of steering side by side: two boats on one set of controls with what
+ * each way makes of every push of the stick, or the same input in still water.
  */
 export class Comparison {
   /** Called when the comparison has closed. */
@@ -107,29 +61,34 @@ export class Comparison {
   private trackedTick = 0;
   private lost = false;
   private readonly sides: [HTMLSelectElement, HTMLSelectElement];
-  private readonly metric: HTMLSelectElement;
   private readonly results: HTMLElement;
+  private readonly mapsPanel: HTMLDetailsElement;
+  private readonly maps: StickMaps;
+  private mapped = "";
+  private mapsDueMs = 0;
   private readonly message: HTMLElement;
   private view: View = "sail";
   private shape: Shape | undefined;
   private worker: Worker | undefined;
   private request = 0;
   private sampled = "";
-  private values: Array<Float32Array | Float64Array> = [];
+  private busy = false;
 
   constructor(boat: DrivingBoat, state: State) {
     this.boat = boat;
     this.state = state;
     this.sides = [this.find("#compare-a"), this.find("#compare-b")];
-    this.metric = this.find("#compare-metric");
+    this.mapsPanel = this.find("#stick-maps");
+    this.maps = new StickMaps(this.find("#stick-maps-grid"), this.find("#stick-maps-hint"));
     this.results = this.find("#compare-results");
     this.message = this.find("#compare-message");
-    for (const select of this.drawer.querySelectorAll("select")) {
+    for (const select of this.drawer.querySelectorAll(".sides select, .conditions :is(select, input)")) {
       select.addEventListener("change", () => {
-        if (select === this.metric) this.draw();
+        if (this.view === "sail" && ["compare-conditions", ...byHand.map((name) => `compare-${name}`)].includes(select.id)) this.showConditions();
         else this.sample();
       });
     }
+    for (const slider of this.drawer.querySelectorAll(".conditions input")) slider.addEventListener("input", () => this.showConditions());
     this.find("#compare-restart").addEventListener("click", () => this.sample());
     this.tracks.querySelector("path")!.setAttribute("d", hullOutline);
     for (const button of this.drawer.querySelectorAll<HTMLButtonElement>(".segments button")) {
@@ -155,7 +114,8 @@ export class Comparison {
 
   private asked(): View | undefined {
     const asked = new URLSearchParams(location.search).get("compare");
-    return views.find((view) => view === asked);
+    // Links made when the forces had a view of their own.
+    return asked === "forces" ? "sail" : views.find((view) => view === asked);
   }
 
   private showAsked(): void {
@@ -180,18 +140,32 @@ export class Comparison {
   private show(view: View): void {
     if (view !== "sail") this.stopSailing();
     this.view = view;
+    // An answer still on its way is for the other view.
+    this.request += 1;
+    this.busy = false;
+    this.mapped = "";
     this.drawer.hidden = false;
     for (const button of this.drawer.querySelectorAll<HTMLButtonElement>(".segments button")) {
       button.setAttribute("aria-pressed", String(button.value === view));
     }
-    for (const name of new Set(Object.values(conditions).flat())) {
-      const control = this.find(`#compare-${name}`);
-      (control.closest("label") ?? control).hidden = !conditions[view].includes(name);
-    }
+    this.mapsPanel.hidden = view !== "sail";
+    this.showConditions();
     this.message.textContent = "";
     this.results.replaceChildren();
     this.sampled = "";
     this.follow();
+  }
+
+  private showConditions(): void {
+    const set = this.find<HTMLSelectElement>("#compare-conditions").value === "set";
+    const shown = [...conditions[this.view], ...(this.view === "sail" && set ? byHand : [])];
+    for (const name of new Set(Object.values(conditions).flat())) {
+      const control = this.find(`#compare-${name}`);
+      (control.closest("label") ?? control).hidden = !shown.includes(name);
+    }
+    const { windMS, speedMS } = this.setConditions();
+    this.find("output[for=compare-wind]").textContent = `${windMS} m/s`;
+    this.find("output[for=compare-speed]").textContent = describeSpeed(speedMS);
   }
 
   private hide(): void {
@@ -279,7 +253,36 @@ export class Comparison {
       return;
     }
     if (this.controllers().join() !== this.sampled) this.sample();
-    if (this.view === "sail") this.readBoth();
+    if (this.view === "sail") {
+      this.readBoth();
+      if (this.mapsPanel.open) this.mapPushes();
+    }
+  }
+
+  /** Keeps the maps up with the steering, the wind and both boats. */
+  private mapPushes(): void {
+    const { driver, rival } = this.boat;
+    if (!driver || !rival) return;
+    this.maps.follow([driver, rival].map((boat) => {
+      const state = boat.state();
+      return [state[5]!, state[6]!] as const;
+    }) as [Push, Push]);
+    const nowMs = performance.now();
+    if (this.busy || nowMs < this.mapsDueMs) return;
+    const set = this.find<HTMLSelectElement>("#compare-conditions").value === "set";
+    const now = set ? [this.setConditions(), this.setConditions()] : [this.boat.conditions(driver), this.boat.conditions(rival)];
+    const controllers = this.controllers();
+    const mapped = JSON.stringify([controllers, now]);
+    if (mapped === this.mapped) return;
+    this.mapped = mapped;
+    this.mapsDueMs = nowMs + samplePauseMs;
+    this.find("#stick-maps-conditions").textContent = set ? `Both: ${describeConditions(now[0]!)}` : now.map((side, index) => `${"AB"[index]}: ${describeConditions(side)}`).join(" · ");
+    this.ask({ controllers, conditions: now });
+  }
+
+  private setConditions(): Conditions {
+    const number = (name: string) => Number(this.find<HTMLSelectElement | HTMLInputElement>(`#compare-${name}`).value);
+    return { windFromDegrees: number("bearing"), windMS: number("wind"), speedMS: number("speed") };
   }
 
   private offer(shape: Shape): void {
@@ -292,7 +295,6 @@ export class Comparison {
       );
       select.value = side === 0 ? defaultPreset[shape] : ids.find((id) => id !== defaultPreset[shape])!;
     }
-    this.metric.replaceChildren(...metrics(shape).map(({ field, name }) => new Option(name, field)));
   }
 
   private find<T extends HTMLElement>(selector: string): T {
@@ -312,7 +314,6 @@ export class Comparison {
     const controllers = this.controllers();
     this.sampled = controllers.join();
     const shape = this.shape!;
-    const number = (selector: string) => Number(this.find<HTMLSelectElement>(selector).value);
     for (const side of [0, 1] as const) {
       this.find(`#compare-${"ab"[side]}-hint`).textContent = describe(shape, this.settings(side));
     }
@@ -320,39 +321,38 @@ export class Comparison {
       this.sailBoth();
       return;
     }
-    const request: SampleRequest = {
-      id: ++this.request,
+    // They were sampled for other settings.
+    this.message.textContent = "Working it out…";
+    this.results.classList.add("stale");
+    this.ask({
       controllers,
-      windFromDegrees: number("#compare-bearing"),
-      windMS: number("#compare-wind"),
-      speedMS: number("#compare-speed"),
-      ...(this.view === "replay" && { input: this.find<HTMLSelectElement>("#compare-input").value }),
-    };
+      conditions: [this.setConditions(), this.setConditions()],
+      input: this.find<HTMLSelectElement>("#compare-input").value,
+    });
+  }
+
+  private ask(request: Omit<SampleRequest, "id">): void {
     if (!this.worker) {
       this.worker = new Worker(new URL("./sampler-worker.ts", import.meta.url), { type: "module" });
       this.worker.onmessage = ({ data }: MessageEvent<SampleReply>) => this.receive(data);
       this.worker.onerror = (event) => { this.message.textContent = `Couldn’t compare: ${event.message}`; };
     }
-    // They were sampled for another view or other settings.
-    this.values = [];
-    this.message.textContent = "Working it out…";
-    this.results.classList.add("stale");
-    this.worker.postMessage(request);
+    this.busy = true;
+    this.worker.postMessage({ id: ++this.request, ...request });
   }
 
   private receive({ id, values, error }: SampleReply): void {
     if (id !== this.request) return;
+    this.busy = false;
+    if (this.view === "sail") {
+      if (values) this.maps.show(this.shape!, values);
+      else this.find("#stick-maps-conditions").textContent = `Couldn’t compare: ${error}`;
+      return;
+    }
     this.message.textContent = error ? `Couldn’t compare: ${error}` : "";
     if (!values) return;
-    this.values = values;
     this.results.classList.remove("stale");
-    this.draw();
-  }
-
-  private draw(): void {
-    if (this.values.length !== 2) return;
-    if (this.view === "replay") this.drawReplay();
-    else this.drawForces();
+    this.drawReplay(values);
   }
 
   private figure(name: string): { figure: HTMLElement; reading: HTMLElement } {
@@ -362,15 +362,15 @@ export class Comparison {
     return { figure, reading: figure.querySelector("output")! };
   }
 
-  private drawReplay(): void {
+  private drawReplay(sampled: ArrayLike<number>[]): void {
     const shown = traces(this.shape!);
     const stride = shown.length + 1;
     const [width, height] = [300, 100];
-    const end = this.values[0]![(replaySamples - 1) * stride]!;
+    const end = sampled[0]![(replaySamples - 1) * stride]!;
     const followers: Array<(sample: number) => void> = [];
     this.results.className = "plots";
     this.results.replaceChildren(...shown.map(({ name, unit, scale }, index) => {
-      const lines = this.values.map((values) =>
+      const lines = sampled.map((values) =>
         Array.from({ length: replaySamples }, (_, sample) => values[sample * stride + index + 1]! * scale));
       const all = [...lines.flat(), 0];
       const [low, high] = [Math.min(...all), Math.max(...all)];
@@ -410,69 +410,5 @@ export class Comparison {
       hint.textContent = `At ${time.ariaValueText} of ${end.toFixed(0)}. Move the slider or point at a graph for another moment.`;
     };
     show(replaySamples - 1);
-  }
-
-  private drawForces(): void {
-    const shape = this.shape!;
-    const { field, name: metric, unit, scale } = metrics(shape).find(({ field }) => field === this.metric.value)!;
-    const stride = mapFields[shape].length;
-    const offset = mapFields[shape].indexOf(field);
-    const [a, b] = this.values.map((values) =>
-      Array.from({ length: mapWidth ** 2 }, (_, push) => values[push * stride + offset]! * scale)) as [number[], number[]];
-    const largest = (values: number[]) => values.reduce((most, value) => Number.isFinite(value) ? Math.max(most, Math.abs(value)) : most, 0) || 1;
-    const shared = unit === "%" ? 100 : Math.max(largest(a), largest(b));
-    const difference = b.map((value, push) => value - a[push]!);
-    const readers: Array<(push: number) => void> = [];
-    let shown = 0;
-    const cell = (position: number) => Math.min(mapWidth - 1, Math.max(0, Math.floor(position)));
-    this.results.className = "maps";
-    this.results.replaceChildren(...([["A", a, shared], ["B", b, shared], ["B minus A", difference, largest(difference)]] as const).map(([name, values, limit]) => {
-      const { figure, reading } = this.figure(name);
-      const canvas = document.createElement("canvas");
-      canvas.tabIndex = 0;
-      canvas.role = "application";
-      canvas.ariaLabel = `${metric}, ${name}, for every push of the stick. The arrow keys choose a push.`;
-      canvas.width = canvas.height = mapWidth;
-      const image = new ImageData(mapWidth, mapWidth);
-      for (const [push, value] of values.entries()) {
-        const rgb = !Number.isFinite(value) ? letGo
-          : unit === "%" && values !== difference ? colour(oneSided, value / limit)
-          : colour(twoSided, 0.5 + value / limit / 2);
-        image.data.set([...rgb, 255], 4 * push);
-      }
-      canvas.getContext("2d")!.putImageData(image, 0, 0);
-      readers.push((push) => { reading.textContent = read(values[push]!, unit); });
-      const point = (event: PointerEvent) => {
-        const rect = canvas.getBoundingClientRect();
-        show(cell((event.clientX - rect.left) / rect.width * mapWidth), cell((event.clientY - rect.top) / rect.height * mapWidth));
-      };
-      canvas.addEventListener("keydown", (event) => {
-        const arrow = arrows[event.key];
-        if (!arrow || event.ctrlKey || event.metaKey || event.altKey) return;
-        event.preventDefault();
-        show(
-          cell(shown % mapWidth + arrow[0] * arrowCells),
-          cell(Math.floor(shown / mapWidth) + arrow[1] * arrowCells),
-        );
-      });
-      canvas.addEventListener("pointermove", point);
-      canvas.addEventListener("pointerdown", point);
-      figure.append(canvas);
-      return figure;
-    }));
-    const hint = document.createElement("p");
-    hint.className = "hint";
-    this.results.append(hint);
-    const show = (column: number, row: number) => {
-      shown = row * mapWidth + column;
-      for (const reader of readers) reader(shown);
-      const percent = (value: number, positive: string, negative: string) =>
-        value === 0 ? "" : `${Math.abs(value * 100).toFixed(0)}% ${value > 0 ? positive : negative}`;
-      const half = (mapWidth - 1) / 2;
-      const ahead = percent((half - row) / half, "ahead", "astern");
-      const turn = percent((half - column) / half, "left", "right");
-      hint.textContent = `Every push of the stick at once, ahead at the top. Shown: ${[ahead, turn].filter(Boolean).join(", ") || "let go"}.`;
-    };
-    show((mapWidth - 1) / 2, (mapWidth - 1) / 2);
   }
 }

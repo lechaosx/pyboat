@@ -116,7 +116,7 @@
         <header>
           <h2 id="compare-title">Compare two ways of steering</h2>
           <button id="compare-close" type="button" title="Esc">Close</button>
-          <div class="segments" role="group" aria-label="Comparison"><button type="button" value="sail">Sail both</button><button type="button" value="replay">Same input, still water</button><button type="button" value="forces">Forces</button></div>
+          <div class="segments" role="group" aria-label="Comparison"><button type="button" value="sail">Sail both</button><button type="button" value="replay">Same input, still water</button></div>
         </header>
         <div class="sides">
           <label><b class="key a">A</b><select id="compare-a"></select><span id="compare-a-hint" class="hint"></span></label>
@@ -124,15 +124,20 @@
         </div>
         <div class="conditions">
           <label>Start<select id="compare-course"><option value="0">Downwind</option><option value="90">Wind from port</option><option value="-90">Wind from starboard</option><option value="180">Into the wind</option></select></label>
-          <label>Input<select id="compare-input"><option value="keyboard_ahead_then_let_go_at_10s">Ahead, let go at 10 s</option><option value="keyboard_ahead_then_astern_at_10s">Ahead, then astern at 10 s</option><option value="keyboard_left">Full left</option><option value="keyboard_full_ahead_left">Full ahead and left</option><option value="stick_left">Stick to the left</option><option value="stick_partial_up_left">Stick up and left</option></select></label>
-          <label>Show<select id="compare-metric"></select></label>
-          <label>Wind from<select id="compare-bearing"><option value="0">Ahead</option><option value="45">Port bow</option><option value="90" selected>Port side</option><option value="135">Port quarter</option><option value="180">Astern</option></select></label>
-          <label>Wind<select id="compare-wind"><option value="0">None</option><option value="3">3 m/s</option><option value="6">6 m/s</option><option value="10" selected>10 m/s</option><option value="16">16 m/s</option><option value="20">20 m/s</option></select></label>
-          <label>Starting speed<select id="compare-speed"><option value="2" selected>2 m/s ahead</option><option value="0">At rest</option><option value="-2">2 m/s astern</option></select></label>
           <button id="compare-restart" type="button">Start both again</button>
+          <label>Input<select id="compare-input"><option value="keyboard_ahead_then_let_go_at_10s">Ahead, let go at 10 s</option><option value="keyboard_ahead_then_astern_at_10s">Ahead, then astern at 10 s</option><option value="keyboard_left">Full left</option><option value="keyboard_full_ahead_left">Full ahead and left</option><option value="stick_left">Stick to the left</option><option value="stick_partial_up_left">Stick up and left</option></select></label>
+          <label class="wide">Wind and speed for the squares<select id="compare-conditions"><option value="live">As each boat has now</option><option value="set">Set by hand</option></select></label>
+          <label>Wind from<select id="compare-bearing"><option value="0">Ahead</option><option value="45">Port bow</option><option value="90" selected>Port side</option><option value="135">Port quarter</option><option value="180">Astern</option></select></label>
+          <label><span>Wind <output for="compare-wind"></output></span><input id="compare-wind" type="range" min="0" max="20" value="10" /></label>
+          <label><span>Boat speed <output for="compare-speed"></output></span><input id="compare-speed" type="range" min="-3" max="8" value="2" /></label>
         </div>
         <p id="compare-message" class="hint" role="status"></p>
         <div id="compare-results"></div>
+        <details id="stick-maps" class="box" open>
+          <summary>What each push of the stick does</summary>
+          <div class="hints"><p id="stick-maps-conditions" class="hint"></p><p id="stick-maps-hint" class="hint"></p></div>
+          <div id="stick-maps-grid"></div>
+        </details>
       </aside>
       <nav id="tabs" aria-label="Controls"><button type="button" value="scene">Scene</button><button type="button" value="sail">Sail</button><button type="button" value="look">Look</button><button type="button" value="more">More</button></nav>
     </main>
