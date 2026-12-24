@@ -4,6 +4,7 @@
 mod floes;
 mod ocean;
 mod open_water;
+mod start;
 
 use ocean::procedural_wave_state;
 pub use ocean::{
@@ -21,6 +22,7 @@ use simulation::{
     BoatMotion, BoatParameters, Environment, HullParameters, MotionIntent, TICKS_PER_SECOND,
     WorldGeometry,
 };
+pub use start::{match_start_m, start_roughness};
 
 const TICK_SECONDS: f64 = 1.0 / TICKS_PER_SECOND as f64;
 const WIND_WEIBULL_SCALE_M_S: f64 = 9.0;
@@ -5424,6 +5426,7 @@ pub mod angle_canvas;
 pub mod brig;
 pub mod controller;
 pub mod sailor_trial;
+pub mod salvage;
 
 pub fn sailor_targets(
     parameters: BoatParameters,
