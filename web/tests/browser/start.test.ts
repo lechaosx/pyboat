@@ -461,6 +461,7 @@ test("a salvage run needs no server, tells its result and starts again only when
   await answer(page, "unreachable");
   await page.getByRole("button", { name: "Salvage run" }).click();
   assert.deepEqual(await calls(page), ["salvage"]);
+  await answer(page, "salvaging");
   await page.getByRole("button", { name: "Menu" }).click();
   await page.getByRole("button", { name: "Keep sailing" }).click();
   assert.doesNotMatch(await page.locator("#run").innerText(), /full/);
@@ -487,7 +488,6 @@ test("Set sail pressed while a salvage run loads doesn't join the match after it
   await startEngine(page);
   await answer(page, "ready");
   await page.getByRole("button", { name: "Salvage run" }).click();
-  await answer(page, "loading");
   await page.getByRole("button", { name: "Set sail" }).click();
   await answer(page, "salvaging");
   await page.getByRole("button", { name: "Menu" }).click();
