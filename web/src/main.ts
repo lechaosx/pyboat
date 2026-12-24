@@ -411,11 +411,10 @@ try {
       canvas.classList.add("shown");
     }
     canvas.classList.toggle("still", trouble !== undefined);
-    if (currentState === "playing") {
-      lostBoat = false;
-      // A page that returns to its boat can still hold a press.
-      takeBackPress();
-    }
+    if (currentState === "playing") lostBoat = false;
+    // A page that returns to its boat, or that was pressed while a run loaded,
+    // can still hold a press.
+    if (playing()) takeBackPress();
     // Someone else took the last place.
     if (previous === "joining" && (currentState === "ready" || currentState === "crowded") && document.hasFocus()) setSailWhenReady(true);
     showStart();
@@ -656,14 +655,14 @@ try {
   };
 
   let shownRun = "";
-  function showRun([secondsLeft, cargoKg, buoyancyKg]: Iterable<number>): void {
+  function showRun([secondsLeft, cargoKg, filled]: Iterable<number>): void {
     const seconds = Math.ceil(secondsLeft!);
     if (shownRun === (shownRun = `${seconds} ${cargoKg}`)) return;
     runTime.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-    runKilos.textContent = kilos(cargoKg!);
-    runCargo.style.width = `${100 * cargoKg! / buoyancyKg!}%`;
-    runHold.ariaValueNow = String(cargoKg);
-    runHold.ariaValueMax = String(buoyancyKg);
+    runKilos.textContent = filled === 1 ? `Hold full · ${kilos(cargoKg!)}` : kilos(cargoKg!);
+    runCargo.style.width = `${100 * filled!}%`;
+    runHold.ariaValueNow = String(100 * filled!);
+    runHold.ariaValueText = runKilos.textContent;
   }
 
   function frame(timeMs: number): void {

@@ -123,6 +123,11 @@ impl Boat {
     pub fn load_kg(&self) -> f64 {
         self.cargo_kg()
     }
+
+    /// Whether the crew hauls nothing more, because a crate would sink the boat.
+    pub fn full(&self) -> bool {
+        self.load_kg() + Goods::Crate.mass_kg() >= BUOYANCY_KG
+    }
 }
 
 /// A run under way. Its first boat is the player's.
@@ -297,16 +302,14 @@ impl Run {
         (drift_m_s, sample.sea)
     }
 
-    /// Crews take the nearest piece in reach unless it would sink them.
+    /// Crews with room in the hold take the nearest piece in reach.
     fn haul(&mut self) {
         for boat in 0..self.boats.len() {
-            if self.tick < self.boats[boat].hauling_until {
+            if self.tick < self.boats[boat].hauling_until || self.boats[boat].full() {
                 continue;
             }
-            let room_kg = BUOYANCY_KG - self.boats[boat].load_kg();
             let position_m = self.simulation.motion(boat).position_m;
             let nearest = (0..self.cargo.len())
-                .filter(|&index| self.cargo[index].goods.mass_kg() < room_kg)
                 // The waves' sway takes longer to work out than the distance.
                 .filter(|&index| {
                     self.offset_m(position_m, self.cargo[index].place_m)

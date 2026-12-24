@@ -463,9 +463,11 @@ test("a salvage run needs no server, tells its result and starts again only when
   assert.deepEqual(await calls(page), ["salvage"]);
   await page.getByRole("button", { name: "Menu" }).click();
   await page.getByRole("button", { name: "Keep sailing" }).click();
-  assert.ok(await page.locator("#run").isVisible());
+  assert.doesNotMatch(await page.locator("#run").innerText(), /full/);
+  await page.evaluate(() => { window.engine.run = [200, 360, 1]; });
+  await page.locator("#run").getByText("Hold full").waitFor();
 
-  await page.evaluate(() => { window.engine.run = [0, 240, 400]; });
+  await page.evaluate(() => { window.engine.run = [0, 240, 0.6]; });
   await answer(page, "salvaged");
   assert.match(await page.locator("#status").innerText(), /240 kg/);
   assert.deepEqual(await calls(page), []);
@@ -478,4 +480,18 @@ test("a salvage run needs no server, tells its result and starts again only when
   await answer(page, "ready");
   await page.getByRole("button", { name: "Set sail" }).click();
   assert.equal((await calls(page)).length, 1);
+});
+
+test("Set sail pressed while a salvage run loads doesn't join the match after it", async (t) => {
+  const page = await openPage(t);
+  await startEngine(page);
+  await answer(page, "ready");
+  await page.getByRole("button", { name: "Salvage run" }).click();
+  await answer(page, "loading");
+  await page.getByRole("button", { name: "Set sail" }).click();
+  await answer(page, "salvaging");
+  await page.getByRole("button", { name: "Menu" }).click();
+  await page.getByRole("button", { name: "Leave the run" }).click();
+  await answer(page, "ready");
+  assert.deepEqual(await calls(page), ["salvage", "reconnect"]);
 });

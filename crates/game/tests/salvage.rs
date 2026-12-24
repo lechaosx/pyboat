@@ -52,6 +52,7 @@ fn a_crew_leaves_the_piece_that_would_sink_it() {
     }
     sail(&mut run, 9.0, 0.0);
     assert_eq!(run.boats()[0].hold.len(), 6);
+    assert!(run.boats()[0].full());
 }
 
 #[test]
