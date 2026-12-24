@@ -918,24 +918,6 @@ fn material_fractal_sample(
     initial_wavelength_m: f32,
     octave_count: u32,
 ) -> TerrainNoiseSample {
-    return material_fractal_sample_first_octaves(
-        field,
-        position_m,
-        initial_wavelength_m,
-        octave_count,
-        octave_count,
-    );
-}
-
-// Normalized over all `octave_count` octaves, so leaving out finer ones keeps
-// the coarser octaves' amplitudes, as footprint filtering does.
-fn material_fractal_sample_first_octaves(
-    field: u32,
-    position_m: vec2<f32>,
-    initial_wavelength_m: f32,
-    octave_count: u32,
-    evaluated_octave_count: u32,
-) -> TerrainNoiseSample {
     var sample: TerrainNoiseSample;
     sample.value = 0.0;
     sample.gradient = vec2<f32>(0.0);
@@ -948,9 +930,7 @@ fn material_fractal_sample_first_octaves(
             2.0 * visual_pixel_footprint_m,
             wavelength_m,
         );
-        if octave < evaluated_octave_count
-            && (octave_visibility > 0.0 || EVALUATE_ALL_BRANCHES)
-        {
+        if octave_visibility > 0.0 || EVALUATE_ALL_BRANCHES {
             let octave_key = noise_key(field, octave);
             let octave_sample = terrain_simplex_noise(
                 octave_key,
@@ -977,22 +957,20 @@ const SIMPLEX_SQUARED_GRADIENT: f32 = 6.61;
 // Mean squared slope of the material fractal field that the pixel footprint
 // leaves unresolved. An octave that the footprint fades to v keeps v of its
 // slope in the resolved gradient, the footprint's mean, and so leaves
-// 1 - v² of its slope variance within the pixel; octaves a graphics tier
-// leaves out keep all of theirs.
+// 1 - v² of its slope variance within the pixel.
 fn material_fractal_unresolved_slope_variance(
     initial_wavelength_m: f32,
     octave_count: u32,
-    evaluated_octave_count: u32,
 ) -> f32 {
     var variance = 0.0;
     var amplitude = 1.0;
     var amplitude_sum = 0.0;
     var wavelength_m = initial_wavelength_m;
     for (var octave = 0u; octave < octave_count; octave++) {
-        let octave_visibility = select(
-            0.0,
-            smoothstep(visual_pixel_footprint_m, 2.0 * visual_pixel_footprint_m, wavelength_m),
-            octave < evaluated_octave_count,
+        let octave_visibility = smoothstep(
+            visual_pixel_footprint_m,
+            2.0 * visual_pixel_footprint_m,
+            wavelength_m,
         );
         variance += amplitude * amplitude * (1.0 - octave_visibility * octave_visibility)
             * SIMPLEX_SQUARED_GRADIENT / (wavelength_m * wavelength_m);
@@ -1006,25 +984,19 @@ fn material_fractal_unresolved_slope_variance(
 // Root-mean-square unresolved slope of the micro-relief field, as
 // `material_micro_relief_sample` evaluates it.
 fn material_micro_relief_unresolved_slope(initial_wavelength_m: f32) -> f32 {
-    return sqrt(material_fractal_unresolved_slope_variance(
-        initial_wavelength_m,
-        6u,
-        material_micro_octaves,
-    ));
+    return sqrt(material_fractal_unresolved_slope_variance(initial_wavelength_m, 6u));
 }
 
-// The metre-scale micro-relief material field, of which a graphics tier
-// evaluates the first `material_micro_octaves` octaves.
+// The metre-scale micro-relief material field.
 fn material_micro_relief_sample(
     position_m: vec2<f32>,
     initial_wavelength_m: f32,
 ) -> TerrainNoiseSample {
-    return material_fractal_sample_first_octaves(
+    return material_fractal_sample(
         MATERIAL_MICRO_RELIEF_NOISE_FIELD,
         position_m,
         initial_wavelength_m,
         6u,
-        material_micro_octaves,
     );
 }
 

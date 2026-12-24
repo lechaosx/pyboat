@@ -115,7 +115,7 @@ impl ResolutionController {
     }
 }
 
-/// A graphics preset, and the level of the wave and material detail settings.
+/// A graphics preset, and the level of the wave detail setting.
 /// Graphics detail changes only appearance-only surface detail;
 /// `tools/playground-capture/tests/graphics_quality.rs` checks that shorelines,
 /// shallow water, the sea-ice edge, and darkening match `High`.
@@ -141,17 +141,6 @@ impl GraphicsQuality {
         }
     }
 
-    /// How many of the metre-scale micro-relief material field's six octaves
-    /// the scene evaluates. The baked surface holds all six at every tier, so
-    /// the game's limit reaches only the unresolved slope it gives ice.
-    pub fn material_micro_octaves(self) -> u32 {
-        match self {
-            Self::Low => 0,
-            Self::Medium => 3,
-            Self::High => 6,
-        }
-    }
-
     /// The most short-wave tile layers a frame transforms and draws; the
     /// unresolved slopes take the rest. Each layer costs its transform every
     /// frame and its texture reads at every water pixel.
@@ -167,7 +156,6 @@ impl GraphicsQuality {
     pub fn detail(self) -> GraphicsDetail {
         GraphicsDetail {
             waves: self,
-            material: self,
             caustics: if self == Self::High {
                 Caustics::Soft
             } else {
@@ -214,8 +202,6 @@ impl Caustics {
 pub struct GraphicsDetail {
     /// `GraphicsQuality::wave_tile_layers`.
     pub waves: GraphicsQuality,
-    /// `GraphicsQuality::material_micro_octaves`.
-    pub material: GraphicsQuality,
     pub caustics: Caustics,
 }
 
@@ -298,10 +284,6 @@ impl GraphicsSettings {
                 ("waves", _) => {
                     let waves = GraphicsQuality::parse(value);
                     settings.detail.waves = waves.unwrap_or(settings.detail.waves);
-                }
-                ("material", _) => {
-                    let material = GraphicsQuality::parse(value);
-                    settings.detail.material = material.unwrap_or(settings.detail.material);
                 }
                 ("caustics", _) => {
                     let caustics = Caustics::parse(value);
@@ -634,23 +616,17 @@ mod tests {
 
     #[test]
     fn fine_settings_override_the_preset_they_follow() {
-        let custom = GraphicsSettings::from_sources(
-            "quality=low&material=high&waves=medium",
-            "",
-            false,
-            1.0,
-        );
+        let custom = GraphicsSettings::from_sources("quality=low&waves=medium", "", false, 1.0);
         assert_eq!(
             custom.detail,
             GraphicsDetail {
                 waves: GraphicsQuality::Medium,
-                material: GraphicsQuality::High,
                 caustics: Caustics::Off,
             }
         );
         assert_eq!(custom.detail.preset(), None);
         let url_preset = GraphicsSettings::from_sources(
-            "waves=low&material=high&caustics=detailed",
+            "waves=low&caustics=detailed",
             "?quality=medium",
             false,
             1.0,
@@ -659,8 +635,8 @@ mod tests {
         let detailed = GraphicsSettings::from_sources("caustics=detailed", "", false, 1.0);
         assert_eq!(detailed.detail.caustics, Caustics::Detailed);
         let invalid = GraphicsSettings::from_sources(
-            "waves=medium&material=low",
-            "?waves=ultra&material=&caustics=bright",
+            "waves=medium",
+            "?waves=ultra&caustics=bright",
             false,
             1.0,
         );
@@ -668,7 +644,6 @@ mod tests {
             invalid.detail,
             GraphicsDetail {
                 waves: GraphicsQuality::Medium,
-                material: GraphicsQuality::Low,
                 caustics: Caustics::Soft,
             }
         );

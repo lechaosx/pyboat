@@ -104,7 +104,6 @@ export class Panel {
     });
     this.buildLooks();
     this.select("#waves", () => state.waves, (value) => { state.waves = value; });
-    this.select("#material", () => state.material, (value) => { state.material = value; });
     this.select("#caustics", () => state.caustics, (value) => { state.caustics = value; });
     this.numberSelect("#render-scale", "renderScale", (scale) => `${Math.round(scale * 100)}% of output`);
     this.numberSelect("#fps", "fps", (fps) => `${fps} FPS`);

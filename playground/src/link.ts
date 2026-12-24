@@ -7,7 +7,7 @@ import { maximumProceduralTimeSeconds } from "./world-date.ts";
 export const levels = ["low", "medium", "high"] as const;
 export type Level = typeof levels[number];
 export const causticsLevels: readonly Caustics[] = ["off", "soft", "detailed"];
-export type Detail = { waves: Level; material: Level; caustics: Caustics };
+export type Detail = { waves: Level; caustics: Caustics };
 
 export const checks = ["none", "grids", "coverage"] as const;
 
@@ -41,7 +41,7 @@ export type DetailPresets = Record<Level, Detail>;
 export function presetOf(detail: Detail, details: DetailPresets): Level | undefined {
   return levels.find((level) => {
     const preset = details[level];
-    return preset.waves === detail.waves && preset.material === detail.material && preset.caustics === detail.caustics;
+    return preset.waves === detail.waves && preset.caustics === detail.caustics;
   });
 }
 
@@ -52,11 +52,11 @@ const lookNames: Record<Exclude<keyof Look, keyof Detail>, string> = {
   diagnostic: "map",
   check: "renderer check",
 };
-const detailNames: Record<keyof Detail, string> = { waves: "waves", material: "ground", caustics: "caustics" };
+const detailNames: Record<keyof Detail, string> = { waves: "waves", caustics: "caustics" };
 
 export function lookOf(scene: Look): Look {
-  const { waves, material, caustics, renderScale, autoResolution, fps, diagnostic, check } = scene;
-  return { waves, material, caustics, renderScale, autoResolution, fps, diagnostic, check };
+  const { waves, caustics, renderScale, autoResolution, fps, diagnostic, check } = scene;
+  return { waves, caustics, renderScale, autoResolution, fps, diagnostic, check };
 }
 
 /** What two looks differ in, in the words of the controls. */
@@ -81,7 +81,7 @@ export function sceneQuery(scene: Scene, defaults: Scene, details: DetailPresets
   if (height !== Number(defaults.height.toPrecision(5))) query.set("height", String(height));
   const quality = presetOf(scene, details);
   if (quality) query.set("quality", quality);
-  else for (const key of ["waves", "material", "caustics"] as const) query.set(key, scene[key]);
+  else for (const key of ["waves", "caustics"] as const) query.set(key, scene[key]);
   for (const key of ["clock", "renderScale", "fps", "diagnostic", "check"] as const) {
     if (scene[key] !== defaults[key]) query.set(key, String(scene[key]));
   }
@@ -124,7 +124,6 @@ export function sceneFromQuery(search: string, defaults: Scene, details: DetailP
     time: number("time", defaults.time, 0, maximumProceduralTimeSeconds),
     clock: number("clock", defaults.clock, 0, 100_000),
     waves: choice("waves", levels, detail.waves),
-    material: choice("material", levels, detail.material),
     caustics: choice("caustics", causticsLevels, detail.caustics),
     renderScale: number("renderScale", defaults.renderScale, 0.5, 1),
     autoResolution: query.get("autoResolution") === "1",

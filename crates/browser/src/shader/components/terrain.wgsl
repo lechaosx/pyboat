@@ -2033,7 +2033,7 @@ fn terrain_rock_surface(
             + micro_height_m * micro_height.gradient,
         sqrt(
             plate_slope_scale * plate_slope_scale
-                * material_fractal_unresolved_slope_variance(28.0, 4u, 4u)
+                * material_fractal_unresolved_slope_variance(28.0, 4u)
                 + micro_unresolved * micro_unresolved,
         ),
         vec2<f32>(0.0),

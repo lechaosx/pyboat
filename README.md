@@ -72,12 +72,11 @@ show brighter highlights where the browser supports it. A stick dead zone keeps 
 gamepad that rests off centre from steering. Sound starts with your first press
 and pauses while the window is inactive; some browsers don't count a gamepad's.
 
-The address can override settings at startup: `quality` (`low`, `medium`,
-`high`), `waves` and `material` (the same), `caustics` (`off`, `soft`,
-`detailed`), `renderScale` (share of the output resolution), `pixelRatio` (its
-cap), `fps` (cap, 0 for none) and `autoResolution` (1 lowers the resolution when
-frames run long). `view` sets how many metres of sea a salvage run shows from top
-to bottom on a 16:9 screen.
+The address can override settings at startup: `quality` (`low`, `medium`, `high`),
+`waves` (the same), `caustics` (`off`, `soft`, `detailed`), `renderScale` (share
+of the output resolution), `pixelRatio` (its cap), `fps` (cap, 0 for none) and
+`autoResolution` (1 lowers the resolution when frames run long). `view` sets how
+many metres of sea a salvage run shows from top to bottom on a 16:9 screen.
 
 ## Working on the code
 

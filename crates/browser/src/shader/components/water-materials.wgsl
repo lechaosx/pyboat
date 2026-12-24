@@ -573,7 +573,7 @@ fn terrain_surface(
         ), canopy_visible);
         canopy_unresolved = select(
             0.0,
-            sqrt(material_fractal_unresolved_slope_variance(56.0, 3u, 3u)),
+            sqrt(material_fractal_unresolved_slope_variance(56.0, 3u)),
             canopy_visible,
         );
         canopy_cluster = select(0.0, smoothstep(

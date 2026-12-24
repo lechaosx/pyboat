@@ -59,8 +59,7 @@ struct ShaderSelection {
     id: String,
     module: Option<&'static str>,
     constants: Vec<(&'static str, f64)>,
-    /// The wave and material detail a diagnostic names, in place of the
-    /// options'.
+    /// The wave detail a diagnostic names, in place of the options'.
     quality: Option<GraphicsQuality>,
 }
 
@@ -154,7 +153,7 @@ struct SceneUniforms {
     world_size_m: [f32; 2],
     inverse_world_size_m: [f32; 2],
     css_view_height_px: f32,
-    material_micro_octaves: u32,
+    padding: u32,
     world_phases_and_pixel_footprint_m: [f32; 4],
     pressure_noise_times: [[u32; 4]; 4],
     ocean_current_noise_time: [u32; 4],
@@ -891,7 +890,6 @@ struct CaptureReport {
     /// The preset that sets the fine settings that follow, or `custom`.
     quality: &'static str,
     waves: &'static str,
-    material: &'static str,
     caustics: &'static str,
     legacy_shadow_look: bool,
     derived: DerivedOutput,
@@ -1009,7 +1007,7 @@ fn parse_options() -> Result<Command, String> {
     let mut capture_only_option = None;
     let mut lab_only_option = None;
     let mut quality = GraphicsQuality::High;
-    let (mut waves, mut material, mut caustics) = (None, None, None);
+    let (mut waves, mut caustics) = (None, None);
     let mut arguments = env::args().skip(1);
     while let Some(argument) = arguments.next() {
         let value = |arguments: &mut std::iter::Skip<std::env::Args>| {
@@ -1068,14 +1066,13 @@ fn parse_options() -> Result<Command, String> {
                 options.cloud_motion_seconds = parse(&value(&mut arguments)?, &argument)?
             }
             "--diagnostic" => options.diagnostic = parse_diagnostic(&value(&mut arguments)?)?,
-            "--quality" | "--waves" | "--material" => {
+            "--quality" | "--waves" => {
                 let name = value(&mut arguments)?;
                 let level = GraphicsQuality::parse(&name)
                     .ok_or_else(|| format!("invalid value for {argument}: {name}"))?;
                 match argument.as_str() {
                     "--quality" => quality = level,
-                    "--waves" => waves = Some(level),
-                    _ => material = Some(level),
+                    _ => waves = Some(level),
                 }
             }
             "--caustics" => {
@@ -1190,7 +1187,6 @@ fn parse_options() -> Result<Command, String> {
     let preset = quality.detail();
     options.detail = GraphicsDetail {
         waves: waves.unwrap_or(preset.waves),
-        material: material.unwrap_or(preset.material),
         caustics: caustics.unwrap_or(preset.caustics),
     };
     if bench {
@@ -2144,7 +2140,6 @@ fn print_help() {
                                   scene_neutral shows every surface as a matte 50% grey)\n\
            --quality low|medium|high  graphics preset of scene compositions (default high)\n\
            --waves low|medium|high  wave detail in place of the preset's\n\
-           --material low|medium|high  material detail in place of the preset's\n\
            --caustics off|soft|detailed  caustics in place of the preset's\n\
            --legacy-shadow-look   scene compositions fade cloud shadows from a light height of\n\
                                   0.22, cap landform shadows at 70%, and fix their reach\n\n\
@@ -3757,11 +3752,7 @@ fn scene_uniforms(
             options.world_height_m.recip(),
         ],
         css_view_height_px: options.height as f32,
-        material_micro_octaves: options
-            .diagnostic
-            .quality
-            .unwrap_or(options.detail.material)
-            .material_micro_octaves(),
+        padding: 0,
         world_phases_and_pixel_footprint_m: [
             conditions.day_phase,
             conditions.season_phase,
@@ -4021,7 +4012,6 @@ fn capture_report(
             .preset()
             .map_or("custom", GraphicsQuality::name),
         waves: options.detail.waves.name(),
-        material: options.detail.material.name(),
         caustics: options.detail.caustics.name(),
         legacy_shadow_look: options.legacy_shadow_look,
         derived: DerivedOutput {
