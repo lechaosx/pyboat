@@ -33,7 +33,7 @@ mod tests {
             &[],
             None,
         );
-        assert_eq!(first[..56], second[..56]);
+        assert_eq!(first[..48], second[..48]);
         assert!(first.iter().all(|value| value.is_finite()));
     }
     #[test]
@@ -91,7 +91,7 @@ mod tests {
                     &[],
                     boat,
                 );
-                for thunder in scene[59..].chunks(4).take(scene[57] as usize) {
+                for thunder in scene[51..].chunks(4).take(scene[49] as usize) {
                     if thunder[3] == distance_m {
                         heard.push(time);
                     }
@@ -143,10 +143,10 @@ mod tests {
         let resumed = sample(arrival + 0.1, 0.2, true);
         assert_eq!(
             resumed.len(),
-            59,
+            51,
             "realtime resume must not replay an arrival from accelerated playback"
         );
-        assert_eq!(resumed[56], 1.0, "resume cancels already-playing channels");
+        assert_eq!(resumed[48], 1.0, "resume cancels already-playing channels");
     }
     #[test]
     fn shore_crossings_are_found_from_either_side_and_absent_in_open_water() {
@@ -180,14 +180,14 @@ mod tests {
                 None,
             )
         };
-        assert_eq!(sample(100, 1, &[])[58], 0.0);
-        assert_eq!(sample(102, 1, &[impact.clone(), impact.clone()])[58], 1.0);
-        assert_eq!(sample(103, 1, std::slice::from_ref(&impact))[58], 0.0);
-        assert_eq!(sample(100, 1, std::slice::from_ref(&impact))[58], 0.0);
-        assert_eq!(sample(105, 1, std::slice::from_ref(&impact))[58], 0.0);
-        assert_eq!(sample(104, 2, std::slice::from_ref(&impact))[58], 0.0);
-        assert_eq!(sample(90, 2, &[])[58], 0.0);
-        assert_eq!(sample(140, 2, &[impact])[58], 0.0);
+        assert_eq!(sample(100, 1, &[])[50], 0.0);
+        assert_eq!(sample(102, 1, &[impact.clone(), impact.clone()])[50], 1.0);
+        assert_eq!(sample(103, 1, std::slice::from_ref(&impact))[50], 0.0);
+        assert_eq!(sample(100, 1, std::slice::from_ref(&impact))[50], 0.0);
+        assert_eq!(sample(105, 1, std::slice::from_ref(&impact))[50], 0.0);
+        assert_eq!(sample(104, 2, std::slice::from_ref(&impact))[50], 0.0);
+        assert_eq!(sample(90, 2, &[])[50], 0.0);
+        assert_eq!(sample(140, 2, &[impact])[50], 0.0);
     }
 
     #[test]
@@ -240,7 +240,7 @@ mod tests {
                 &[],
                 std::slice::from_ref(&impact),
                 None,
-            )[58],
+            )[50],
             1.0
         );
         assert_eq!(
@@ -256,7 +256,7 @@ mod tests {
                 &[],
                 &[impact],
                 None,
-            )[58],
+            )[50],
             0.0
         );
     }
@@ -314,17 +314,19 @@ mod tests {
             &[impact],
             None,
         );
-        assert_eq!(next[58], 1.0);
+        assert_eq!(next[50], 1.0);
         assert_eq!(next[next.len() - 3], 3.0);
     }
 }
 
-use game::{procedural_terrain_elevation_m, procedural_world_environment_interpolated};
+use game::{
+    procedural_terrain_elevation_m, procedural_world_environment_interpolated, rain_rate_mm_h,
+};
 use simulation::{BoatMotion, WorldGeometry};
 
-fn liquid_rain(intensity: f32, temperature: f32) -> f32 {
+fn liquid_rain(rate: f32, temperature: f32) -> f32 {
     let t = ((temperature + 1.0) / 3.0).clamp(0.0, 1.0);
-    intensity * t * t * (3.0 - 2.0 * t)
+    rate * t * t * (3.0 - 2.0 * t)
 }
 fn open_water(depth: f32, ice: f32) -> f32 {
     if depth > 0.0 {
@@ -395,7 +397,7 @@ pub(crate) struct SoundSampler {
 }
 
 impl SoundSampler {
-    // Packed presentation boundary: 8 environment values, four 9-value boats,
+    // Packed presentation boundary: 8 environment values, four 7-value boats,
     // then four 3-value shores, a reset flag, thunder/impact counts,
     // 4-value thunder arrivals and 3-value impacts. Positions are listener-relative.
     #[allow(clippy::too_many_arguments)]
@@ -428,11 +430,14 @@ impl SoundSampler {
                 motion.velocity_m_s
             });
         let apparent = environment.environment.true_wind_velocity_m_s - velocity;
-        let mut result = vec![0.0; 56];
+        let mut result = vec![0.0; 48];
         result[..8].copy_from_slice(&[
             apparent.length() as f32,
             environment.ocean.significant_wave_height_m,
-            liquid_rain(weather.rain_intensity, weather.surface_air_temperature_c),
+            liquid_rain(
+                rain_rate_mm_h(weather.rain_intensity),
+                weather.surface_air_temperature_c,
+            ),
             open_water(
                 environment.environment.water_depth_m as f32,
                 environment.surface_climate.polar_ice_closure,
@@ -469,16 +474,13 @@ impl SoundSampler {
             );
             let speed =
                 (motion.velocity_m_s - local.environment.true_water_velocity_m_s).length() as f32;
-            let start = 8 + index * 9;
-            result[start..start + 9].copy_from_slice(&[
+            let start = 8 + index * 7;
+            result[start..start + 7].copy_from_slice(&[
                 *id as f32,
                 displacement[0] as f32,
                 displacement[1] as f32,
                 speed * water,
-                (motion.angular_velocity_rad_s.abs() + motion.sail_angular_velocity_rad_s.abs())
-                    as f32,
                 load as f32,
-                (wind.length() / (wind.length() + 2.0) * (1.0 - load.abs())) as f32,
                 local.ocean.surface_displacement_m,
                 water,
             ]);
@@ -535,7 +537,7 @@ impl SoundSampler {
             for (index, (shore, strength)) in cached.shores.iter().enumerate() {
                 let delta =
                     geometry.minimum_image_displacement_m((shore.as_dvec2() - listener).into());
-                result[44 + index * 3..47 + index * 3].copy_from_slice(&[
+                result[36 + index * 3..39 + index * 3].copy_from_slice(&[
                     delta[0] as f32,
                     delta[1] as f32,
                     *strength,
@@ -612,7 +614,7 @@ impl SoundSampler {
             if delta[0].hypot(delta[1]) > protocol::IMPACT_HEARING_RADIUS_M {
                 continue;
             }
-            result[58] += 1.0;
+            result[50] += 1.0;
             result.extend([
                 delta[0] as f32,
                 delta[1] as f32,

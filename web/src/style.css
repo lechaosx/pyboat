@@ -473,7 +473,7 @@ fieldset:disabled {
   gap: 1rem;
   align-items: center;
 }
-#graphics-form label, #gamepad-settings label {
+#graphics-form label, .sound-controls label, #gamepad-settings label {
   font-size: .9rem;
   font-weight: 500;
 }
@@ -731,21 +731,13 @@ small, .hint {
 #gamepad-settings h3 {
   margin-top: 0;
 }
-#settings .sound-controls {
-  display: flex;
-  align-items: center;
-  gap: 1rem;
-  border-top: 1px solid var(--line);
-  margin-top: 1.5rem;
-  padding-top: 1.1rem;
+.sound-controls {
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 1.5rem;
+  padding-bottom: 1.1rem;
 }
-#settings .sound-controls h3 {
-  margin: 0;
-}
-#settings .sound-controls p {
-  color: var(--muted);
-  font-size: .78rem;
-  line-height: 1.5;
+.sound-controls h3 {
+  margin-top: 0;
 }
 .source {
   display: block;

@@ -3484,6 +3484,9 @@ impl BrowserGame {
     }
 
     pub fn sound_scene(&mut self, now_seconds: f64, playback_epoch: u32) -> Vec<f32> {
+        if let Some(salvage) = &self.salvage {
+            return salvage.sound_scene(&mut self.sound_sampler, now_seconds, playback_epoch);
+        }
         self.client.borrow().sound_scene(
             &mut self.sound_sampler,
             self.camera_m.unwrap_or(Vector::ZERO),

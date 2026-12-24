@@ -69,7 +69,8 @@ Settings open before joining and from the menu during play. Presets set the visu
 detail, and each part of it can be changed on its own. Touch screens start with
 lower detail, a frame-rate cap and a resolution that adapts. Displays with HDR
 show brighter highlights where the browser supports it. A stick dead zone keeps a
-gamepad that rests off centre from steering. There is no sound at the moment.
+gamepad that rests off centre from steering. Sound starts with your first press
+and pauses while the window is inactive; some browsers don't count a gamepad's.
 
 The address can override settings at startup: `quality` (`low`, `medium`,
 `high`), `waves` and `material` (the same), `caustics` (`off`, `soft`,
