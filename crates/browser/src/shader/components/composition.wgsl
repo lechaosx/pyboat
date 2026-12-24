@@ -309,16 +309,28 @@ fn ground_weather(
     );
 }
 
+// How high the waves of `weather` run up ground of a terrain `slope`, with
+// `sediment_share` of it sand and the rest rock. Rock takes the steepest fitted
+// slope: waves wash over its level spots from the steep ones around them, where
+// their own slope would leave them as dry patches amid wet rock.
+fn ground_run_up_m(slope: f32, sediment_share: f32, weather: GroundWeather) -> f32 {
+    return wave_run_up_m(
+        weather.wave_height_m,
+        weather.wave_peak_wavelength_m,
+        mix(STEEPEST_FITTED_SHORE_SLOPE, min(slope, STEEPEST_FITTED_SHORE_SLOPE), sediment_share),
+    );
+}
+
 // The share of wettable ground at `elevation_m` on a terrain `slope` that is
 // wet under the present `weather`, with `sediment_share` of it sand and the
-// rest rock, of linear `color`. Waves run up it, steeper shores as the
-// steepest fitted one. Compromises: the wind sea's and the swell's variances add, so components the two share
-// count twice, up to √2 in height for one direction and period, where the
-// sea's state counts them once; Stockdon's beach fit stands for rock too; the
-// run-up takes the present waves; the pixel's terrain slope stands in for the
-// shore's; and the reach is a level, so ground below it wets however far it
-// lies from the water, as the water itself fills ground below the tide
-// wherever it lies.
+// rest rock, of linear `color`. Compromises: the wind sea's and the swell's
+// variances add, so components the two share count twice, up to √2 in height
+// for one direction and period, where the sea's state counts them once;
+// Stockdon's beach fit stands for rock too, and all rock for a steep shore;
+// the run-up takes the present waves; on sand the pixel's terrain slope stands
+// in for the shore's; and the reach is a level, so ground below it
+// wets however far it lies from the water, as the water itself fills ground
+// below the tide wherever it lies.
 fn ground_wet_share(
     position_m: vec2<f32>,
     elevation_m: f32,
@@ -327,11 +339,7 @@ fn ground_wet_share(
     color: vec3<f32>,
     weather: GroundWeather,
 ) -> f32 {
-    let run_up_m = wave_run_up_m(
-        weather.wave_height_m,
-        weather.wave_peak_wavelength_m,
-        min(slope, STEEPEST_FITTED_SHORE_SLOPE),
-    );
+    let run_up_m = ground_run_up_m(slope, sediment_share, weather);
     let albedo = dot(color, LUMINANCE_WEIGHTS);
     let tidal = tidal_wet_share(
         position_m,

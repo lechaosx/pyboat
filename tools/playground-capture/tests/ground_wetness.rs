@@ -202,7 +202,7 @@ fn tidal_wetness_row(clocks: &[f64], row: usize) -> Vec<Vec<(f64, bool)>> {
             "--width",
             "200",
             "--height",
-            "3",
+            "4",
         ],
         clocks,
     )
@@ -398,6 +398,20 @@ fn surf_wets_the_beach_to_its_run_up() {
     assert!(
         band_m >= 0.33 + 2.542 - 0.04,
         "surf of 4 m wets {band_m} m above the water at high water",
+    );
+}
+
+/// The same surf washes level spots of a rock shore as high as a beach of a
+/// slope of 0.1, so they don't stay dry amid the wet rock around them.
+#[test]
+fn surf_wets_level_spots_of_rock() {
+    let (_, highs) = tide_turns(3.0);
+    let high = highs[1];
+    let water_m = water_height_m(high);
+    let band_m = wet_band_m(&tidal_wetness_row(&[high], 3)[0], water_m);
+    assert!(
+        band_m >= 2.542 - 0.04,
+        "surf of 4 m wets level rock {band_m} m above the water at high water",
     );
 }
 

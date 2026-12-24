@@ -467,21 +467,25 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
     if LIGHTING_MODEL_REGRESSION_OUTPUT == 43u {
         // The tide's wetness of ground at the view centre: columns step its
         // elevation by 3 cm from 2 m below mean sea level. The top row is sand,
-        // the next rock, both of luminance 0.3, and the third that sand under
-        // waves of 4 m and 11 s on a slope of 0.1. Red is its wet share, green
-        // one where water covers it.
+        // the next rock, both of luminance 0.3, the third that sand under
+        // waves of 4 m and 11 s on a slope of 0.1, and the fourth a level spot
+        // of that rock under the same waves. Red is its wet share, green one
+        // where water covers it.
         let initialized = initialize_playground_scene(input);
         let elevation_m = -2.0 + 0.03 * floor(input.position.x);
         let covered = elevation_m < tide_height_m();
         let row = u32(input.position.y);
+        let sediment_share = select(1.0, 0.0, row == 1u || row == 3u);
+        var weather = ground_weather(initialized.input.world_position_m, 0.0, initialized.atmosphere);
+        weather.wave_height_m = 4.0;
+        weather.wave_peak_wavelength_m = 9.81 * 11.0 * 11.0 / TAU;
         let wet = tidal_wet_share(
             initialized.input.world_position_m,
             elevation_m,
-            select(1.0, 0.0, row == 1u),
-            select(0.0, wave_run_up_m(4.0, 9.81 * 11.0 * 11.0 / TAU, 0.1), row == 2u),
+            sediment_share,
+            select(0.0, ground_run_up_m(select(0.1, 0.0, row == 3u), sediment_share, weather), row >= 2u),
             0.3,
-            ground_weather(initialized.input.world_position_m, 0.0, initialized.atmosphere)
-                .air_temperature_c,
+            weather.air_temperature_c,
         );
         return vec4<f32>(select(wet, 1.0, covered), select(0.0, 1.0, covered), 0.0, 1.0);
     }
