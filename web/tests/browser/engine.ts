@@ -27,7 +27,7 @@ export class BrowserGame {
   run?: number[];
   start_salvage() { this.calls.push("salvage"); this.run = [300, 0, 0]; this.state = "loading"; }
   salvage_state() { return this.run; }
-  graphics_settings() { return "quality=medium&waves=medium&material=medium&caustics=soft&renderScale=&pixelRatio=2&fps=60&autoResolution=0&effectiveRenderScale=1"; }
+  graphics_settings() { return "quality=medium&waves=medium&caustics=soft&renderScale=&pixelRatio=2&fps=60&autoResolution=0&effectiveRenderScale=1"; }
   presented_frames() { return performance.now() / 17; }
   scale_bar_width_px() { return 96; }
   scale_bar_label() { return "4 m"; }

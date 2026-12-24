@@ -299,16 +299,15 @@ pub fn bed_light_map_shader_source() -> String {
 
 #[cfg(feature = "playground")]
 #[wasm_bindgen]
-/// The fine settings the graphics preset `quality` sets, as `waves`,
-/// `material`, and `caustics` query parameters.
+/// The fine settings the graphics preset `quality` sets, as `waves` and
+/// `caustics` query parameters.
 pub fn graphics_preset_detail(quality: &str) -> Result<String, JsValue> {
     let detail = crate::GraphicsQuality::parse(quality)
         .ok_or_else(|| JsValue::from_str("unknown graphics quality"))?
         .detail();
     Ok(format!(
-        "waves={}&material={}&caustics={}",
+        "waves={}&caustics={}",
         detail.waves.name(),
-        detail.material.name(),
         detail.caustics.name(),
     ))
 }
@@ -946,15 +945,11 @@ pub fn playground_scene_uniforms(
     baked_surface: &mut PlaygroundBakedSurface,
     field_grid_history: &mut PlaygroundFieldGridHistory,
     wave_detail: &str,
-    material_detail: &str,
     caustics: &str,
 ) -> Result<PlaygroundSceneFrame, JsValue> {
-    let detail = |name| {
-        crate::GraphicsQuality::parse(name)
-            .ok_or_else(|| JsValue::from_str("unknown graphics detail"))
-    };
-    let wave_tile_layers = detail(wave_detail)?.wave_tile_layers();
-    let material_micro_octaves = detail(material_detail)?.material_micro_octaves();
+    let wave_tile_layers = crate::GraphicsQuality::parse(wave_detail)
+        .ok_or_else(|| JsValue::from_str("unknown graphics detail"))?
+        .wave_tile_layers();
     let caustics =
         crate::Caustics::parse(caustics).ok_or_else(|| JsValue::from_str("unknown caustics"))?;
     let geometry = WorldGeometry::new(f64::from(world_width_m), f64::from(world_height_m))
@@ -1067,7 +1062,7 @@ pub fn playground_scene_uniforms(
         world_size_m: [world_width_m, world_height_m],
         inverse_world_size_m: [world_width_m.recip(), world_height_m.recip()],
         css_view_height_px,
-        material_micro_octaves,
+        padding: 0,
         world_phases_and_pixel_footprint_m: [
             celestial.day_phase,
             celestial.season_phase,
@@ -1225,7 +1220,7 @@ struct SceneUniforms {
     world_size_m: [f32; 2],
     inverse_world_size_m: [f32; 2],
     css_view_height_px: f32,
-    material_micro_octaves: u32,
+    padding: u32,
     world_phases_and_pixel_footprint_m: [f32; 4],
     pressure_noise_times: [[u32; 4]; 4],
     ocean_current_noise_time: [u32; 4],
@@ -2625,7 +2620,7 @@ impl Renderer {
                     (world_geometry.height_m() as f32).recip(),
                 ],
                 css_view_height_px: self.canvas.client_height() as f32,
-                material_micro_octaves: self.graphics.detail.material.material_micro_octaves(),
+                padding: 0,
                 world_phases_and_pixel_footprint_m: [
                     celestial.day_phase,
                     celestial.season_phase,
@@ -3504,12 +3499,11 @@ impl BrowserGame {
         };
         let detail = graphics.detail;
         format!(
-            "quality={}&waves={}&material={}&caustics={}&renderScale={scale}&pixelRatio={}&fps={}&autoResolution={}&effectiveRenderScale={}",
+            "quality={}&waves={}&caustics={}&renderScale={scale}&pixelRatio={}&fps={}&autoResolution={}&effectiveRenderScale={}",
             detail
                 .preset()
                 .map_or("custom", crate::GraphicsQuality::name),
             detail.waves.name(),
-            detail.material.name(),
             detail.caustics.name(),
             graphics.maximum_pixel_ratio,
             graphics.frame_rate_cap.unwrap_or(0.0),

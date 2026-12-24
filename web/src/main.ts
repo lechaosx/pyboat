@@ -34,7 +34,7 @@ const graphicsNote = document.querySelector<HTMLElement>("#graphics-note")!;
 const graphicsResolution = document.querySelector<HTMLElement>("#graphics-resolution")!;
 const graphicsCustom = document.querySelector<HTMLOptionElement>("#graphics-quality option[value=custom]")!;
 // The fine settings that the Visual detail preset sets.
-const graphicsDetail = ["waves", "material", "caustics"];
+const graphicsDetail = ["waves", "caustics"];
 const course = document.querySelector<HTMLElement>("#course")!;
 const watch = document.querySelector<HTMLElement>("#watch")!;
 const watched = document.querySelector<HTMLButtonElement>("#watched")!;

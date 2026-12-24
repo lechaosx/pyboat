@@ -1119,7 +1119,6 @@ function updateUniforms(
     bakedSurface,
     fieldGridHistory,
     state.waves,
-    state.material,
     state.caustics,
   );
   sceneUniforms = frame.uniforms;
