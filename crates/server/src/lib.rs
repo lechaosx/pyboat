@@ -95,6 +95,10 @@ const SPAWN_BEARING_CANDIDATES: u32 = 32;
 /// Among ice floes, open water is often a hole without a way out, and a boat
 /// nobody steers yet turns up to 45 degrees off the wind.
 const SPAWN_ROOM_M: f64 = 25.0;
+/// How far from the fleet a new boat may start, about ten minutes' sail. Deep in
+/// the pack nothing nearer may be clear, and a hole that is too small holds a
+/// boat longer.
+const SPAWN_REACH_M: f64 = 1_000.0;
 const BOAT_MAX_HEALTH: f32 = 100.0;
 const SAFE_COLLISION_IMPULSE_N_S: f64 = 100.0;
 const COLLISION_IMPULSE_PER_DAMAGE_N_S: f64 = 8.0;
@@ -114,6 +118,12 @@ const STERN_STRENGTH_MULTIPLIER: f64 = 0.6;
 // browser alone draws it sinking, and it never comes to rest on a shallow bed.
 const WRECK_FOUNDERING_TICKS: u64 = 3 * 60 * TICKS_PER_SECOND;
 
+struct Join {
+    player_id: String,
+    nickname: String,
+    input_sequence: i64,
+}
+
 enum ConnectionEvent {
     Upgraded {
         connection: Connection,
@@ -126,11 +136,7 @@ enum ConnectionEvent {
         outbound: watch::Sender<Option<OutboundMessage>>,
         registered: oneshot::Sender<()>,
     },
-    Join {
-        player_id: String,
-        nickname: String,
-        input_sequence: i64,
-    },
+    Join(Join),
     LeaveBoat {
         player_id: String,
         boat_id: String,
@@ -187,19 +193,24 @@ impl SessionState {
         })
     }
 
-    fn join(
+    /// Whether this session's player gets a boat on joining.
+    fn can_join(&self, game_match: &GameMatch) -> bool {
+        !self.has_live_boat(game_match) && game_match.boat_free()
+    }
+
+    /// Gives the player a boat. `can_join` held when the search for `spawn` began,
+    /// and until it ended nobody else got a boat.
+    fn board(
         &mut self,
         game_match: &mut GameMatch,
         nickname: String,
         input_sequence: i64,
         next_boat_number: &mut u64,
+        spawn: Spawn,
     ) {
-        if self.has_live_boat(game_match) {
-            return;
-        }
         let watched_m = self.focus_m(game_match);
-        if !game_match.has_player_capacity() && !game_match.make_room() {
-            return;
+        if !game_match.has_player_capacity() {
+            game_match.make_room();
         }
         let boat_id = format!("player-{next_boat_number}");
         // The key returns only the player's latest boat.
@@ -208,7 +219,7 @@ impl SessionState {
                 boat.key = None;
             }
         }
-        game_match.add_player(boat_id.clone(), *next_boat_number);
+        game_match.place_player(boat_id.clone(), spawn);
         *next_boat_number += 1;
         let boat = game_match.players.last_mut().unwrap();
         boat.nickname = nickname.trim().into();
@@ -353,90 +364,50 @@ impl Player {
     }
 }
 
-struct GameMatch {
-    parameters: BoatParameters,
-    simulation: SharedSimulation,
-    players: Vec<Player>,
-    // The impulse of a ram that began on the last tick, none for older contacts.
-    active_hull_contacts: HashMap<(String, String), Option<f64>>,
-    next_impact_id: u64,
-    impacts: Vec<protocol::HullImpact>,
-    match_seed: u64,
-    world_geometry: WorldGeometry,
-    /// Where the next boat starts when the match has none.
+struct Spawn {
+    position_m: Vector,
+    /// Where the match without boats begins, which the search may have moved.
     start_m: Vector,
-    tick: u64,
 }
 
-impl GameMatch {
-    #[cfg(test)]
-    fn new(match_seed: u64) -> Self {
-        Self::new_with_world_geometry(match_seed, WorldGeometry::default())
-    }
+/// Looks for a new boat's place. That can take longer than a tick, so it owns
+/// what it needs and runs beside the match.
+///
+/// Compromise: the place is not checked again when the search ends, so a boat
+/// that sailed there in the meantime can be nearer than the clearance and be
+/// pushed off or rammed.
+struct SpawnSearch {
+    match_seed: u64,
+    world_geometry: WorldGeometry,
+    tick: u64,
+    start_m: Vector,
+    live_boats_m: Vec<Vector>,
+    wrecks_m: Vec<Vector>,
+    player_number: u64,
+}
 
-    fn new_with_world_geometry(match_seed: u64, world_geometry: WorldGeometry) -> Self {
-        Self {
-            parameters: dinghy_parameters(),
-            simulation: SharedSimulation::new_with_world_geometry(world_geometry),
-            players: Vec::new(),
-            active_hull_contacts: HashMap::new(),
-            next_impact_id: 1,
-            impacts: Vec::new(),
-            match_seed,
-            world_geometry,
-            start_m: match_start_m(world_geometry, match_seed, 0),
-            tick: 0,
-        }
-    }
-
-    fn has_player_capacity(&self) -> bool {
-        self.players.len() < MAX_MATCH_BOATS
-    }
-
-    /// Whether a player who joins gets a boat.
-    fn boat_free(&self) -> bool {
-        self.has_player_capacity() || self.players.iter().any(|player| player.wreck)
-    }
-
-    /// Removes the oldest wreck.
-    fn make_room(&mut self) -> bool {
-        let oldest = (0..self.players.len())
-            .filter(|&boat| self.players[boat].wreck)
-            .min_by_key(|&boat| self.players[boat].wrecked_tick);
-        if let Some(boat) = oldest {
-            self.players.remove(boat);
-            self.simulation.remove_boat(boat);
-        }
-        oldest.is_some()
-    }
-
-    fn add_player(&mut self, player_id: String, player_number: u64) {
-        // The search can take longer than a tick, so the last start is kept while
-        // it isn't too rough.
-        if self.players.is_empty()
-            && start_roughness(
-                self.world_geometry,
-                self.match_seed,
-                self.tick,
-                self.start_m,
-            ) >= 1.0
+impl SpawnSearch {
+    /// The last start while it isn't too rough, or else a new one.
+    fn calm_start_m(&self) -> Vector {
+        if start_roughness(
+            self.world_geometry,
+            self.match_seed,
+            self.tick,
+            self.start_m,
+        ) < 1.0
         {
-            self.start_m = match_start_m(self.world_geometry, self.match_seed, self.tick);
+            return self.start_m;
         }
+        match_start_m(self.world_geometry, self.match_seed, self.tick)
+    }
+
+    fn run(self) -> Spawn {
+        let boats_m = [self.live_boats_m.as_slice(), &self.wrecks_m].concat();
         let world_geometry = self.world_geometry;
         let distance_m = |from_m: Vector, to_m: Vector| {
             Vector::from(world_geometry.minimum_image_displacement_m((to_m - from_m).into()))
                 .length()
         };
-        let boats_m: Vec<Vector> = (0..self.players.len())
-            .map(|boat| self.simulation.motion(boat).position_m)
-            .collect();
-        let live_boats_m: Vec<Vector> = boats_m
-            .iter()
-            .zip(&self.players)
-            .filter(|(_, player)| !player.wreck)
-            .map(|(boat_m, _)| *boat_m)
-            .collect();
         let medoid_m = |group_m: &[Vector]| {
             group_m.iter().copied().min_by(|first_m, second_m| {
                 let spread_m = |centre_m: Vector| {
@@ -448,14 +419,20 @@ impl GameMatch {
                 spread_m(*first_m).total_cmp(&spread_m(*second_m))
             })
         };
+        let mut start_m = self.start_m;
+        let mut reach_m = SPAWN_REACH_M;
         // The fleet is the boats chained to its centre by hops no longer than
         // the radius in which a client gets boats. The centre is the medoid
         // of the live boats, or of the wrecks when none is live, so
         // stragglers out of sight neither move nor widen the fleet.
-        let fleet_centre_m = medoid_m(&live_boats_m)
+        let mut centre_m = medoid_m(&self.live_boats_m)
             .or_else(|| medoid_m(&boats_m))
-            .unwrap_or(self.start_m);
-        let mut frontier_m = vec![fleet_centre_m];
+            .unwrap_or_else(|| {
+                start_m = self.calm_start_m();
+                reach_m = f64::INFINITY;
+                start_m
+            });
+        let mut frontier_m = vec![centre_m];
         let mut outside_m = boats_m.clone();
         let mut fleet_radius_m = None;
         while let Some(member_m) = frontier_m.pop() {
@@ -466,14 +443,16 @@ impl GameMatch {
                     fleet_radius_m = Some(
                         fleet_radius_m
                             .unwrap_or(0.0_f64)
-                            .max(distance_m(fleet_centre_m, *boat_m)),
+                            .max(distance_m(centre_m, *boat_m)),
                     );
                 }
                 !linked
             });
         }
-        let minimum_radius_m = fleet_radius_m.map_or(0.0, |radius_m| radius_m + SPAWN_CLEARANCE_M);
-        let mut random_bits = self.match_seed ^ player_number.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut minimum_radius_m =
+            fleet_radius_m.map_or(0.0, |radius_m| radius_m + SPAWN_CLEARANCE_M);
+        let mut random_bits =
+            self.match_seed ^ self.player_number.wrapping_mul(0x9e37_79b9_7f4a_7c15);
         random_bits = (random_bits ^ (random_bits >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         random_bits = (random_bits ^ (random_bits >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         random_bits ^= random_bits >> 31;
@@ -491,10 +470,10 @@ impl GameMatch {
                 let bearing_rad = initial_bearing_rad
                     + std::f64::consts::TAU * candidate as f64 / SPAWN_BEARING_CANDIDATES as f64;
                 let candidate_m =
-                    fleet_centre_m + Vector::new(bearing_rad.cos(), bearing_rad.sin()) * radius_m;
+                    centre_m + Vector::new(bearing_rad.cos(), bearing_rad.sin()) * radius_m;
                 let candidate_m =
                     Vector::from(self.world_geometry.wrap_position_m(candidate_m.into()));
-                if distance_m(fleet_centre_m, candidate_m) < minimum_radius_m
+                if distance_m(centre_m, candidate_m) < minimum_radius_m
                     || boats_m
                         .iter()
                         .any(|boat_m| distance_m(candidate_m, *boat_m) < SPAWN_CLEARANCE_M)
@@ -543,10 +522,100 @@ impl GameMatch {
                     break 'spawn candidate_m;
                 }
             }
-            // Wider steps farther out bound the search in a wide pack, which
-            // one simulation tick waits for.
+            // Wider steps farther out bound the search in a wide pack.
             radius_m += SPAWN_CLEARANCE_M.max(radius_m / 8.0);
+            if radius_m > minimum_radius_m + reach_m {
+                start_m = self.calm_start_m();
+                centre_m = start_m;
+                minimum_radius_m = 0.0;
+                radius_m = 0.0;
+                reach_m = f64::INFINITY;
+            }
         };
+        Spawn {
+            position_m,
+            start_m,
+        }
+    }
+}
+
+struct GameMatch {
+    parameters: BoatParameters,
+    simulation: SharedSimulation,
+    players: Vec<Player>,
+    // The impulse of a ram that began on the last tick, none for older contacts.
+    active_hull_contacts: HashMap<(String, String), Option<f64>>,
+    next_impact_id: u64,
+    impacts: Vec<protocol::HullImpact>,
+    match_seed: u64,
+    world_geometry: WorldGeometry,
+    /// Where the next boat starts when the match has none.
+    start_m: Vector,
+    tick: u64,
+}
+
+impl GameMatch {
+    #[cfg(test)]
+    fn new(match_seed: u64) -> Self {
+        Self::new_with_world_geometry(match_seed, WorldGeometry::default())
+    }
+
+    fn new_with_world_geometry(match_seed: u64, world_geometry: WorldGeometry) -> Self {
+        Self {
+            parameters: dinghy_parameters(),
+            simulation: SharedSimulation::new_with_world_geometry(world_geometry),
+            players: Vec::new(),
+            active_hull_contacts: HashMap::new(),
+            next_impact_id: 1,
+            impacts: Vec::new(),
+            match_seed,
+            world_geometry,
+            start_m: match_start_m(world_geometry, match_seed, 0),
+            tick: 0,
+        }
+    }
+
+    fn has_player_capacity(&self) -> bool {
+        self.players.len() < MAX_MATCH_BOATS
+    }
+
+    /// Whether a player who joins gets a boat.
+    fn boat_free(&self) -> bool {
+        self.has_player_capacity() || self.players.iter().any(|player| player.wreck)
+    }
+
+    /// Removes the oldest wreck.
+    fn make_room(&mut self) {
+        let oldest = (0..self.players.len())
+            .filter(|&boat| self.players[boat].wreck)
+            .min_by_key(|&boat| self.players[boat].wrecked_tick);
+        if let Some(boat) = oldest {
+            self.players.remove(boat);
+            self.simulation.remove_boat(boat);
+        }
+    }
+
+    fn spawn_search(&self, player_number: u64) -> SpawnSearch {
+        let place_m = |boat| self.simulation.motion(boat).position_m;
+        let (wrecks, live_boats): (Vec<usize>, Vec<usize>) =
+            (0..self.players.len()).partition(|&boat| self.players[boat].wreck);
+        SpawnSearch {
+            match_seed: self.match_seed,
+            world_geometry: self.world_geometry,
+            tick: self.tick,
+            start_m: self.start_m,
+            live_boats_m: live_boats.into_iter().map(place_m).collect(),
+            wrecks_m: wrecks.into_iter().map(place_m).collect(),
+            player_number,
+        }
+    }
+
+    fn place_player(&mut self, player_id: String, spawn: Spawn) {
+        let Spawn {
+            position_m,
+            start_m,
+        } = spawn;
+        self.start_m = start_m;
         let wind = procedural_world_environment(
             self.world_geometry,
             self.match_seed,
@@ -958,11 +1027,28 @@ where
     let mut game_match = GameMatch::new_with_world_geometry(match_seed, world_geometry);
     let mut next_player_number = 1_u64;
     let mut next_boat_number = 1_u64;
+    // One search at a time, for the first who waits, so that it sees every
+    // earlier boat and leaves the other processors to the match.
+    let mut joins: VecDeque<Join> = VecDeque::new();
+    let mut spawn_search = tokio::task::JoinSet::new();
     let mut ticker = interval(Duration::from_secs_f64(1.0 / 60.0));
     let mut upgrades = tokio::task::JoinSet::new();
     let mut sessions = tokio::task::JoinSet::new();
     tokio::pin!(shutdown);
     loop {
+        while spawn_search.is_empty()
+            && let Some(join) = joins.front()
+        {
+            if connections
+                .get(&join.player_id)
+                .is_some_and(|session| session.can_join(&game_match))
+            {
+                let search = game_match.spawn_search(next_boat_number);
+                spawn_search.spawn_blocking(move || search.run());
+            } else {
+                joins.pop_front();
+            }
+        }
         tokio::select! {
             result = &mut shutdown => {
                 result.map_err(|error| Box::new(error) as Box<dyn Error + Send + Sync>)?;
@@ -1016,6 +1102,15 @@ where
             Some(result) = sessions.join_next(), if !sessions.is_empty() => {
                 if let Err(error) = result {
                     eprintln!("WebTransport session task failed: {error}");
+                }
+            }
+            Some(result) = spawn_search.join_next(), if !spawn_search.is_empty() => {
+                let join = joins.pop_front().unwrap();
+                match result {
+                    Ok(spawn) => if let Some(session) = connections.get_mut(&join.player_id) {
+                        session.board(&mut game_match, join.nickname, join.input_sequence, &mut next_boat_number, spawn);
+                    }
+                    Err(error) => eprintln!("Search for a new boat's place failed: {error}"),
                 }
             }
             Some(event) = incoming_events.recv() => match event {
@@ -1082,9 +1177,9 @@ where
                     connections.insert(player_id, SessionState { key, outbound, boat_id, flight_end_tick: 0, flight_radius_m: 0.0, last_viewport: None, spectator_target: None });
                     let _registration_result = registered.send(());
                 }
-                ConnectionEvent::Join { player_id, nickname, input_sequence } => {
-                    if let Some(session) = connections.get_mut(&player_id) {
-                        session.join(&mut game_match, nickname, input_sequence, &mut next_boat_number);
+                ConnectionEvent::Join(join) => {
+                    if joins.iter().all(|waiting| waiting.player_id != join.player_id) {
+                        joins.push_back(join);
                     }
                 }
                 ConnectionEvent::LeaveBoat { player_id, boat_id } => {
@@ -1199,7 +1294,7 @@ async fn handle_connection(
                         }
                     }
                     Some(Ok(IncomingMessage::Reliable(ClientMessage::Join { nickname, input_sequence }))) => {
-                        if events.send(ConnectionEvent::Join { player_id: player_id.clone(), nickname, input_sequence }).await.is_err() {
+                        if events.send(ConnectionEvent::Join(Join { player_id: player_id.clone(), nickname, input_sequence })).await.is_err() {
                             break Ok(());
                         }
                     }
@@ -1594,6 +1689,34 @@ mod tests {
         }
     }
 
+    impl GameMatch {
+        fn add_player(&mut self, player_id: String, player_number: u64) {
+            let spawn = self.spawn_search(player_number).run();
+            self.place_player(player_id, spawn);
+        }
+    }
+
+    impl SessionState {
+        fn join(
+            &mut self,
+            game_match: &mut GameMatch,
+            nickname: String,
+            input_sequence: i64,
+            next_boat_number: &mut u64,
+        ) {
+            if self.can_join(game_match) {
+                let spawn = game_match.spawn_search(*next_boat_number).run();
+                self.board(
+                    game_match,
+                    nickname,
+                    input_sequence,
+                    next_boat_number,
+                    spawn,
+                );
+            }
+        }
+    }
+
     fn player<'a>(game_match: &'a GameMatch, player_id: &str) -> &'a Player {
         game_match
             .players
@@ -1896,6 +2019,28 @@ mod tests {
             assert!(
                 sailed_m > 30.0,
                 "player number {player_number} got {sailed_m} m from {start_m}",
+            );
+        }
+    }
+
+    #[test]
+    fn new_players_start_elsewhere_when_no_water_near_the_fleet_is_clear() {
+        let world = WorldGeometry::default();
+        // On the solid ice about the pole, kilometres from its edge.
+        let mut game_match = game_match_with_boats(world, &[Vector::new(0.0, 31_000.0)]);
+        game_match.start_m = GameMatch::new(42).start_m;
+
+        for player_number in 1..=3 {
+            game_match.add_player(format!("new-{player_number}"), player_number);
+
+            let spawned_m = game_match
+                .simulation
+                .motion(player_number as usize)
+                .position_m;
+            let start_distance_m = (spawned_m - game_match.start_m).length();
+            assert!(
+                start_distance_m < 100.0,
+                "player number {player_number} spawned {start_distance_m} m from the match's start",
             );
         }
     }
