@@ -412,6 +412,7 @@ button.primary.waiting, button.primary.waiting:hover {
   z-index: 1;
   top: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   margin: 0 -1.6rem 1.2rem;
@@ -438,7 +439,7 @@ legend, .sound-controls h3, #gamepad-settings h3 {
 fieldset:disabled {
   opacity: .55;
 }
-#graphics-form select, #gamepad-settings select, #graphics-form input[type="number"] {
+#graphics-form select, #graphics-form input[type="number"] {
   width: 100%;
   background: #0a1824;
   font-size: .9rem;
@@ -459,6 +460,187 @@ fieldset:disabled {
 }
 .setting-row .hint {
   margin-top: .3rem;
+}
+/* The settings' controls. Each is a native input, so mouse, thumb, keyboard and
+   screen reader work without help.
+   Slider: .setting around a label, an output for the value and an
+   input.slider; --mark, from 0 to 1, draws a tick where a datalist snaps.
+   Few choices: .choices around labels, each with a radio button and a span.
+   On or off: label.switch around a checkbox and a span, which can hold a .hint
+   beneath the name. */
+.setting {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0 1rem;
+  align-items: baseline;
+}
+.setting > :is(.hint, .slider, .choices) {
+  grid-column: 1 / -1;
+}
+.setting output {
+  color: #fff;
+  font-size: .9rem;
+  font-variant-numeric: tabular-nums;
+}
+.setting > .hint {
+  margin-top: .3rem;
+}
+.slider {
+  --thumb: 1.5rem;
+  appearance: none;
+  width: 100%;
+  height: 2.8rem;
+  margin: 0;
+  border-radius: .45rem;
+  background:
+    linear-gradient(#eee9df, #eee9df) calc(var(--thumb) / 2 + (100% - var(--thumb)) * var(--mark, -9)) 50% / 2px 1.1rem no-repeat,
+    linear-gradient(#5b6a72, #5b6a72) 50% / calc(100% - var(--thumb)) .3rem no-repeat;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+#settings .slider:focus {
+  outline-offset: -2px;
+}
+.slider::-webkit-slider-thumb {
+  appearance: none;
+  width: var(--thumb);
+  height: var(--thumb);
+  border: 3px solid #101e2a;
+  border-radius: 50%;
+  background: var(--brass);
+}
+.slider::-moz-range-thumb {
+  box-sizing: border-box;
+  width: var(--thumb);
+  height: var(--thumb);
+  border: 3px solid #101e2a;
+  border-radius: 50%;
+  background: var(--brass);
+}
+.choices {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  margin-top: .5rem;
+}
+.choices label {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 2.8rem;
+  margin-left: -1px;
+  padding: .3rem .4rem;
+  border: 1px solid var(--line);
+  background: #0a1824;
+  text-align: center;
+  cursor: pointer;
+}
+.choices label:first-of-type {
+  margin-left: 0;
+  border-radius: .45rem 0 0 .45rem;
+}
+.choices label:last-of-type {
+  border-radius: 0 .45rem .45rem 0;
+}
+.choices input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.choices label:hover {
+  background: #172c3a;
+}
+.choices label:has(:checked) {
+  z-index: 1;
+  border-color: var(--brass);
+  background: #2c3a3f;
+  color: var(--brass);
+  font-weight: 600;
+}
+.choices label:has(:focus-visible) {
+  z-index: 2;
+  outline: 2px solid var(--brass);
+  outline-offset: 3px;
+}
+.switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  min-height: 2.8rem;
+  cursor: pointer;
+}
+.switch input {
+  flex: none;
+  order: 1;
+  appearance: none;
+  width: 3rem;
+  height: 1.7rem;
+  margin: 0;
+  border: 1px solid #8b99a3;
+  border-radius: 1rem;
+  background: radial-gradient(circle at .8rem 50%, #a8b5bf .5rem, transparent .55rem) #0a1824;
+  cursor: pointer;
+}
+.switch input:checked {
+  border-color: var(--brass);
+  background: radial-gradient(circle at calc(100% - .8rem) 50%, #162430 .5rem, transparent .55rem) var(--brass);
+}
+.stick-test {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1.1rem;
+  margin-top: .6rem;
+}
+.stick-test svg {
+  flex: none;
+  width: 9rem;
+  fill: none;
+  stroke-width: 2;
+}
+.stick-test > div {
+  flex: 1 1 6rem;
+}
+.stick-test .range {
+  fill: #0a1824;
+  stroke: #5b6a72;
+}
+.stick-test .zone {
+  fill: #a8b5bf33;
+  stroke: #a8b5bf;
+}
+.stick-test .farthest {
+  stroke: #eee9df;
+  stroke-dasharray: 5 4;
+}
+.stick-test .push {
+  stroke: var(--brass);
+  stroke-width: 4;
+}
+.stick-test .dot {
+  fill: #101e2a;
+  stroke: #eee9df;
+  stroke-width: 3;
+}
+.stick-test .steers .dot {
+  fill: var(--brass);
+  stroke: #fff2d4;
+}
+#stick-state {
+  font-size: .9rem;
+  font-weight: 600;
+}
+.stick-test .hint {
+  margin-top: .3rem;
+}
+#stick-calibrate {
+  margin-top: .6rem;
+  font-size: .9rem;
 }
 .setting-options {
   border-block: 1px solid var(--line);
@@ -496,18 +678,19 @@ small, .hint {
   margin: 0;
   flex: none;
 }
-.checkbox .hint {
+:is(.checkbox, .switch) .hint {
   display: block;
   margin-top: .25rem;
   font-weight: 400;
 }
 .settings-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 1rem;
 }
 #graphics-note {
-  flex: 1;
+  flex: 1 1 8rem;
 }
 #graphics-reset {
   font-size: .8rem;
