@@ -111,27 +111,46 @@ mod tests {
             ]
         );
     }
+    const LISTENER_M: [f64; 2] = [-9_999.5, -19_999.5];
+
+    /// Three seconds of the world with a flash within the listener's hearing.
+    fn stormy_seconds() -> [f64; 2] {
+        (1..2_000)
+            .find_map(|quarter_day| {
+                let start = 21_600.0 * f64::from(quarter_day);
+                StormField::default()
+                    .events(
+                        WorldGeometry::default(),
+                        0x5eed,
+                        LISTENER_M,
+                        start,
+                        start + 60.0,
+                    )
+                    .first()
+                    .map(|flash| [flash.seconds - 1.5, flash.seconds + 1.5])
+            })
+            .expect("thunderstorms should pass the listener")
+    }
+
     #[test]
     fn candidates_wrap_and_do_not_depend_on_query_order() {
         let g = WorldGeometry::default();
+        let [from, to] = stormy_seconds();
         let mut a = StormField::default();
         let mut b = StormField::default();
-        let p = [-9_999.5, -19_999.5];
-        let first = a.events(g, 0x5eed, p, 592_804.0, 592_807.0);
+        let p = LISTENER_M;
+        let first = a.events(g, 0x5eed, p, from, to);
         b.events(g, 0x5eed, [0.0, 1_000_000.0], 12.0, 40.0);
-        let wrapped = b.events(g, 0x5eed, [p[0] - g.width_m(), p[1]], 592_804.0, 592_807.0);
-        assert!(
-            !first.is_empty(),
-            "natural convective-weather fixture must produce a channel"
-        );
+        let wrapped = b.events(g, 0x5eed, [p[0] - g.width_m(), p[1]], from, to);
+        assert!(!first.is_empty());
         assert_eq!(first, wrapped);
-        assert_eq!(first, a.events(g, 0x5eed, p, 592_804.0, 592_807.0));
+        assert_eq!(first, a.events(g, 0x5eed, p, from, to));
     }
     #[test]
     fn flashes_light_up_at_the_base_of_their_own_cloud() {
         let geometry = WorldGeometry::default();
-        let listener = [-9_999.5, -19_999.5];
-        let events = StormField::default().events(geometry, 0x5eed, listener, 585_291.0, 585_294.0);
+        let [from, to] = stormy_seconds();
+        let events = StormField::default().events(geometry, 0x5eed, LISTENER_M, from, to);
         assert!(!events.is_empty());
         for event in events {
             let weather = game::procedural_weather(
@@ -147,7 +166,7 @@ mod tests {
                 geometry,
                 event.seconds - 1e-7,
                 event.seconds + 0.01,
-                listener,
+                LISTENER_M,
                 vec![event],
             )[0];
             assert_eq!(
