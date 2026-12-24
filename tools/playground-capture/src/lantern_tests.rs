@@ -105,6 +105,7 @@ fn low_lantern_shadows_cover_caps_cage_seams_and_far_receivers() {
         &layout,
         wgpu::TextureFormat::Rgba8UnormSrgb,
         [&blank; 5],
+        false,
     )
     .unwrap();
     let mut options = default_options();

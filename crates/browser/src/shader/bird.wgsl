@@ -36,7 +36,9 @@ fn vertex_bird(
 // The bird's light, before the eye's response.
 fn bird_stimulus(input: BirdOutput) -> vec3<f32> {
     // A bird's own shadow never falls on its upper side.
-    let light = boat_illumination(input.position_m, normalize(input.normal), 1.0);
+    let light = boat_illumination(
+        input.position_m, boat_light(input.position_m), normalize(input.normal), 1.0,
+    );
     return seen_through_air(input.albedo * light, input.css_position_px);
 }
 

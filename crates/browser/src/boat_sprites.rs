@@ -187,16 +187,25 @@ impl BoatSprites {
         scene_layout: &wgpu::BindGroupLayout,
         output_format: wgpu::TextureFormat,
     ) -> Result<Self, String> {
-        Self::with_images(device, queue, scene_layout, output_format, BOAT_IMAGES)
+        Self::with_images(
+            device,
+            queue,
+            scene_layout,
+            output_format,
+            BOAT_IMAGES,
+            false,
+        )
     }
 
-    /// `new` drawing the PNG `images` in place of `BOAT_IMAGES`.
+    /// `new` drawing the PNG `images` in place of `BOAT_IMAGES`, the light
+    /// worked out at the boats' corners or in every pixel.
     pub fn with_images(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         scene_layout: &wgpu::BindGroupLayout,
         output_format: wgpu::TextureFormat,
         images: [&[u8]; 5],
+        light_every_pixel: bool,
     ) -> Result<Self, String> {
         let vision = output_format == crate::VISION_COLOR_FORMAT;
         let sprite_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -375,6 +384,7 @@ impl BoatSprites {
                         constants: &[
                             ("IS_SAIL", if sail { 1.0 } else { 0.0 }),
                             ("VISION_INTERMEDIATE", f64::from(vision)),
+                            ("LIGHT_EVERY_PIXEL", f64::from(light_every_pixel)),
                         ],
                         ..Default::default()
                     },

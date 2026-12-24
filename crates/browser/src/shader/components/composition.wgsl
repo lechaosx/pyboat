@@ -30,6 +30,68 @@ fn surface_light_at(
     );
 }
 
+// The light that reaches a surface from all around, by what sends it.
+struct DiffuseLight {
+    clear_sky: vec3<f32>,
+    canopy: vec3<f32>,
+    bounce: vec3<f32>,
+};
+
+// The diffuse part of `light` where the region's clouds pass
+// `beam_transmittance` of the Sun's and the Moon's beams on average.
+fn surface_diffuse_light(
+    light: SurfaceLight,
+    beam_transmittance: vec2<f32>,
+    bounce_conditions: GroundBounceConditions,
+    contribution: vec4<f32>,
+) -> DiffuseLight {
+    let split = light.ambient.split;
+    let clear_sky = split.diffuse_share * contribution.z * light.ambient.clear_sky;
+    let canopy = contribution.w * (light.ambient.canopy + light.ambient.canopy_scattered);
+    let first_pass_light = clear_sky + canopy
+        + contribution.x * beam_transmittance.x * split.direct.x * light.sun_color
+        + contribution.y * beam_transmittance.y * split.direct.y * light.moon_color;
+    return DiffuseLight(clear_sky, canopy, ground_bounce_light(
+        first_pass_light,
+        bounce_conditions.sky_reflectance.x + bounce_conditions.sky_reflectance.y,
+        bounce_conditions.albedo,
+    ));
+}
+
+// The shares of the Sun's and the Moon's beams that the clouds' shadows leave,
+// where `moon_weight` of the Moon's show.
+fn surface_cloud_shadows(
+    direct_light: CelestialReceiverLight,
+    beam_transmittance: vec2<f32>,
+    moon_weight: f32,
+    visibility: f32,
+) -> vec2<f32> {
+    let cloud_transmittance = mix(
+        vec2<f32>(1.0),
+        celestial_cloud_transmittance_at(direct_light),
+        visibility,
+    );
+    let regional_cloud_transmittance = mix(
+        vec2<f32>(1.0),
+        beam_transmittance,
+        visibility * tuning.cloud_shadows.x,
+    );
+    return vec2<f32>(
+        cloud_shadow_transmittance(
+            cloud_transmittance.x,
+            regional_cloud_transmittance.x,
+            direct_light.sun_direction,
+            1.0,
+        ),
+        cloud_shadow_transmittance(
+            cloud_transmittance.y,
+            regional_cloud_transmittance.y,
+            direct_light.moon_direction,
+            moon_weight,
+        ),
+    );
+}
+
 // The light a surface returns by its `response`, of whose Sun and Moon
 // beams the boats leave `boat_shadow`. `contribution` and
 // `cloud_shadow_visibility` gate light contributions and cloud shadows out
@@ -44,60 +106,30 @@ fn fragment_surface_light(
     contribution: vec4<f32>,
     cloud_shadow_visibility: f32,
 ) -> vec3<f32> {
-    let ambient_light = light.ambient;
     let beam_transmittance = bounce_conditions.cumulus_beam_transmittance
-        * ambient_light.beam_transmittance;
-    let cloud_transmittance = mix(
-        vec2<f32>(1.0),
-        celestial_cloud_transmittance_at(direct_light),
+        * light.ambient.beam_transmittance;
+    let cloud_shadow = surface_cloud_shadows(
+        direct_light,
+        beam_transmittance,
+        moon_cloud_shadow_weight(direct_light, light.ambient),
         cloud_shadow_visibility,
     );
-    let regional_cloud_transmittance = mix(
-        vec2<f32>(1.0),
-        beam_transmittance,
-        cloud_shadow_visibility * tuning.cloud_shadows.x,
-    );
-    let sun_transmittance = cloud_shadow_transmittance(
-        cloud_transmittance.x,
-        regional_cloud_transmittance.x,
-        direct_light.sun_direction,
-        1.0,
-    );
-    let moon_transmittance = cloud_shadow_transmittance(
-        cloud_transmittance.y,
-        regional_cloud_transmittance.y,
-        direct_light.moon_direction,
-        moon_cloud_shadow_weight(direct_light, ambient_light),
-    );
-    let split = ambient_light.split;
-    let clear_sky = split.diffuse_share * contribution.z * ambient_light.clear_sky;
-    let canopy = contribution.w * (ambient_light.canopy + ambient_light.canopy_scattered);
-    let ambient = clear_sky + canopy;
-    let sun_color = light.sun_color;
-    let moon_color = light.moon_color;
-    let first_pass_light = ambient
-        + contribution.x * beam_transmittance.x * split.direct.x * sun_color
-        + contribution.y * beam_transmittance.y * split.direct.y * moon_color;
-    let bounce = ground_bounce_light(
-        first_pass_light,
-        bounce_conditions.sky_reflectance.x + bounce_conditions.sky_reflectance.y,
-        bounce_conditions.albedo,
-    );
-    return response.clear_sky * clear_sky
-        + response.canopy * canopy
-        + response.bounce * bounce
+    let diffuse = surface_diffuse_light(light, beam_transmittance, bounce_conditions, contribution);
+    return response.clear_sky * diffuse.clear_sky
+        + response.canopy * diffuse.canopy
+        + response.bounce * diffuse.bounce
         + contribution.x
             * terrain_shadow_transmittance.x
             * boat_shadow.x
-            * sun_transmittance
+            * cloud_shadow.x
             * response.sun
-            * sun_color
+            * light.sun_color
         + contribution.y
             * terrain_shadow_transmittance.y
             * boat_shadow.y
-            * moon_transmittance
+            * cloud_shadow.y
             * response.moon
-            * moon_color;
+            * light.moon_color;
 }
 
 // The composed surface at a rendered position: its height, the relief

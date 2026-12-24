@@ -365,7 +365,7 @@ export class BoatPass {
     this.sceneLayout = device.createBindGroupLayout({ entries: [
       { binding: 0, visibility: 3, buffer: { type: "uniform" } },
       { binding: 7, visibility: 2, texture: { sampleType: "unfilterable-float" } },
-      { binding: 1, visibility: 2, texture: { sampleType: "unfilterable-float", viewDimension: "2d-array" } },
+      { binding: 1, visibility: 3, texture: { sampleType: "unfilterable-float", viewDimension: "2d-array" } },
       { binding: 2, visibility: 2, texture: { viewDimension: "2d-array" } },
       { binding: 3, visibility: 2, sampler: {} },
       { binding: 9, visibility: 2, texture: { sampleType: "depth", viewDimension: "2d-array" } },
