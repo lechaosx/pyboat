@@ -166,8 +166,8 @@ struct SurfaceBakeFactors {
 
 var<private> surface_baking: bool = false;
 // Whether covers break into patches and bodies, as the bake and direct
-// composition do. The scene's stand-in for texels not baked yet leaves it
-// unset and shows the smooth shares, whose means the patches keep.
+// composition do. The lighting tests leave it unset and measure the smooth
+// shares, whose means the patches keep.
 var<private> covers_broken: bool = false;
 var<private> surface_bake_factors: SurfaceBakeFactors;
 

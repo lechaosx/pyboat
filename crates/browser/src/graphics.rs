@@ -143,7 +143,7 @@ impl GraphicsQuality {
 
     /// How many of the metre-scale micro-relief material field's six octaves
     /// the scene evaluates. The baked surface holds all six at every tier, so
-    /// the limit applies only to positions evaluated directly.
+    /// the game's limit reaches only the unresolved slope it gives ice.
     pub fn material_micro_octaves(self) -> u32 {
         match self {
             Self::Low => 0,

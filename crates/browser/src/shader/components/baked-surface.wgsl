@@ -23,7 +23,9 @@
 // `scene.baked_surface_grid_m` is the read level's first valid texel centre
 // relative to the camera, then its spacing; `scene.baked_surface_texels` is
 // that texel's toroidal slot, then the valid extent; `scene.baked_surface_level.x`
-// is the level. Positions outside the valid extent compose the surface directly.
+// is the level. The read level holds the whole view from a view's first frame
+// (`BakedSurface::frame`), and composing the ground from its causes here too
+// would make up a quarter of the scene's shader, which players wait for.
 // `scene.baked_surface_other_grid_m` and `scene.baked_surface_other_texels`
 // hold the other level's rows, whose level is `scene.baked_surface_level.y`.
 @group(0) @binding(5)
@@ -286,21 +288,6 @@ fn baked_sea_ice_at(cell: BakedSurfaceCell) -> BakedSeaIce {
     );
 }
 
-// Patches of whole ice stand in for floes until the bake fills in, since
-// cutting floes would slow every pixel of the scene through the registers it
-// takes, even where no ice is near.
-// Compromise: a boat can meet floes a few frames before they show.
-fn composed_floe_at(position_m: vec2<f32>, spacing_m: f32) -> Floe {
-    var floe: Floe;
-    floe.openness = 0.75 + 0.5 * terrain_simplex_noise_value(
-        noise_key(FLOE_WARP_NOISE_FIELD, 0u), position_m, 700.0);
-    floe.size_m = LARGEST_FLOE_M;
-    floe.inside_m = LARGEST_FLOE_M;
-    floe.lead_m = -1e3;
-    floe.ridge = -1e3;
-    return floe;
-}
-
 // The highest body the bake stands on the ground, and the farthest its
 // shadow is followed.
 const HIGHEST_BODY_M: f32 = 6.8;
@@ -365,36 +352,22 @@ fn scene_surface_at(
         cluster = terrain_broad_noise(TERRAIN_CLUSTER_NOISE, position_m, circle_position);
         openness = sea_ice_openness(climate, cluster.value, -bed_depth_m);
     }
-    if offshore && bed_depth_m > baked_bed_reach_m() && openness >= FLOE_OPEN_WATER {
-        var bed: TerrainSample;
-        bed.elevation_m = -bed_depth_m;
-        bed.material_elevation_m = -bed_depth_m;
-        bed.bedrock_elevation_m = -bed_depth_m;
-        bed.cluster = cluster;
-        return composed_scene_surface(
-            position_m,
-            bed,
-            water_height_m,
-            atmosphere,
+    let unseen = bed_depth_m + min(water_height_m, 0.0) > baked_bed_reach_m();
+    if offshore && unseen && openness >= FLOE_OPEN_WATER {
+        return SceneSurface(
+            -bed_depth_m,
+            vec2<f32>(0.0),
+            false,
+            visual_water_surface(position_m, vec3<f32>(0.0), -bed_depth_m, atmosphere),
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
         );
     }
     let cell = baked_surface_cell(position_m);
-    if !cell.valid {
-        // Compromise: composed directly, here and in the capture tool's
-        // `scene_direct`, sand beds lose their ripples, which only the bake
-        // holds.
-        let terrain = procedural_terrain_sample_with_climate_from_circle(
-            position_m,
-            circle_position,
-            climate,
-        );
-        return composed_scene_surface(
-            position_m,
-            terrain,
-            water_height_m,
-            atmosphere,
-        );
-    }
     let baked_height = baked_height_at(cell);
     let baked_elevation = baked_height.elevation;
     var elevation = baked_elevation;
@@ -524,9 +497,8 @@ fn scene_surface_at(
     }
     var sand_cover = lighting.z;
     if (among_ice && !is_land) || EVALUATE_ALL_BRANCHES {
-        // Compromise: only baked positions draw the ledge and the broken ice.
-        // Composed directly, cracks show open water: the scene compiles that
-        // composition too, for its stand-in ice, which has neither.
+        // Compromise: only the bake's readers draw the ledge and the broken ice;
+        // composed directly, cracks show open water.
         // Between texels across a crack the slope is not that of a rim.
         let slope = clamp(length(ice.openness_gradient), 1e-5, 0.3);
         let ledge = select(

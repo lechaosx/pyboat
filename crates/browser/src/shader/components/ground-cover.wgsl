@@ -1,8 +1,7 @@
 // How the shares of ground a spot's causes give fall into whole covers:
 // ragged patches, stones, tussocks and crowns. Each step keeps the mean share,
 // and what the footprint cannot resolve stays a share, so the ground keeps its
-// colour at every zoom. The surface bake and the direct shaders break
-// covers up; the scene's stand-in for texels not baked yet keeps the shares.
+// colour at every zoom.
 
 const ROCK_COVER_NOISE_FIELD: u32 = 73u;
 const SEDIMENT_COVER_NOISE_FIELD: u32 = 74u;

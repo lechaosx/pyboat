@@ -178,8 +178,7 @@ pub struct BakedSurfaceFrame {
 }
 
 impl BakedSurfaceFrame {
-    /// A frame that bakes nothing and leaves every position to direct
-    /// evaluation.
+    /// A frame that bakes nothing and holds no ground to read.
     pub fn direct() -> Self {
         Self {
             fill: BakedSurfaceFill {
@@ -676,6 +675,11 @@ fn bake_cells(
 ) -> Vec<Cells> {
     let view = level.view(half_view_m, 1.0).intersection(level.window);
     let mut fills = Vec::new();
+    // The view alone fits a frame's budget. Cells beside it, left from before a
+    // jump, would have those between them and the view baked too.
+    if !whole && valid.intersection(view) != view {
+        *valid = valid.intersection(view);
+    }
     if valid.is_empty() {
         let [width, height] = view.size();
         let rows = (*budget / width.max(1)).min(height);
@@ -1175,7 +1179,7 @@ mod tests {
                 let frame = surface.frame(world, SEED, [800.0, 0.0], view, footprint_m);
                 assert!(
                     view_baked(&frame, world, view),
-                    "{scene:?} at {footprint_m} m leaves the view to direct evaluation",
+                    "{scene:?} at {footprint_m} m leaves part of the view without ground",
                 );
                 assert!(
                     i64::from(frame.fill_texels) * 15 <= level,
@@ -1206,7 +1210,7 @@ mod tests {
             let frame = frame_at(view);
             assert!(
                 view_baked(&frame, world, view),
-                "frame {frame_index} leaves the view to direct evaluation",
+                "frame {frame_index} leaves part of the view without ground",
             );
             assert!(
                 i64::from(frame.fill_texels) * 2 <= sizes.fill_budget_texels,
@@ -1259,6 +1263,49 @@ mod tests {
             !frame.has_fills()
         });
         assert!(settled.is_some(), "a one-pixel scene keeps baking");
+    }
+
+    /// The scene's shader has nothing else to draw the ground from.
+    #[test]
+    fn every_frame_reads_a_level_that_holds_its_whole_view() {
+        let world = WorldGeometry::default();
+        let mut state = SEED;
+        let mut between = |low: f32, high: f32| {
+            state = state
+                .wrapping_mul(0x5851_f42d_4c95_7f2d)
+                .wrapping_add(0x1405_7b7e_f767_814f);
+            low + (high - low) * (state >> 40) as f32 / (1_u64 << 24) as f32
+        };
+        for game in 0..100 {
+            let scene = [between(200.0, 3840.0), between(200.0, 2160.0)].map(f32::round);
+            let memory_bytes = 1_u64 << between(20.0, 30.0) as u32;
+            let sizes = baked_surface_sizes((scene[0] as u32, scene[1] as u32), memory_bytes);
+            let mut surface = BakedSurface::new(sizes);
+            let half_world_m = [world.width_m(), world.height_m()].map(|size| 0.5 * size as f32);
+            let mut camera_m = half_world_m.map(|half| between(-half, half));
+            let mut height_m = between(4.0, 2_000.0);
+            for frame in 0..100 {
+                let view_m = [scene[0] / scene[1] * height_m, height_m];
+                let read = surface.frame(world, SEED, camera_m, view_m, height_m / scene[1]);
+                assert!(
+                    view_baked(&read, world, view_m),
+                    "game {game}, frame {frame}: {scene:?} px of {memory_bytes} bytes \
+                     show {view_m:?} m about {camera_m:?}",
+                );
+                surface.commit();
+                let pan = between(0.0, 1.0);
+                match between(0.0, 100.0) as u32 {
+                    0..=2 => camera_m = half_world_m.map(|half| between(-half, half)),
+                    3..=5 => height_m = between(4.0, 2_000.0),
+                    6 => surface.invalidate(),
+                    7..=60 => height_m = (height_m * between(0.9, 1.1)).clamp(4.0, 2_000.0),
+                    _ => {}
+                }
+                camera_m[0] += pan * between(-1.0, 1.0) * view_m[0];
+                camera_m[1] = (camera_m[1] + pan * between(-1.0, 1.0) * view_m[1])
+                    .clamp(-half_world_m[1], half_world_m[1]);
+            }
+        }
     }
 
     #[test]
@@ -1351,7 +1398,7 @@ mod tests {
             assert!(i64::from(frame.fill_texels) <= sizes().fill_budget_texels);
             assert!(
                 view_baked(&frame, world, BOAT_VIEW_M),
-                "frame {frame_index} leaves the view to direct evaluation"
+                "frame {frame_index} leaves part of the view without ground"
             );
             read_spacings.push(spacing_y_m(&frame));
             if !frame.has_fills() {
@@ -1405,7 +1452,7 @@ mod tests {
             assert!(i64::from(frame.fill_texels) <= sizes().fill_budget_texels);
             assert!(
                 view_baked(&frame, world, narrow),
-                "frame {frame_index} leaves the view to direct evaluation",
+                "frame {frame_index} leaves part of the view without ground",
             );
             assert!(spacing_y_m(&frame) <= previous_spacing);
             previous_spacing = spacing_y_m(&frame);
@@ -1454,7 +1501,7 @@ mod tests {
             let frame = frame_at(view);
             assert!(
                 view_baked(&frame, world, view),
-                "frame {frame_index} at {view:?} leaves the view to direct evaluation",
+                "frame {frame_index} at {view:?} leaves part of the view without ground",
             );
             spacing_m = spacing_y_m(&frame);
         }

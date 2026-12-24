@@ -84,7 +84,10 @@ Start: [field_grids.rs](crates/browser/src/field_grids.rs),
 
 When a stored or coarse result stands in for something a shader could compute
 itself, the direct version stays. It fills in where nothing is stored yet, and
-tests compare the two; without that, errors pass for the intended look.
+tests compare the two; without that, errors pass for the intended look. The
+stored ground holds the whole view in every frame, which the test
+`every_frame_reads_a_level_that_holds_its_whole_view` checks, so there the
+direct version lives in the tools alone, and players don't wait for it to build.
 
 Start: [build.rs](crates/browser/build.rs), which assembles the game's, the
 playground's and the direct shaders from the same parts
