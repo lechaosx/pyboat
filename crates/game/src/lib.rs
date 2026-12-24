@@ -3802,7 +3802,7 @@ fn procedural_terrain_surface_causes(
 /// reef follows a depth of the broad landform, not the swell or the history of
 /// sea level that shape real ones, shelves too steep to hold a flat have none,
 /// and a stream feels only the depth over it: the reef neither turns the stream
-/// nor shelters the lagoon.
+/// nor shelters the lagoon from it.
 /// Keep synchronized with `coral_reef_flat_sample` in
 /// `crates/browser/src/shader/components/terrain.wgsl`.
 fn coral_reef_flat(
@@ -3816,10 +3816,27 @@ fn coral_reef_flat(
     if !(-5.0..-2.8).contains(&uncut_elevation_m) {
         return 0.0;
     }
-    let latitude_degrees = f64::from(field_latitude_degrees(world_geometry, position_m.y).abs());
     smoothstep_range(-5.0, -4.4, uncut_elevation_m)
         * (1.0 - smoothstep_range(-4.2, -2.8, uncut_elevation_m))
-        * (1.0 - smoothstep_range(28.0, 33.0, latitude_degrees))
+        * coral_growth(
+            world_geometry,
+            match_seed,
+            position_m,
+            island_ruggedness,
+            ruggedness_noise,
+        )
+}
+
+/// How well coral grows where the depth suits it.
+fn coral_growth(
+    world_geometry: WorldGeometry,
+    match_seed: u64,
+    position_m: Vector,
+    island_ruggedness: f64,
+    ruggedness_noise: f64,
+) -> f64 {
+    let latitude_degrees = f64::from(field_latitude_degrees(world_geometry, position_m.y).abs());
+    (1.0 - smoothstep_range(28.0, 33.0, latitude_degrees))
         * (1.0 - island_ruggedness)
         * (1.0
             - smoothstep_range(
@@ -3833,6 +3850,27 @@ fn coral_reef_flat(
                     0.0,
                 ),
             ))
+}
+
+/// `coral_growth` from the causes at a place.
+fn coral_growth_at(world_geometry: WorldGeometry, match_seed: u64, position_m: Vector) -> f64 {
+    let cluster = terrain_simplex_fractal_noise(
+        world_geometry,
+        match_seed,
+        TERRAIN_CLUSTER_NOISE_FIELD,
+        position_m,
+        8192.0,
+        TERRAIN_CLUSTER_OCTAVE_COUNT,
+        0.5,
+        TERRAIN_CLUSTER_CIRCLE_OCTAVE_COUNT,
+    );
+    coral_growth(
+        world_geometry,
+        match_seed,
+        position_m,
+        smoothstep_range(0.32, 0.58, f64::from(cluster)),
+        terrain_ruggedness_noise(world_geometry, match_seed, position_m),
+    )
 }
 
 /// The regional ruggedness of coasts and hills before its smoothstep.
