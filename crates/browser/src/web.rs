@@ -43,7 +43,15 @@ use crate::{
     LANDFORM_HORIZON_LAYER, LANDFORM_HORIZON_SHADER, MAX_SERVER_MESSAGE_BYTES, MultiplayerClient,
     OCCLUDER_FIELD_LAYERS, OCCLUDER_FIELD_SHADER, OCCLUDER_FIELD_TEXELS,
     OCCLUDER_FIELD_TEXTURE_LAYERS, OCEAN_WAVE_BAND_ROTATION_ROWS, ResolutionController,
-    SCENE_SHADER, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, ScenePicture, TerrainCache, TerrainCachePass, TerrainDepth, UpscaleTargets, Upscaler, ViewCloudMotion, WAVE_GRID_LAYER, WaveTiles, append_reliable_server_message_chunk, baked_surface_sizes, bounded_canvas_dimensions, cloud_noise_time_uniforms, disconnect_and_clear_pending_snapshot, field_grids, gameplay_view_height_m, noise_time_uniform, ocean_wave_uniforms, queue_latest_snapshot, requeue_failed_viewport, sample_view_cloud_state, scale_bar, scene_render_size, seasonal_phase_factors, surface_height_texture, view_width_m, viewport_interest_radius_m, visual_pixel_footprint_m, wave_tile_uniforms, webtransport_server_url, zoom_view_height_m, };
+    SCENE_SHADER, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, ScenePicture, TerrainCache,
+    TerrainCachePass, TerrainDepth, UpscaleTargets, Upscaler, ViewCloudMotion, WAVE_GRID_LAYER,
+    WaveTiles, append_reliable_server_message_chunk, baked_surface_sizes,
+    bounded_canvas_dimensions, cloud_noise_time_uniforms, disconnect_and_clear_pending_snapshot,
+    field_grids, gameplay_view_height_m, noise_time_uniform, ocean_wave_uniforms,
+    queue_latest_snapshot, requeue_failed_viewport, sample_view_cloud_state, scale_bar,
+    scene_render_size, seasonal_phase_factors, surface_height_texture, view_width_m,
+    visual_pixel_footprint_m, wave_tile_uniforms, webtransport_server_url, zoom_view_height_m,
+};
 
 #[wasm_bindgen(
     inline_js = "export function canvasHasHdrOutput(canvas) { return canvas.getContext('webgpu').getConfiguration?.()?.toneMapping?.mode === 'extended' && matchMedia('(dynamic-range: high)').matches; }"
