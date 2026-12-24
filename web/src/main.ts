@@ -1,4 +1,4 @@
-import { pointerVector, SteeringKeys, withDeadZone, worldSteering } from "./steering";
+import { deadZoneAround, pointerVector, SteeringKeys, StickRests, withDeadZone, worldSteering } from "./steering";
 import "./style.css";
 import { SailingAudio } from "./audio";
 import { reloadIfOutdated } from "./freshness";
@@ -49,13 +49,18 @@ const scaleLine = document.querySelector<HTMLElement>("#scale-line")!;
 const graphicsStorageKey = "graphics-settings";
 let savedGraphics = new URLSearchParams();
 try { savedGraphics = new URLSearchParams(localStorage.getItem(graphicsStorageKey) ?? ""); } catch { /* Session settings still work without storage. */ }
-const stickDeadZone = document.querySelector<HTMLSelectElement>("#stick-dead-zone")!;
+const stickDeadZone = document.querySelector<HTMLInputElement>("#stick-dead-zone")!;
 const stickDeadZoneStorageKey = "stick-dead-zone";
 try {
   const saved = localStorage.getItem(stickDeadZoneStorageKey);
-  if ([...stickDeadZone.options].some(option => option.value === saved)) stickDeadZone.value = saved!;
+  if (saved && Number.isFinite(Number(saved))) stickDeadZone.value = saved;
 } catch { /* The default still works without storage. */ }
-stickDeadZone.addEventListener("change", () => {
+function showDeadZone(): void {
+  stickDeadZone.ariaValueText = document.querySelector("output[for=stick-dead-zone]")!.textContent = `${Math.round(stickDeadZone.valueAsNumber * 100)}%`;
+}
+showDeadZone();
+stickDeadZone.addEventListener("input", () => {
+  showDeadZone();
   try { localStorage.setItem(stickDeadZoneStorageKey, stickDeadZone.value); } catch { /* The choice still applies this visit. */ }
 });
 const graphicsOverrides = new URLSearchParams(location.search);
@@ -102,6 +107,55 @@ function firstGamepad(): Gamepad | null {
 function stick(): [number, number] {
   const gamepad = firstGamepad();
   return gamepad ? withDeadZone(gamepad.axes, Number(stickDeadZone.value)) : [0, 0];
+}
+const stickPicture = document.querySelector<SVGElement>("#stick-picture")!;
+const stickState = document.querySelector<HTMLElement>("#stick-state")!;
+const stickHelp = document.querySelector<HTMLElement>("#stick-help")!;
+const stickCalibrate = document.querySelector<HTMLButtonElement>("#stick-calibrate")!;
+// The steering keys only move the picture's dot there.
+const triedKeys = new SteeringKeys();
+let stickRests = new StickRests();
+settings.addEventListener("keydown", event => {
+  // A list would take the letter for the start of a choice.
+  if (triedKeys.press(event) && !(event.target instanceof HTMLInputElement && event.target.type === "number")) event.preventDefault();
+});
+window.addEventListener("keyup", event => { triedKeys.release(event.code); });
+window.addEventListener("blur", () => triedKeys.clear());
+stickCalibrate.addEventListener("click", () => {
+  stickDeadZone.valueAsNumber = deadZoneAround(stickRests.farthest!);
+  stickDeadZone.dispatchEvent(new Event("input"));
+});
+/** Shows, while the settings are open, where the stick is and whether that steers. */
+function drawStick(timeMs: number): void {
+  if (settings.hidden) return;
+  requestAnimationFrame(drawStick);
+  const gamepad = firstGamepad();
+  const keyed: [number, number] = [triedKeys.axis("KeyD", "KeyA"), triedKeys.axis("KeyS", "KeyW")];
+  const byKeys = keyed.some(Boolean);
+  const [x = 0, y = 0] = byKeys ? keyed.map(value => value / Math.hypot(...keyed)) : gamepad?.axes ?? [];
+  const steers = byKeys || stick().some(Boolean);
+  if (gamepad) stickRests.watch(timeMs, gamepad.axes);
+  // Drawn at its true share of the way, a drift would hardly leave the middle.
+  const away = (share: number): number => 100 * Math.sqrt(Math.min(1, share));
+  const length = Math.hypot(x, y), scale = length && away(length) / length;
+  const set = (selector: string, attributes: Record<string, string>): void => {
+    const part = stickPicture.querySelector(selector)!;
+    for (const [name, value] of Object.entries(attributes)) part.setAttribute(name, value);
+  };
+  const farthest = stickRests.farthest;
+  set(".zone", { r: String(away(stickDeadZone.valueAsNumber)) });
+  set(".farthest", { r: String(away(farthest ?? 0)) });
+  stickPicture.querySelector(".farthest")!.toggleAttribute("hidden", !farthest);
+  set(".push", { d: steers ? `M0 0 ${x * scale} ${y * scale}` : "" });
+  set(".dot", { cx: String(x * scale), cy: String(y * scale) });
+  stickPicture.classList.toggle("steers", steers);
+  const say = (element: HTMLElement, text: string): void => { if (element.textContent !== text) element.textContent = text; };
+  const share = `${Math.round(Math.min(1, length) * 100)}%`;
+  say(stickState, byKeys ? "Keys always push all the way, so they steer" : !gamepad ? "No gamepad found" : steers ? `At ${share}, outside: steers` : `At ${share}, inside: doesn’t steer`);
+  say(stickHelp, gamepad ? "Let the stick spring back a few times. The dashed ring marks the farthest of its last five stops."
+    : "Connect a gamepad and press a button on it, or try the picture with W, A, S and D.");
+  stickCalibrate.hidden = farthest === undefined;
+  if (farthest !== undefined) say(stickCalibrate, `Set to ${Math.round(deadZoneAround(farthest) * 100)}%, just past it`);
 }
 let gamepadConfirmed = false;
 function readGamepad(): void {
@@ -197,6 +251,8 @@ graphicsOpen.addEventListener("click", () => {
   prepareSettings();
   showPanel("settings");
   settings.scrollTop = 0;
+  stickRests = new StickRests();
+  requestAnimationFrame(drawStick);
   graphicsClose.focus();
 });
 graphicsClose.addEventListener("click", closeSettings);

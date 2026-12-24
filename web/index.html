@@ -117,13 +117,29 @@
         </form>
         <section id="gamepad-settings">
           <h3>Gamepad</h3>
-          <div class="setting-row">
-            <div><label for="stick-dead-zone">Stick dead zone</label><p class="hint" id="stick-dead-zone-hint">How far the stick moves before it steers. Raise it if the boat turns by itself.</p></div>
+          <div class="setting">
+            <label for="stick-dead-zone">Stick dead zone</label><output for="stick-dead-zone"></output>
+            <p class="hint" id="stick-dead-zone-hint">How far the stick moves before it steers. Raise it if the boat turns by itself.</p>
             <!-- The default lies between Unity's 12.5% and the 24% XInput suggests for Xbox sticks. -->
-            <select id="stick-dead-zone" aria-describedby="stick-dead-zone-hint"><option value="0">Off</option><option value="0.05">5%</option><option value="0.1">10%</option><option value="0.15" selected>15%</option><option value="0.2">20%</option><option value="0.25">25%</option><option value="0.3">30%</option></select>
+            <input id="stick-dead-zone" class="slider" type="range" min="0" max="0.3" step="0.01" value="0.15" list="stick-dead-zone-default" style="--mark: .5" aria-describedby="stick-dead-zone-hint" />
+            <datalist id="stick-dead-zone-default"><option value="0.15"></option></datalist>
+          </div>
+          <div class="stick-test">
+            <svg id="stick-picture" viewBox="-104 -104 208 208" aria-hidden="true">
+              <circle class="range" r="100" />
+              <circle class="zone" />
+              <circle class="farthest" hidden />
+              <path class="push" />
+              <circle class="dot" r="8" />
+            </svg>
+            <div>
+              <p id="stick-state"></p>
+              <p id="stick-help" class="hint"></p>
+              <button id="stick-calibrate" type="button" hidden></button>
+            </div>
           </div>
         </section>
-        <div id="sound-settings"></div>
+        <div id="sound-settings" hidden></div>
         <!-- The AGPL gives players the source of the version they play: whoever hosts a changed one links to theirs here. -->
         <a class="source" href="https://github.com/lechaosx/pyboat" target="_blank" rel="noopener">Source code</a>
       </section>
