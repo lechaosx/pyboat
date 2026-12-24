@@ -2,13 +2,14 @@ import {
   controller_error, PlaygroundBoatDriver, PlaygroundBoatImage, playground_boat_image_count,
   playground_boat_shader_source, playground_boat_composite_shader_source, playground_boat_shadow_shader_source,
   playground_boat_shadow_coverage_shader_source,
-  playground_lantern_layout, playground_wake_field_shader_source,
+  playground_lantern_layout, playground_wake_field_shader_source, sample_playground_environment,
 } from "browser/playground";
 
 import {
   axes, defaultPreset, fields, changeAxis, describe, fillAxis, fillPreset, presets, serialize, type Shape, type Settings,
 } from "./controller-settings.ts";
 import type { BoatStart } from "./link.ts";
+import type { Conditions } from "./sampler-worker.ts";
 
 export const lanternLayoutEntries: GPUBindGroupLayoutEntry[] = [
   { binding: 17, visibility: 2, buffer: { type: "read-only-storage" } },
@@ -215,6 +216,18 @@ export class DrivingBoat {
     this.message.textContent = "";
     this.clearInput();
     this.syncActions();
+  }
+  /** The wind and water a boat meets now, rounded as the sampler takes them. */
+  conditions(driver: PlaygroundBoatDriver): Conditions {
+    const { width, height, seed } = this.getWorld();
+    const [x, y, velocityX, velocityY, angle] = driver.sound_motion() as unknown as [number, number, number, number, number];
+    const sample = sample_playground_environment(width, height, seed, BigInt(driver.state()[9]!), 0, x, y);
+    const [windX, windY] = [sample.wind_x_m_s, sample.wind_y_m_s];
+    const speed = (velocityX - sample.current_x_m_s) * Math.cos(angle) + (velocityY - sample.current_y_m_s) * Math.sin(angle);
+    sample.free();
+    const from = Math.atan2(-windY, -windX) - angle;
+    const degrees = Math.atan2(Math.sin(from), Math.cos(from)) * 180 / Math.PI;
+    return { windFromDegrees: Math.round(degrees / 5) * 5, windMS: Math.round(Math.hypot(windX, windY)), speedMS: Math.round(speed) };
   }
   leave(): void {
     if (!this.driver) return;

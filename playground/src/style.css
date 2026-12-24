@@ -299,9 +299,10 @@ main:has(#compare:not([hidden])) .view { margin-left: 28rem; }
 .conditions { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; align-items: end; }
 .conditions label { display: grid; gap: 0.25rem; color: var(--muted); font-size: 0.76rem; }
 .conditions select { color: #eee9df; font-size: 0.85rem; }
+.conditions input { width: 100%; height: 2.4rem; }
+.conditions output { color: #eee9df; font-variant-numeric: tabular-nums; }
 .plots { display: grid; grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr)); gap: 0.7rem 1rem; }
-.maps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.7rem 0.8rem; }
-:is(.plots, .maps) > :is(p, input) { grid-column: 1 / -1; }
+.plots > :is(p, input), .conditions .wide { grid-column: 1 / -1; }
 .stale { opacity: 0.45; }
 figure { min-width: 0; margin: 0; }
 figcaption { display: flex; flex-wrap: wrap; gap: 0 0.5rem; justify-content: space-between; margin-bottom: 0.25rem; font-size: 0.76rem; font-variant-numeric: tabular-nums; }
@@ -309,7 +310,36 @@ figcaption { display: flex; flex-wrap: wrap; gap: 0 0.5rem; justify-content: spa
 .plots :is(line, polyline) { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; }
 .plots line { stroke: #b4c1ce55; stroke-width: 1; }
 .plots .cursor { stroke: #fff9; }
-.maps canvas { display: block; width: 100%; aspect-ratio: 1; border-radius: 0.3rem; cursor: crosshair; touch-action: pan-y; }
+
+/* What each push of the stick does: a column for each measurement, beneath the boats. */
+#stick-maps {
+  --square: clamp(6rem, 17vh, 14rem);
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  left: 29rem;
+  padding: 0.7rem 1rem;
+}
+
+#stick-maps summary { font-size: 0.9rem; font-weight: 600; }
+main:has(#compare:not([hidden]) #stick-maps:not([hidden])) .view { margin-bottom: 4rem; }
+main:has(#compare:not([hidden]) #stick-maps[open]:not([hidden])) .view { margin-bottom: calc(2 * clamp(6rem, 17vh, 14rem) + 15rem); }
+#stick-maps .hints { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 1.5rem; margin: 0.2rem 0 0.6rem; font-variant-numeric: tabular-nums; }
+#stick-maps-grid { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0.8rem; }
+#stick-maps figure { display: grid; justify-items: center; gap: 0.35rem; }
+#stick-maps select { width: 100%; min-height: 2rem; padding-block: 0.2rem; font-size: 0.8rem; }
+#stick-maps .scale { display: flex; gap: 0.4rem; align-items: center; width: 100%; font-size: 0.68rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#stick-maps .scale i { flex: 1; height: 0.4rem; border-radius: 0.2rem; }
+#stick-maps figure > div:not(.scale) { width: min(100%, var(--square)); }
+#stick-maps figure p { display: flex; gap: 0.4rem; align-items: center; margin-bottom: 0.2rem; font-size: 0.85rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+#stick-maps .key { width: 1.2rem; height: 1.2rem; font-size: 0.7rem; }
+/* The lines cross where the stick is let go. */
+.square { position: relative; container-type: size; aspect-ratio: 1; }
+.square::before, .square::after { content: ""; position: absolute; z-index: 1; background: #fff3; pointer-events: none; }
+.square::before { inset: 0 50%; width: 1px; }
+.square::after { inset: 50% 0; height: 1px; }
+.square canvas { display: block; width: 100%; height: 100%; border-radius: 0.3rem; cursor: crosshair; touch-action: pan-y; }
+.square i { position: absolute; z-index: 2; top: -0.4rem; left: -0.4rem; width: 0.8rem; height: 0.8rem; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1.5px #101e2a, inset 0 0 0 1.5px #101e2a; pointer-events: none; }
 
 .pair table { width: 100%; font-variant-numeric: tabular-nums; border-spacing: 0; }
 .pair :is(th, td) { padding: 0.2rem 0; font-weight: 400; text-align: right; }
@@ -454,7 +484,13 @@ figcaption { display: flex; flex-wrap: wrap; gap: 0 0.5rem; justify-content: spa
   main:has(#panel[data-tab]) #clock { display: none; }
   main:has(#panel[data-tab]) :is(#scale, #toast),
   main:has(#compare:not([hidden])) #scale { bottom: 0.6rem; }
-  main:has(#compare:not([hidden])) .view { margin-left: 0; }
+  main:has(#compare:not([hidden])) .view,
+  main:has(#compare:not([hidden]) #stick-maps:not([hidden])) .view,
+  main:has(#compare:not([hidden]) #stick-maps[open]:not([hidden])) .view { margin: 0; }
+  #stick-maps { --square: 100%; position: static; padding: 0; background: none; }
+  #stick-maps-grid { grid-auto-flow: row; gap: 1.4rem; }
+  #stick-maps figure { grid-template-columns: 1fr 1fr; gap: 0.4rem 0.8rem; }
+  #stick-maps figure > :is(select, .scale) { grid-column: 1 / -1; }
 
   #cost { top: 0.6rem; right: 0.6rem; }
   #show { top: 0.6rem; left: 0.6rem; }
