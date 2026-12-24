@@ -19,6 +19,8 @@ struct Fixture {
     view_m: f32,
     world_time_seconds: f64,
     light_every_pixel: bool,
+    /// The height that the drawn sea wrote.
+    surface_height: wgpu::Color,
 }
 
 impl Fixture {
@@ -121,6 +123,7 @@ impl Fixture {
             view_m,
             world_time_seconds,
             light_every_pixel: false,
+            surface_height: SURFACE_HEIGHT_CLEAR,
         }
     }
 
@@ -150,7 +153,7 @@ impl Fixture {
                     a: 0.0,
                 },
             ),
-            (&surface, SURFACE_HEIGHT_CLEAR),
+            (&surface, self.surface_height),
         ] {
             encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
@@ -598,6 +601,37 @@ fn bow_windsock_stays_above_the_rocking_deck() {
             checked > 100,
             "only {checked} windsock pixels were exercised"
         );
+    }
+}
+
+#[test]
+fn the_line_to_a_hooked_piece_is_whole_while_the_boat_leans_towards_it() {
+    let mut fixture = Fixture::new();
+    fixture.surface_height = wgpu::Color::TRANSPARENT;
+    let mut boat = scene(1, 0.0, false);
+    boat.heel = 0.35;
+    boat.apparent_wind_velocity_m_s = Vector::ZERO;
+    let without = fixture.render(std::slice::from_ref(&boat), browser::BOAT_IMAGES, "no-line");
+    let piece_m = Vector::new(0.0, 3.0);
+    boat.hooked_m = Some(piece_m);
+    let with = fixture.render(&[boat], browser::BOAT_IMAGES, "line");
+
+    let pixels_per_m = SIZE.1 as f32 / VIEW_M;
+    let shows = |position_m: Vector| {
+        let x = SIZE.0 as f32 / 2.0 + position_m.x * pixels_per_m;
+        let y = SIZE.1 as f32 / 2.0 - position_m.y * pixels_per_m;
+        let near = |middle: f32| middle as usize - 5..=middle as usize + 5;
+        near(y).any(|y| {
+            near(x).any(|x| {
+                let at = (y * SIZE.0 as usize + x) * 4;
+                with[at + 3] == 255 && with[at..at + 3] != without[at..at + 3]
+            })
+        })
+    };
+    for step in 0..=20 {
+        // From outside the hull to the piece.
+        let along = 0.4 + 0.6 * step as f32 / 20.0;
+        assert!(shows(along * piece_m), "no line {along} of the way");
     }
 }
 

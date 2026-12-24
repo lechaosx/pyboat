@@ -1425,7 +1425,9 @@ pub(crate) fn sprite_vertices(
             .chain(line)
             .enumerate()
         {
-            let quads = rigging.contains(&local_index) || local_index >= line_start;
+            // The line hangs from the boat to the water instead of leaning with it.
+            let line = local_index >= line_start;
+            let quads = rigging.contains(&local_index) || line;
             let index = vertices.len() as u32;
             if let Some(batch) = batches.last_mut().filter(|batch| {
                 batch.image == sprite.image && batch.sail == sprite.sail && batch.quads == quads
@@ -1442,7 +1444,7 @@ pub(crate) fn sprite_vertices(
             let (offset_m, height_m) = tilted_by_deck(
                 sprite.position_m - center_m,
                 sprite.height_m,
-                pose.deck_slope,
+                if line { Vector::ZERO } else { pose.deck_slope },
             );
             let relative_m = center_offset_m + offset_m;
             let height_m = pose.sheer_m + height_m;
