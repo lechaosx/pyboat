@@ -23,9 +23,11 @@ export class BrowserGame {
   reconnect() { this.calls.push("reconnect"); delete this.run; this.state = "connecting"; }
   last_heard_ms() { return this.heardMs; }
   supports_leaving_boat() { return true; }
-  /** The seconds left, the kilos aboard and the share of the hold they fill. */
+  /** The kilos aboard, the shares that they and the water take, and whether the hold is full, the boat lost and aground. */
   run?: number[];
-  start_salvage() { this.calls.push("salvage"); this.run = [300, 0, 0]; this.state = "loading"; }
+  start_salvage() { this.calls.push("salvage"); this.run = [0, 0, 0, 0, 0, 0]; this.state = "loading"; }
+  prepare_salvage() {}
+  finish_salvage() { this.calls.push("finish"); }
   salvage_state() { return this.run; }
   graphics_settings() { return `quality=medium&resolution=${new URLSearchParams(location.search).get("resolution") ?? "auto"}&fps=${new URLSearchParams(location.search).get("fps") ?? 60}`; }
   drawn_resolution() { return [1280, 720]; }

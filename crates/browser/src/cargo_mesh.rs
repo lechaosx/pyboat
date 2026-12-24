@@ -14,8 +14,9 @@ const WET_ABOVE_WATER_M: f32 = 0.07;
 const WET_SHADE: f32 = 0.55;
 
 /// Triangles about the middle of the piece's bottom, lying along x, whose
-/// `height_m` counts from there. What floats is wet up to `wet_m`.
-pub(crate) fn cargo_mesh(goods: Goods, wet_m: f32) -> Vec<BoatSpriteVertex> {
+/// `height_m` counts from there. What floats is wet up to `wet_m`,
+/// and a barrel turned by `roll_rad`.
+pub(crate) fn cargo_mesh(goods: Goods, wet_m: f32, roll_rad: f32) -> Vec<BoatSpriteVertex> {
     let mut mesh = Mesh {
         vertices: Vec::new(),
         wet_m,
@@ -23,7 +24,7 @@ pub(crate) fn cargo_mesh(goods: Goods, wet_m: f32) -> Vec<BoatSpriteVertex> {
     let [length_m, width_m, height_m] = goods.size_m().map(|size_m| size_m as f32);
     match goods {
         Goods::Crate => mesh.crate_box(length_m, width_m, height_m),
-        Goods::Barrel => mesh.barrel(length_m, width_m / 2.0),
+        Goods::Barrel => mesh.barrel(length_m, width_m / 2.0, roll_rad),
     }
     mesh.vertices
 }
@@ -137,7 +138,7 @@ impl Mesh {
     }
 
     /// Staves that bulge between iron hoops, on its side.
-    fn barrel(&mut self, length_m: f32, radius_m: f32) {
+    fn barrel(&mut self, length_m: f32, radius_m: f32, roll_rad: f32) {
         const STAVES: usize = 12;
         // Stations along the barrel, and whether a hoop begins there.
         const STATIONS: [(f32, bool); 9] = [
@@ -152,7 +153,7 @@ impl Mesh {
             (1.0, false),
         ];
         let point = |along: f32, stave: usize| {
-            let angle = std::f32::consts::TAU * stave as f32 / STAVES as f32;
+            let angle = std::f32::consts::TAU * stave as f32 / STAVES as f32 + roll_rad;
             let r = radius_m * (1.0 - 0.18 * along * along);
             Vec3::new(
                 along * length_m / 2.0,

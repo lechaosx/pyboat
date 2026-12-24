@@ -176,7 +176,7 @@ test("nobody is put to sea while they are in another window", async (t) => {
   assert.deepEqual(await calls(page), []);
 });
 
-const buttons = { A: 0, B: 1, Menu: 9, Down: 13, Right: 15 };
+const buttons = { A: 0, B: 1, Y: 3, Menu: 9, Down: 13, Right: 15 };
 type Button = keyof typeof buttons;
 /** Lets the page see a gamepad with this button held and the left stick there. */
 const gamepad = (page: Page, button?: Button, axes = [0, 0]): Promise<void> => page.evaluate(async ([held, axes]) => {
@@ -562,22 +562,53 @@ test("a salvage run needs no server, tells its result and starts again only when
   await page.getByRole("button", { name: "Menu" }).click();
   await page.getByRole("button", { name: "Keep sailing" }).click();
   assert.doesNotMatch(await page.locator("#run").innerText(), /full/);
-  await page.evaluate(() => { window.engine.run = [200, 360, 1]; });
+  await page.evaluate(() => { window.engine.run = [360, 0.9, 0, 1, 0]; });
   await page.locator("#run").getByText("Hold full").waitFor();
+  await page.evaluate(() => { window.engine.run = [360, 0.9, 0.1, 1, 0]; });
+  await page.locator("#run").getByText("Taking on water").waitFor();
 
-  await page.evaluate(() => { window.engine.run = [0, 240, 0.6]; });
+  await page.getByRole("button", { name: "Menu" }).click();
+  await page.getByRole("button", { name: "Finish the run" }).click();
+  assert.deepEqual(await calls(page), ["finish"]);
+  await page.evaluate(() => { window.engine.run = [240, 0.6, 0, 0, 0]; });
   await answer(page, "salvaged");
   assert.match(await page.locator("#status").innerText(), /240 kg/);
   assert.deepEqual(await calls(page), []);
   await page.getByRole("button", { name: "Sail again" }).click();
   assert.deepEqual(await calls(page), ["salvage"]);
 
+  await page.evaluate(() => { window.engine.run = [0, 0, 1, 0, 1]; });
   await answer(page, "salvaged");
+  await page.getByRole("heading", { name: "Your boat went down" }).waitFor();
   await page.getByRole("button", { name: "Leave the run" }).click();
   assert.deepEqual(await calls(page), ["reconnect"]);
   await answer(page, "ready");
   await page.getByRole("button", { name: "Set sail" }).click();
   assert.equal((await calls(page)).length, 1);
+});
+
+test("a run offers its end at sea when the hold is full or the boat aground", async (t) => {
+  const page = await openPage(t);
+  await startEngine(page);
+  await answer(page, "ready");
+  await page.getByRole("button", { name: "Salvage run" }).click();
+  await answer(page, "salvaging");
+  const finish = page.getByRole("button", { name: "Finish the run" });
+  assert.equal(await finish.isVisible(), false);
+  await calls(page);
+  await page.evaluate(() => { window.engine.run = [360, 0.9, 0, 1, 0, 0]; });
+  await finish.click();
+  assert.deepEqual(await calls(page), ["finish"]);
+  await page.getByRole("button", { name: "Menu" }).click();
+  assert.equal(await finish.count(), 1);
+  await page.getByRole("button", { name: "Keep sailing" }).click();
+  await page.evaluate(() => { window.engine.run = [0, 0, 0, 0, 0, 0]; });
+  await finish.waitFor({ state: "hidden" });
+
+  await page.evaluate(() => { window.engine.run = [0, 0, 0, 0, 0, 1]; });
+  await page.locator("#run").getByText("Aground").waitFor();
+  await press(page, "Y");
+  assert.deepEqual(await calls(page), ["finish"]);
 });
 
 test("Set sail pressed while a salvage run loads doesn't join the match after it", async (t) => {
@@ -588,9 +619,11 @@ test("Set sail pressed while a salvage run loads doesn't join the match after it
   await page.getByRole("button", { name: "Set sail" }).click();
   await answer(page, "salvaging");
   await page.getByRole("button", { name: "Menu" }).click();
+  await page.getByRole("button", { name: "Finish the run" }).click();
+  await answer(page, "salvaged");
   await page.getByRole("button", { name: "Leave the run" }).click();
   await answer(page, "ready");
-  assert.deepEqual(await calls(page), ["salvage", "reconnect"]);
+  assert.deepEqual(await calls(page), ["salvage", "finish", "reconnect"]);
 });
 
 /** Lets a test see the page's sound outputs. */

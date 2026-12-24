@@ -5,7 +5,7 @@ pub(crate) mod brig_mesh;
 use std::{borrow::Cow, mem};
 
 use bytemuck::{Pod, Zeroable};
-use game::Waterplane;
+use game::{Waterplane, salvage::PIECES_BELOW_RAIL};
 use rapier2d_f64::glamx::Vec2 as Vector;
 use simulation::WorldGeometry;
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
@@ -64,6 +64,8 @@ const FOUNDERING_TRIM: f32 = 0.35;
 // clear shallows would keep showing it.
 const FOUNDERING_FADE_START: f32 = 0.7;
 pub(crate) const AFLOAT: [f32; 2] = [1.0, 2.0];
+/// The dark timber of the rigging image.
+const WATER_UV: [f32; 2] = [298.0 / 1024.0, 589.0 / 1536.0];
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -1291,6 +1293,7 @@ pub(crate) fn sprite_vertices(
         );
         let waterline_m = pose.sheer_m - (BOAT_SHEER_ABOVE_KEEL_M - BOAT_HULL_DRAFT_M);
         pose.sheer_m -= scene.sinkage_m;
+        pose.deck_slope -= scene.heel * forward.normalize().perp();
         let foundered = scene.foundering_seconds / FOUNDERING_SECONDS as f32;
         if foundered > 0.0 {
             let ground_m = game::procedural_ground_elevation_m(
@@ -1320,6 +1323,13 @@ pub(crate) fn sprite_vertices(
             .unwrap_or_default();
         let hull = hull_sprite_mesh(scene);
         let stowed = stowed_mesh(scene, center_m, forward.normalize());
+        let line = line_mesh(
+            scene,
+            center_m,
+            waterline_m - pose.sheer_m,
+            time_seconds,
+            view_height_m / output_size.1 as f32,
+        );
         let (mesh, rigging, _) = indexed_boat_mesh(
             scene,
             time_seconds,
@@ -1375,6 +1385,7 @@ pub(crate) fn sprite_vertices(
             .chain(sock)
             .chain(fixture)
             .chain(stowed)
+            .chain(line)
             .enumerate()
         {
             let quads = rigging.contains(&local_index);
@@ -1429,36 +1440,116 @@ pub(crate) fn sprite_vertices(
     (vertices, batches)
 }
 
-/// The hold's pieces in the cockpit, two abreast from the stern.
-/// Compromise: stowed pieces are drawn at 70% of their size, so that a full
-/// hold fits between the thwarts and under the boom.
+/// The hold's pieces, two abreast on the cockpit's floor and then on top of each
+/// other, the one that is being lifted aboard, and the water around them.
+/// Compromise: stowed pieces are drawn at 70% of their size, so that they fit
+/// between the thwarts and under the boom.
 fn stowed_mesh(scene: &BoatScene, center_m: Vector, forward: Vector) -> Vec<BoatSpriteVertex> {
     const SCALE: f32 = 0.7;
-    const PLACES_M: [[f32; 2]; 9] = [
-        [-0.72, 0.27],
-        [-0.72, -0.27],
-        [0.62, 0.24],
-        [0.62, -0.24],
-        [-0.2, 0.3],
-        [-0.2, -0.3],
-        [0.2, 0.29],
-        [0.2, -0.29],
-        [-1.25, 0.0],
-    ];
+    const FLOOR_M: [[f32; 2]; PIECES_BELOW_RAIL] =
+        [[-0.72, 0.27], [-0.72, -0.27], [0.1, 0.28], [0.1, -0.28]];
+    const LAYER_M: f32 = 0.32;
+    const LIFTED_OVER_M: f32 = 0.9;
     let port = forward.perp();
-    scene
-        .hold
-        .iter()
-        .zip(PLACES_M)
-        .flat_map(|(&goods, [along_m, across_m])| {
-            cargo_mesh(goods, 0.0).into_iter().map(move |mut vertex| {
-                let local_m = SCALE * vertex.position_m + Vector::new(along_m, across_m);
-                vertex.position_m = center_m + forward * local_m.x + port * local_m.y;
-                vertex.height_m = SCALE * vertex.height_m - COCKPIT_FLOOR_BELOW_SHEER_M;
-                vertex
-            })
+    let place = |index: usize| {
+        let [along_m, across_m] = FLOOR_M[index % PIECES_BELOW_RAIL];
+        let layer = (index / PIECES_BELOW_RAIL) as f32;
+        // Each layer lies a little aside of the one below.
+        (
+            Vector::new(along_m + 0.18 * layer, across_m * (1.0 - 0.25 * layer)),
+            LAYER_M * layer - COCKPIT_FLOOR_BELOW_SHEER_M,
+        )
+    };
+    let last = scene.hold.len().saturating_sub(1);
+    let stowed = scene.hold.iter().enumerate().map(|(index, &goods)| {
+        let (place_m, height_m) = place(index);
+        let slid_m = if index == last {
+            scene.slid_m
+        } else {
+            Vector::ZERO
+        };
+        (goods, place_m + slid_m, height_m, SCALE)
+    });
+    let lifted = scene.lift.map(|(goods, from_m, share)| {
+        let (place_m, height_m) = place(scene.hold.len());
+        let from_height_m = -0.4;
+        (
+            goods,
+            from_m.lerp(place_m, share),
+            from_height_m
+                + (height_m - from_height_m) * share
+                + 4.0 * LIFTED_OVER_M * share * (1.0 - share),
+            1.0 + (SCALE - 1.0) * share,
+        )
+    });
+    let mut mesh: Vec<BoatSpriteVertex> = stowed
+        .chain(lifted)
+        .flat_map(|(goods, place_m, height_m, scale)| {
+            cargo_mesh(goods, 0.0, 0.0)
+                .into_iter()
+                .map(move |mut vertex| {
+                    let local_m = scale * vertex.position_m + place_m;
+                    vertex.position_m = center_m + forward * local_m.x + port * local_m.y;
+                    vertex.height_m = scale * vertex.height_m + height_m;
+                    vertex
+                })
         })
-        .collect()
+        .collect();
+    if scene.flooded > 0.0 {
+        mesh.extend(bilge_water(scene, center_m));
+    }
+    mesh
+}
+
+/// The water in the boat, from the floor up to the rail.
+/// Compromise: dark wet wood stands in for water, whose own shader draws only
+/// the sea.
+fn bilge_water(scene: &BoatScene, center_m: Vector) -> impl Iterator<Item = BoatSpriteVertex> {
+    /// Inside the planking.
+    const INSIDE: f32 = 0.78;
+    const COVERED_AT: f32 = 0.1;
+    let height_m = -COCKPIT_FLOOR_BELOW_SHEER_M * (1.0 - scene.flooded).max(0.1);
+    let opacity = 0.75 * (scene.flooded / COVERED_AT).min(1.0);
+    let rim = scene
+        .hull_m
+        .map(|point_m| center_m + INSIDE * (point_m - center_m));
+    (0..rim.len()).flat_map(move |index| {
+        [center_m, rim[index], rim[(index + 1) % rim.len()]].map(|position_m| BoatSpriteVertex {
+            image: 1,
+            position_m,
+            height_m,
+            sail: false,
+            uv: WATER_UV,
+            shade: 0.25,
+            opacity,
+        })
+    })
+}
+
+/// The line from the side to the hooked piece.
+fn line_mesh(
+    scene: &BoatScene,
+    center_m: Vector,
+    water_m: f32,
+    time_seconds: f64,
+    pixel_footprint_m: f32,
+) -> Vec<BoatSpriteVertex> {
+    const ROPE_RADIUS_M: f32 = 0.02;
+    let mut mesh = Vec::new();
+    if let Some(hooked_m) = scene.hooked_m {
+        crate::boat_asset::rope(
+            &mut mesh,
+            center_m,
+            hooked_m,
+            [0.1, water_m + 0.3],
+            0.05,
+            scene.apparent_wind_velocity_m_s,
+            time_seconds,
+            ROPE_RADIUS_M,
+            pixel_footprint_m,
+        );
+    }
+    mesh
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1475,7 +1566,7 @@ fn flotsam_vertices(
     let first = vertices.len() as u32;
     for piece in flotsam {
         let [length_m, beam_m, height_m] = piece.goods.size_m();
-        let draft_m = (piece.goods.immersion() * height_m) as f32;
+        let draft_m = (f64::from(piece.immersion) * height_m) as f32;
         let pose = drawn_hull_pose(
             world_geometry,
             match_seed,
@@ -1491,21 +1582,32 @@ fn flotsam_vertices(
             draft_m,
             0.0,
         );
+        let sheer_m = pose.sheer_m + piece.aloft_m - piece.sunk_m;
+        // What sinks casts no shadow on the water and fades as it goes.
+        let sinking = if piece.sunk_m > 0.0 {
+            let remaining = 1.0 - piece.sunk_m / game::salvage::SUNK_M as f32;
+            Some((pose.sheer_m + draft_m, remaining.max(0.0)))
+        } else {
+            None
+        };
         let mut middle_m = piece.position_m - camera_m;
         middle_m.x -= (middle_m.x / world_geometry.width_m() as f32).round()
             * world_geometry.width_m() as f32;
         let along = Vector::from_angle(piece.heading_rad);
-        for sprite in cargo_mesh(piece.goods, draft_m) {
+        for sprite in cargo_mesh(piece.goods, draft_m, piece.roll_rad) {
             let (offset_m, height_m) = tilted_by_deck(
                 along.rotate(sprite.position_m),
                 sprite.height_m,
                 pose.deck_slope,
             );
             vertices.push(Vertex {
-                position: (middle_m + offset_m).extend(pose.sheer_m + height_m).into(),
+                position: (middle_m + offset_m).extend(sheer_m + height_m).into(),
                 color: [sprite.uv[0], sprite.uv[1], -sprite.shade],
                 coverage_or_projected_sheer_m: sprite.opacity,
-                foundering: AFLOAT,
+                foundering: sinking.map_or(AFLOAT, |(surface_m, remaining)| {
+                    let shaded_m = surface_m + (1.0 - remaining) * FOUNDERED_DEPTH_M;
+                    [sheer_m + height_m - shaded_m, remaining]
+                }),
             });
         }
     }

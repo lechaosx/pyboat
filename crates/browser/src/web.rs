@@ -3106,10 +3106,15 @@ pub struct BrowserGame {
     sound_sampler: crate::sound::SoundSampler,
     boat_key: String,
     last_heard_ms: f64,
-    /// The salvage run played instead of the match, or the one that begins once
-    /// its open-water map is there.
+    /// The salvage run played instead of the match.
     salvage: Option<SalvageRun>,
-    salvage_ahead: Option<(game::salvage::Start, u64)>,
+    /// The next run, which lives through the time before the player comes while
+    /// the menu is open, and the luck of the player who waits for it.
+    salvage_ahead: Option<game::salvage::Run>,
+    salvage_wanted: Option<f64>,
+    salvage_map_build: Option<game::OpenWaterMapBuild>,
+    /// The latest run's place in `game::salvage::STARTS`.
+    salvage_start: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -3257,16 +3262,16 @@ impl BrowserGame {
             last_heard_ms: 0.0,
             salvage: None,
             salvage_ahead: None,
+            salvage_wanted: None,
+            salvage_map_build: None,
+            salvage_start: None,
         })
     }
 
     /// The world that is about to be drawn, once it is known.
     fn world(&self) -> Option<(WorldGeometry, u64)> {
-        if let Some((start, _)) = self.salvage_ahead {
-            return Some((WorldGeometry::default(), start.match_seed));
-        }
         if let Some(salvage) = &self.salvage {
-            return Some((salvage.run().world(), salvage.run().start().match_seed));
+            return Some((salvage.run().world(), game::salvage::MATCH_SEED));
         }
         let client = self.client.borrow();
         client.world_geometry().zip(client.match_seed())
@@ -3277,9 +3282,81 @@ impl BrowserGame {
             .is_some_and(|world| advance_open_water(&mut self.open_water_build, world))
     }
 
-    pub fn frame(&mut self, elapsed_seconds: f64) -> Result<(), JsValue> {
+    /// Runs the next salvage run ahead for a slice of a frame, and tells whether
+    /// it is ready for the player.
+    fn run_salvage_ahead(&mut self) -> bool {
+        /// Leaves the loading page about 25 frames a second.
+        const WANTED_SLICE_MS: f64 = 30.0;
+        /// Behind the menu.
+        const SPARE_SLICE_MS: f64 = 3.0;
+        let Some(run) = &mut self.salvage_ahead else {
+            return false;
+        };
+        let slice_ms = if self.salvage_wanted.is_some() {
+            WANTED_SLICE_MS
+        } else {
+            SPARE_SLICE_MS
+        };
+        let slice_end_ms = now_ms() + slice_ms;
+        let (world, seed) = (run.world(), game::salvage::MATCH_SEED);
+        if !game::open_water_map_is_kept(world, seed) {
+            let build = self
+                .salvage_map_build
+                .get_or_insert_with(|| game::OpenWaterMapBuild::new(world, seed));
+            while build.step() {
+                if now_ms() >= slice_end_ms {
+                    return false;
+                }
+            }
+            if let Some(build) = self.salvage_map_build.take() {
+                build.keep();
+            }
+        }
+        while !run.run_ahead() {
+            if now_ms() >= slice_end_ms {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Chooses the next salvage run, which then runs ahead while there is time.
+    /// `luck` goes from 0 up to 1 and decides which it is.
+    pub fn prepare_salvage(&mut self, luck: f64) {
+        if self.salvage_ahead.is_none() {
+            let start = game::salvage::next_start(self.salvage_start, luck);
+            self.salvage_start = Some(start);
+            self.salvage_ahead = Some(game::salvage::Run::new(game::salvage::STARTS[start]));
+        }
+    }
+
+    pub fn finish_salvage(&mut self) {
+        if let Some(salvage) = &mut self.salvage {
+            salvage.finish();
+        }
+    }
+
+    pub fn frame(&mut self, elapsed_seconds: f64, salvage_waits: bool) -> Result<(), JsValue> {
         if !self.renderer.is_available() {
             return Err(JsValue::from_str("WebGPU renderer is unavailable"));
+        }
+        let nobody_sails = match &self.salvage {
+            Some(salvage) => salvage.run().over(),
+            None => self.client.borrow().player_id().is_none(),
+        };
+        if let Some(luck) = self.salvage_wanted {
+            if !self.run_salvage_ahead() {
+                return Ok(());
+            }
+            self.salvage_wanted = None;
+            self.salvage = self
+                .salvage_ahead
+                .take()
+                .map(|run| SalvageRun::new(run, luck.to_bits()));
+            // Its clock and its rams have nothing to do with those heard before.
+            self.sound_sampler = crate::sound::SoundSampler::default();
+        } else if nobody_sails {
+            self.run_salvage_ahead();
         }
         // The hull forces and the picture need the map, so no snapshot is
         // accepted, predicted from or drawn without it: the page is still
@@ -3287,11 +3364,8 @@ impl BrowserGame {
         if !self.open_water_is_ready() {
             return Ok(());
         }
-        if let Some((start, luck)) = self.salvage_ahead.take() {
-            self.salvage = Some(SalvageRun::new(start, luck));
-        }
         if self.salvage.is_some() {
-            return self.salvage_frame(elapsed_seconds);
+            return self.salvage_frame(elapsed_seconds, salvage_waits);
         }
         let frame_permit = self.renderer.begin_frame(elapsed_seconds);
         {
@@ -3390,8 +3464,16 @@ impl BrowserGame {
         Ok(())
     }
 
-    fn salvage_frame(&mut self, elapsed_seconds: f64) -> Result<(), JsValue> {
+    fn salvage_frame(&mut self, elapsed_seconds: f64, waits: bool) -> Result<(), JsValue> {
         let frame_permit = self.renderer.begin_frame(elapsed_seconds);
+        // A waiting run is drawn as before, for a page that changes size or
+        // settings, but no time passes in it.
+        let elapsed_seconds = if waits {
+            self.renderer.seconds_since_drawn = 0.0;
+            0.0
+        } else {
+            elapsed_seconds
+        };
         let Some(salvage) = &mut self.salvage else {
             return Ok(());
         };
@@ -3408,7 +3490,7 @@ impl BrowserGame {
         self.renderer.render(
             frame_permit,
             &salvage.scenes_at(camera_m),
-            Some(salvage.run().start().match_seed),
+            Some(game::salvage::MATCH_SEED),
             salvage.run().world(),
             Some(salvage.render_clock()),
             camera_m,
@@ -3418,28 +3500,32 @@ impl BrowserGame {
         Ok(())
     }
 
-    /// Leaves the match for a salvage run, or begins another one. `luck` is any
-    /// number and decides what drifts where.
+    /// Leaves the match for the salvage run that was prepared. `luck` goes from 0
+    /// up to 1 and decides who comes there from now on.
     pub fn start_salvage(&mut self, luck: f64, view_height_m: f32) {
         if self.salvage.is_none() {
             self.shutdown();
         }
         self.reference_view_height_m = view_height_m;
         self.open_water_build = None;
-        self.salvage_ahead = Some((game::salvage::START, luck.to_bits()));
+        self.prepare_salvage(luck);
+        self.salvage_wanted = Some(luck);
     }
 
-    /// The seconds left, the kilos of cargo aboard, and the share of the hold
-    /// they fill, which is 1 once the crew hauls nothing more.
+    /// The kilos of cargo aboard, the shares of what the boat can carry that they
+    /// and the water aboard take, and whether the hold is full, the boat lost and
+    /// the boat aground, as 1 or 0.
     pub fn salvage_state(&self) -> Option<Vec<f64>> {
         let run = self.salvage.as_ref()?.run();
-        let boat = &run.boats()[0];
-        let filled = if boat.full() {
-            1.0
-        } else {
-            boat.cargo_kg() / game::salvage::BUOYANCY_KG
-        };
-        Some(vec![run.seconds_left(), boat.cargo_kg(), filled])
+        let boat = &run.boats()[run.player()?];
+        Some(vec![
+            boat.cargo_kg(),
+            boat.cargo_kg() / game::salvage::BUOYANCY_KG,
+            boat.water_kg / game::salvage::BUOYANCY_KG,
+            f64::from(u8::from(boat.full())),
+            f64::from(u8::from(run.lost())),
+            f64::from(u8::from(run.aground())),
+        ])
     }
 
     fn send_inputs(&self, inputs: Vec<protocol::ClientMessage>) -> Result<(), JsValue> {
@@ -3543,7 +3629,7 @@ impl BrowserGame {
     pub fn reconnect(&mut self) -> Result<(), JsValue> {
         self.shutdown();
         self.salvage = None;
-        self.salvage_ahead = None;
+        self.salvage_wanted = None;
         self.renderer.boat_sprites.flotsam.clear();
         self.reference_view_height_m = DEFAULT_VIEW_HEIGHT_M;
         self.client = Rc::new(RefCell::new(MultiplayerClient::new()));
@@ -3597,7 +3683,7 @@ impl BrowserGame {
     }
 
     pub fn session_state(&self) -> String {
-        if self.salvage_ahead.is_some() {
+        if self.salvage_wanted.is_some() {
             return "loading".into();
         }
         if let Some(salvage) = &self.salvage {
