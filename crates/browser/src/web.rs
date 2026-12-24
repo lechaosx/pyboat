@@ -385,6 +385,43 @@ pub fn environment_field_shader_source() -> String {
 }
 
 #[cfg(feature = "playground")]
+fn playground_open_water(
+    world_width_m: f32,
+    world_height_m: f32,
+    match_seed: u64,
+) -> Result<Arc<game::OpenWaterMap>, JsValue> {
+    let world_geometry = WorldGeometry::new(f64::from(world_width_m), f64::from(world_height_m))
+        .map_err(js_error)?;
+    Ok(game::open_water_map(world_geometry, match_seed))
+}
+
+#[cfg(feature = "playground")]
+/// Width, height, and layer count of the world's open-water texture.
+#[wasm_bindgen]
+pub fn playground_open_water_size(
+    world_width_m: f32,
+    world_height_m: f32,
+    match_seed: u64,
+) -> Result<Vec<u32>, JsValue> {
+    let map = playground_open_water(world_width_m, world_height_m, match_seed)?;
+    Ok(map.size().map(|count| count as u32).to_vec())
+}
+
+#[cfg(feature = "playground")]
+/// The open-water texture's rg16uint texels, layer by layer.
+#[wasm_bindgen]
+pub fn playground_open_water_shares(
+    world_width_m: f32,
+    world_height_m: f32,
+    match_seed: u64,
+) -> Result<js_sys::Uint16Array, JsValue> {
+    let map = playground_open_water(world_width_m, world_height_m, match_seed)?;
+    Ok(js_sys::Uint16Array::from(bytemuck::cast_slice::<_, u16>(
+        map.shares(),
+    )))
+}
+
+#[cfg(feature = "playground")]
 /// Width, height, and layer count of the environment field texture.
 #[wasm_bindgen]
 pub fn environment_field_texture_size() -> Vec<u32> {
@@ -1224,12 +1261,15 @@ struct SceneUniforms {
 struct EnvironmentFields {
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
+    input_layout: wgpu::BindGroupLayout,
+    /// The scene's uniforms and its world's open water, and that world.
+    input: Option<(WorldGeometry, u64, wgpu::BindGroup)>,
     pipeline: wgpu::ComputePipeline,
     output_bind_group: wgpu::BindGroup,
 }
 
 impl EnvironmentFields {
-    fn new(device: &wgpu::Device, scene_uniform_layout: &wgpu::BindGroupLayout) -> Self {
+    fn new(device: &wgpu::Device) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Environment fields"),
             size: wgpu::Extent3d {
@@ -1247,6 +1287,22 @@ impl EnvironmentFields {
         let view = texture.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
+        });
+        let input_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Environment field input layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                crate::OPEN_WATER_LAYOUT_ENTRY,
+            ],
         });
         let output_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Environment field output layout"),
@@ -1267,7 +1323,7 @@ impl EnvironmentFields {
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Environment field pipeline layout"),
-            bind_group_layouts: &[Some(scene_uniform_layout), Some(&output_layout)],
+            bind_group_layouts: &[Some(&input_layout), Some(&output_layout)],
             immediate_size: 0,
         });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -1289,9 +1345,42 @@ impl EnvironmentFields {
         Self {
             _texture: texture,
             view,
+            input_layout,
+            input: None,
             pipeline,
             output_bind_group,
         }
+    }
+
+    /// Takes the open water of the world to draw, once for each.
+    fn enter_world(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        uniform_buffer: &wgpu::Buffer,
+        world_geometry: WorldGeometry,
+        match_seed: u64,
+    ) {
+        if self
+            .input
+            .as_ref()
+            .is_some_and(|(geometry, seed, _)| (*geometry, *seed) == (world_geometry, match_seed))
+        {
+            return;
+        }
+        let open_water = crate::open_water_view(device, queue, world_geometry, match_seed);
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Environment field input bind group"),
+            layout: &self.input_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform_buffer.as_entire_binding(),
+                },
+                crate::open_water_entry(&open_water),
+            ],
+        });
+        self.input = Some((world_geometry, match_seed, bind_group));
     }
 
     /// Also transforms the wave tiles, which read the same scene uniforms.
@@ -1307,8 +1396,9 @@ impl EnvironmentFields {
                 label: Some("Environment field pass"),
                 timestamp_writes: None,
             });
+            let (_, _, input) = self.input.as_ref().expect("a world was entered");
             pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, scene_uniform_bind_group, &[]);
+            pass.set_bind_group(0, input, &[]);
             pass.set_bind_group(1, &self.output_bind_group, &[]);
             let [columns, rows] = grids.environment_workgroups();
             pass.dispatch_workgroups(columns, rows, 1);
@@ -2169,7 +2259,7 @@ impl Renderer {
                 resource: uniform_buffer.as_entire_binding(),
             }],
         });
-        let environment_fields = EnvironmentFields::new(&device, &bind_group_layout);
+        let environment_fields = EnvironmentFields::new(&device);
         let occluder_fields = OccluderFields::new(
             &device,
             &uniform_buffer,
@@ -2626,6 +2716,13 @@ impl Renderer {
             None,
         );
         self.baked_surface.commit();
+        self.environment_fields.enter_world(
+            &self.device,
+            &self.queue,
+            &self.uniform_buffer,
+            world_geometry,
+            match_seed,
+        );
         self.environment_fields.encode(
             &mut encoder,
             &self.bind_group,
@@ -3027,6 +3124,10 @@ pub struct BrowserGame {
     touch_screen: bool,
     reference_view_height_m: f32,
     presented_view_height_m: f32,
+    /// The match's open-water map while it is being built, and the world whose
+    /// map is ready.
+    open_water_build: Option<game::OpenWaterMapBuild>,
+    open_water_world: Option<(WorldGeometry, u64)>,
     world_presented: bool,
     joining_seconds: Option<f64>,
     leaving: bool,
@@ -3149,6 +3250,8 @@ impl BrowserGame {
             touch_screen,
             reference_view_height_m: DEFAULT_VIEW_HEIGHT_M,
             presented_view_height_m: DEFAULT_VIEW_HEIGHT_M,
+            open_water_build: None,
+            open_water_world: None,
             world_presented: false,
             joining_seconds: None,
             leaving: false,
@@ -3161,9 +3264,43 @@ impl BrowserGame {
         })
     }
 
+    /// Builds the match's open-water map over the frames after the server's
+    /// welcome, and tells whether it is there.
+    fn open_water_is_ready(&mut self) -> bool {
+        /// Leaves the loading page about 25 frames a second.
+        const SLICE_MS: f64 = 30.0;
+        let client = self.client.borrow();
+        let Some(world) = client.world_geometry().zip(client.match_seed()) else {
+            return false;
+        };
+        if self.open_water_world == Some(world) {
+            return true;
+        }
+        let build = self
+            .open_water_build
+            .get_or_insert_with(|| game::OpenWaterMapBuild::new(world.0, world.1));
+        let slice_end_ms = now_ms() + SLICE_MS;
+        while build.step() {
+            if now_ms() >= slice_end_ms {
+                return false;
+            }
+        }
+        if let Some(build) = self.open_water_build.take() {
+            build.keep();
+        }
+        self.open_water_world = Some(world);
+        true
+    }
+
     pub fn frame(&mut self, elapsed_seconds: f64) -> Result<(), JsValue> {
         if !self.renderer.is_available() {
             return Err(JsValue::from_str("WebGPU renderer is unavailable"));
+        }
+        // The hull forces and the picture need the map, so no snapshot is
+        // accepted, predicted from or drawn without it: the page is still
+        // loading, and starts from the newest snapshot.
+        if !self.open_water_is_ready() {
+            return Ok(());
         }
         let frame_permit = self.renderer.begin_frame(elapsed_seconds);
         {
@@ -3357,6 +3494,7 @@ impl BrowserGame {
         self.sending_reliable = Rc::new(Cell::new(false));
         self.joining_seconds = None;
         self.leaving = false;
+        self.open_water_build = None;
         self.world_presented = false;
         self.camera_m = None;
         self.camera_boat_id = None;

@@ -80,6 +80,7 @@ impl Fixture {
         let bindings = fields.bindings(
             &device,
             &buffer,
+            &capture_open_water(&device, &queue, &options).unwrap(),
             &adaptation_field,
             &terrain,
             &bed_light,
@@ -424,6 +425,7 @@ fn nearby_boats_keep_rig_depth_order_while_rocking() {
         0x5eed,
         game::OceanWaveForcing {
             surface_wind_velocity_m_s: Vector::new(12.0, 6.0),
+            open_water_m: f64::INFINITY,
             swell: game::Swell::NONE,
             water_depth_m: 100.0,
         },
@@ -507,6 +509,7 @@ fn bow_windsock_stays_above_the_rocking_deck() {
         0x5eed,
         game::OceanWaveForcing {
             surface_wind_velocity_m_s: Vector::new(12.0, 6.0),
+            open_water_m: f64::INFINITY,
             swell: game::Swell::NONE,
             water_depth_m: 100.0,
         },

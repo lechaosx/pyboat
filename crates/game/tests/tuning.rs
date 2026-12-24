@@ -163,14 +163,16 @@ fn procedural_wind_and_currents_are_spatially_and_temporally_coherent() {
     // Changes over one tick and over one second.
     let mut wind_change_sums = [0.0; 2];
     let mut current_change_sums = [0.0; 2];
-    for seed in 0..512 {
-        let now = procedural_match_environment(seed, 12_345, position_m);
-        let adjacent =
-            procedural_match_environment(seed, 12_345, position_m + Vector::new(3.0, 0.0));
+    for sample in 0..512 {
+        // Winds a day apart in four worlds.
+        let seed = sample % 4;
+        let tick = 12_345 + sample * 24 * 60 * 60 * 60;
+        let now = procedural_match_environment(seed, tick, position_m);
+        let adjacent = procedural_match_environment(seed, tick, position_m + Vector::new(3.0, 0.0));
         spatial_change_sum +=
             (adjacent.true_wind_velocity_m_s - now.true_wind_velocity_m_s).length();
-        for (index, tick) in [12_346, 12_405].into_iter().enumerate() {
-            let later = procedural_match_environment(seed, tick, position_m);
+        for (index, step) in [1, 60].into_iter().enumerate() {
+            let later = procedural_match_environment(seed, tick + step, position_m);
             wind_change_sums[index] +=
                 (later.true_wind_velocity_m_s - now.true_wind_velocity_m_s).length();
             current_change_sums[index] +=
@@ -3518,15 +3520,17 @@ fn evolving_moisture_does_not_breathe_with_the_daily_temperature_cycle() {
     let position_m = Vector::new(0.0, 16_000.0);
     let half_day_ticks = 12 * 60 * 60 * 60;
     // Northern summer, whose sunlight drives the land's widest daily range.
-    let summer_tick = 182 * 2 * half_day_ticks;
+    let summer_day = 182;
     let mut afternoon_temperature_c = 0.0;
     let mut night_temperature_c = 0.0;
     let mut afternoon_water_vapor_g_kg = 0.0;
     let mut night_water_vapor_g_kg = 0.0;
-    // Enough seeds that the means' sampling error stays well below the bound.
+    // Enough summers that the means' sampling error stays well below the bound.
     let sample_count = 1024;
 
-    for seed in 0..sample_count {
+    for sample in 0..sample_count {
+        let seed = sample % 4;
+        let summer_tick = (summer_day + sample / 4 * 365) * 2 * half_day_ticks;
         let afternoon =
             procedural_world_environment(WorldGeometry::default(), seed, summer_tick, position_m);
         let night = procedural_world_environment(

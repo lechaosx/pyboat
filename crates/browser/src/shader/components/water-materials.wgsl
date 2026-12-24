@@ -135,7 +135,7 @@ fn ocean_forcing_at(position_m: vec2<f32>) -> vec3<f32> {
             atmosphere,
             tide,
         ),
-        combined_sea_height_m(forcing.sea, background_swell(position_m), forcing.water_depth_m),
+        combined_sea_height_m(forcing.sea, sheltered_swell(position_m, forcing.swell_share), forcing.water_depth_m),
     );
 }
 
@@ -386,7 +386,7 @@ fn terrain_surface(
     // the beach's share where the waves always move it, filling quiet beds,
     // and none on bare rock. The bed takes it across the beach's lower edge.
     // Compromises: supply and export run at equal rates; and reefs and
-    // headlands shelter no bed, as the waves have no fetch.
+    // headlands shelter no bed, as the mobility table takes the open sea's waves.
     let sand_mobility = seabed_mobility(-material_elevation_m).x;
     let bed_sand = beach_sediment
         / max(beach_sediment + sand_mobility * (1.0 - beach_sediment), 1e-6);

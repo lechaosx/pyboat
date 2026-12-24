@@ -1122,9 +1122,9 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
         // green.
         _ = initialize_playground_scene(input);
         let column = u32(input.position.x);
-        let swell = background_swell(
-            scene.camera_and_view_m.xy + f32(column / 4u) * vec2<f32>(53.0, 31.0),
-        );
+        let position_m = scene.camera_and_view_m.xy
+            + f32(column / 4u) * vec2<f32>(53.0, 31.0);
+        let swell = sheltered_swell(position_m, sea_drivers(position_m).swell_share);
         var values = array<f32, 4>(
             4000.0 * sqrt(swell.variance_m2),
             1000.0 * TAU / sqrt(9.81 * swell.peak_wavenumber_per_m),

@@ -3,6 +3,7 @@
 
 mod floes;
 mod ocean;
+mod open_water;
 
 use ocean::procedural_wave_state;
 pub use ocean::{
@@ -13,6 +14,7 @@ pub use ocean::{
     sea_components, sea_orbital_displacement_m, surface_drift_m_s, swell_climate_knots, wind_sea,
     wind_sea_components, wind_sea_slope_variance,
 };
+pub use open_water::{OpenWaterMap, OpenWaterMapBuild, open_water_map};
 use physics::glamx::Vec2 as Vector;
 use physics::prelude::Vector as PhysicsVector;
 use simulation::{
@@ -2564,17 +2566,29 @@ fn world_environment_and_hull_fit(
         position_m,
         weather.wind_velocity_m_s,
     );
-    // Compromise: bays and island lees take the open sea's waves until fetch
-    // limits them.
     let sea_wind_velocity_m_s = wind_from_pressure_gradient(
         pressure.sea_gradient_m_s / PRESSURE_WIND_SCALE_M_S_PER_HPA_PER_M,
         celestial.geographic_latitude_degrees,
     );
     let water_depth_m = (water_height_m - solid_surface_elevation_m).max(0.0);
+    let open_water = open_water_map(world_geometry, match_seed);
     let wave_forcing = OceanWaveForcing {
         surface_wind_velocity_m_s: sea_wind_velocity_m_s,
+        open_water_m: open_water.wind_sea_open_water_m(
+            position_m,
+            libm::atan2(
+                f64::from(sea_wind_velocity_m_s.y),
+                f64::from(sea_wind_velocity_m_s.x),
+            ),
+        ),
         swell: if water_depth_m > 0.0 {
-            background_swell(world_geometry, match_seed, tick, tick_fraction, position_m)
+            let swell =
+                background_swell(world_geometry, match_seed, tick, tick_fraction, position_m);
+            let share = open_water.swell_share(position_m, swell.direction_rad);
+            Swell {
+                significant_height_m: swell.significant_height_m * libm::sqrt(share),
+                ..swell
+            }
         } else {
             Swell::NONE
         },

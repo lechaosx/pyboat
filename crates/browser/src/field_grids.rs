@@ -551,7 +551,8 @@ pub fn field_grids(
 }
 
 /// The bands the wave grid holds at `spacing_m`: none while the window of the
-/// sea under the view centre's wind starts above them.
+/// sea that the view centre's wind raises over open water starts above them,
+/// as sheltered seas in the view start higher still.
 fn wave_grid_bands(spacing_m: f64, sea_wind_speed_m_s: f32) -> u32 {
     let bands_per_octave = OCEAN_WAVE_BANDS_PER_OCTAVE as f64;
     // Band b's shortest wave is the table's longest over 2^((b + 1) / bands per octave).

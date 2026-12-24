@@ -217,10 +217,9 @@ fn composed_scene_surface(
 // `water_height_m`, which it stirs only from beds that hold it. It reads
 // `sampled_wave_forcing`, so `scene_surface_at` must have sampled the water's
 // surface at the same point first, as it does for every point under water.
-// Compromise: beds feel only the local wind sea, as the mobility table and
-// the calibration of fine sediment's availability do, so they act as if
-// sheltered from swell until an exposure law separates exposed coasts from
-// sheltered ones.
+// Compromise: beds feel only the wind sea, as the mobility table and the
+// calibration of fine sediment's availability do, so they act as if sheltered
+// from swell.
 fn scene_stirred_sediment_g_m3(scene_surface: SceneSurface, water_height_m: f32) -> f32 {
     let depth_m = water_height_m - scene_surface.elevation_m;
     var sediment_g_m3 = 0.0;
@@ -261,8 +260,9 @@ fn ground_weather(
     elevation_m: f32,
     atmosphere: SurfaceAtmosphereSample,
 ) -> GroundWeather {
-    let sea = wind_sea(length(sea_wind_m_s(position_m)));
-    let swell = background_swell(position_m);
+    let drivers = sea_drivers(position_m);
+    let sea = driven_wind_sea(drivers);
+    let swell = sheltered_swell(position_m, drivers.swell_share);
     return GroundWeather(
         // Cooled by the standard atmosphere's lapse rate with height, as the
         // snow cover takes the air.
@@ -280,8 +280,7 @@ fn ground_weather(
 // The share of wettable ground at `elevation_m` on a terrain `slope` that is
 // wet under the present `weather`, with `sediment_share` of it sand and the
 // rest rock, of linear `color`. Waves run up it, steeper shores as the
-// steepest fitted one. Compromises: seas are fully developed, without fetch;
-// the wind sea's and the swell's variances add, so components the two share
+// steepest fitted one. Compromises: the wind sea's and the swell's variances add, so components the two share
 // count twice, up to √2 in height for one direction and period, where the
 // sea's state counts them once; Stockdon's beach fit stands for rock too; the
 // run-up takes the present waves; the pixel's terrain slope stands in for the

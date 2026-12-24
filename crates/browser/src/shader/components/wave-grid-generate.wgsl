@@ -9,9 +9,9 @@ fn generate_wave_grid(@builtin(global_invocation_id) invocation_id: vec3<u32>) {
     let relative_m = scene.wave_grid_m.xy + vec2<f32>(invocation_id.xy) * scene.wave_grid_m.zw;
     let position_m = canonical_world_position(scene.camera_and_view_m.xy + relative_m);
     initialize_occluder_field_generation(position_m);
-    let sea_wind = sea_wind_m_s_from_environment_fields(position_m);
-    let sea = wind_sea(length(sea_wind));
-    let wind_angle = atan2(sea_wind.y, sea_wind.x);
+    let drivers = sea_drivers_from_environment_fields(position_m);
+    let sea = driven_wind_sea(drivers);
+    let wind_angle = atan2(drivers.wind_m_s.y, drivers.wind_m_s.x);
     let first_band = wind_sea_first_band(sea);
     var sums = WaveSums(0.0, 0.0, vec2<f32>(0.0), vec2<f32>(0.0), vec3<f32>(0.0), vec2<f32>(0.0));
     for (var visited = 0u; visited < WAVE_VISITED_BANDS; visited++) {

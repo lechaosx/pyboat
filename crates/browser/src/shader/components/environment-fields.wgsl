@@ -2,9 +2,9 @@
 // `scene.environment_field_grid_m`: the first texel centre relative to the
 // camera, then the texel spacing. `scene.environment_field_texels.xy` counts
 // the texels written this frame; lookups clamp to them. Two further layers
-// hold the surface gusts' velocity and the wind that raises the sea on the same
-// lattice. The gusts are stored whole, weather terms included, because
-// evaluating them per pixel lowers the illumination pass's occupancy.
+// hold the surface gusts' velocity and what raises the sea on the same lattice.
+// The gusts are stored whole, weather terms included, because evaluating them
+// per pixel lowers the illumination pass's occupancy.
 // Three later layers hold the cumulus and deck drivers and the ground-sky
 // bounce conditions on the cloud weather lattice, which
 // `scene.cloud_weather_grid_m` places the same way. Layers are rgba32float
@@ -199,13 +199,24 @@ fn deck_rain_index_from_environment_fields(position_m: vec2<f32>) -> f32 {
     return environment_field_layer(lookup.texel, lookup.weight, SURFACE_GUST_FIELD).z;
 }
 
-fn sea_wind_m_s_from_environment_fields(position_m: vec2<f32>) -> vec2<f32> {
+// What raises the sea at a point, as `OceanWaveForcing` in
+// crates/game/src/ocean.rs holds it: the slower wind, then the shares by which
+// open water lets its waves grow and leaves the swell, as `OpenWaterMap` in
+// crates/game/src/open_water.rs stores them.
+struct SeaDrivers {
+    wind_m_s: vec2<f32>,
+    open_water_share: f32,
+    swell_share: f32,
+};
+
+fn sea_drivers_from_environment_fields(position_m: vec2<f32>) -> SeaDrivers {
     let lookup = environment_field_lookup(
         position_m,
         scene.environment_field_grid_m,
         scene.environment_field_texels,
     );
-    return environment_field_layer(lookup.texel, lookup.weight, SEA_FIELD).xy;
+    let field = environment_field_layer(lookup.texel, lookup.weight, SEA_FIELD);
+    return SeaDrivers(field.xy, field.z, field.w);
 }
 
 fn cloud_weather_lookup(position_m: vec2<f32>) -> EnvironmentFieldLookup {
