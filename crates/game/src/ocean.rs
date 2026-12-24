@@ -1108,6 +1108,24 @@ impl SeaComponents {
     fn wind_sea_height_m(&self) -> f64 {
         4.0 * f64::sqrt(self.wind_sea_variance_m2)
     }
+
+    /// The modes that make up this sea at `table`'s clock, each with its
+    /// amplitude before the depth limits them all.
+    pub fn simple_trial_waves(
+        &self,
+        table: &OceanWaveTable,
+    ) -> impl Iterator<Item = (OceanWaveMode, f64)> {
+        self.wind[..self.wind_count]
+            .iter()
+            .chain(&self.swell_excess[..self.swell_count])
+            .map(|component| {
+                let band = &table.modes[usize::from(component.band)];
+                (
+                    band[usize::from(component.direction)],
+                    component.amplitude_m,
+                )
+            })
+    }
 }
 
 /// The sea `forcing` raises in a world and seed, at every clock and

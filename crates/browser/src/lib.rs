@@ -117,6 +117,10 @@ mod terrain_depth;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 pub use terrain_depth::TerrainDepth;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
+mod simple_trial;
+#[cfg(any(target_arch = "wasm32", feature = "playground"))]
+pub use simple_trial::{SimpleTrialFrame, SimpleTrialPicture};
+#[cfg(any(target_arch = "wasm32", feature = "playground"))]
 mod wave_tiles;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 pub use wave_tiles::{WaveTileUniforms, WaveTiles, wave_tile_buffer_sizes, wave_tile_uniforms};

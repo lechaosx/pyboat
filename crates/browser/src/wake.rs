@@ -167,6 +167,16 @@ pub struct WaterMotion {
     pub hull_water_m_s: PhysicsVector,
 }
 
+/// The velocity of what floats on the water: the current's and the whole surface
+/// drift's.
+pub fn water_drift_m_s(sample: &game::WorldEnvironment) -> PhysicsVector {
+    sample.ocean.current_velocity_m_s.as_dvec2()
+        + PhysicsVector::from(game::surface_drift_m_s(
+            &sample.wave_forcing,
+            f64::from(sample.celestial.geographic_latitude_degrees),
+        ))
+}
+
 /// The surface water's motion at `boat` at world time `time_s`: the
 /// current and the whole surface drift there, the whole sea's orbital
 /// motion at the bow, and the water velocity the simulation gives its hull.
@@ -200,11 +210,7 @@ pub fn water_motion(
     };
     let orbital_m = displacement(tick);
     WaterMotion {
-        drift_m_s: sample.ocean.current_velocity_m_s.as_dvec2()
-            + PhysicsVector::from(game::surface_drift_m_s(
-                &sample.wave_forcing,
-                f64::from(sample.celestial.geographic_latitude_degrees),
-            )),
+        drift_m_s: water_drift_m_s(&sample),
         orbital_m,
         orbital_m_s: (orbital_m - displacement(tick.saturating_sub(1))) * TICKS_PER_SECOND as f64,
         hull_water_m_s: hull.true_water_velocity_m_s,
@@ -453,6 +459,28 @@ pub struct WakeFieldFrame {
 }
 
 impl WakeTracks {
+    /// The times and places a boat's track passed in the last `span_s`, up to the
+    /// boat now, from `camera_m`; for the simple trial.
+    pub fn simple_trial_path(
+        &self,
+        key: &str,
+        world_geometry: WorldGeometry,
+        camera_m: PhysicsVector,
+        span_s: f64,
+    ) -> Vec<(f64, PhysicsVector)> {
+        let (Some(now_s), Some(track)) = (self.time_s, self.tracks.get(key)) else {
+            return Vec::new();
+        };
+        track
+            .samples
+            .iter()
+            .map(|sample| (sample.time_s, sample.bow_m + track.orbital_m))
+            .chain([(now_s, track.bow_m)])
+            .skip_while(|(time_s, _)| now_s - time_s > span_s)
+            .map(|(time_s, at_m)| (time_s, displacement(world_geometry, camera_m, at_m)))
+            .collect()
+    }
+
     /// The ribbons of every track over a field covering a view of
     /// `view_size_m` about `camera_m`, at two scene pixels of
     /// `scene_footprint_m` per texel. `mapping` is zero when no foam shows.

@@ -3,7 +3,7 @@ import "./style.css";
 import { SailingAudio } from "./audio";
 import { reloadIfOutdated } from "./freshness";
 import { direct, GamepadPresses, press as pressFocused } from "./gamepad";
-import "./trial-choice";
+import { trialOn } from "./trial-choice";
 import engineUrl from "../../crates/browser/pkg-production/browser_bg.wasm?url";
 
 declare const ENGINE_BYTES: number;
@@ -411,7 +411,7 @@ try {
   if (missing) throw new Error(`${missing} unavailable`);
   await downloadEngine();
   const { BrowserGame } = await import("browser");
-  const game = await BrowserGame.create(canvas, savedGraphics.toString(), await boatKey());
+  const game = await BrowserGame.create(canvas, savedGraphics.toString(), await boatKey(), trialOn("simple"));
   document.querySelector<HTMLFieldSetElement>("#graphics-controls")!.disabled = false;
   let previousTimeMs = performance.now();
   let lastPresentedFrames = game.presented_frames();

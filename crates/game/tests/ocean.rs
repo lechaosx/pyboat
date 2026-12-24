@@ -1,12 +1,12 @@
 use game::{
     OCEAN_WAVE_BANDS_PER_OCTAVE, OCEAN_WAVE_LONGEST_M, OceanWaveForcing, Swell, Waterplane,
     background_swell, broad_landform_elevation_m, dinghy_parameters, hull_wave_fit,
-    ocean_wave_state, procedural_match_environment, procedural_terrain_elevation_m,
-    procedural_world_environment, procedural_world_environment_interpolated,
-    sea_orbital_displacement_m, surface_drift_m_s, swell_climate_knots, wind_sea,
-    wind_sea_components, wind_sea_slope_variance,
+    ocean_wave_state, ocean_wave_table, procedural_match_environment,
+    procedural_terrain_elevation_m, procedural_world_environment,
+    procedural_world_environment_interpolated, sea_orbital_displacement_m, surface_drift_m_s,
+    swell_climate_knots, wind_sea, wind_sea_components, wind_sea_slope_variance,
 };
-use physics::glamx::Vec2 as Vector;
+use physics::glamx::{DVec2, Vec2 as Vector};
 use simulation::{TICKS_PER_SECOND, WorldGeometry};
 
 const SEED: u64 = 0x5eed_cafe;
@@ -35,6 +35,36 @@ fn orbital_displacement_changes_at_the_orbital_velocity() {
     assert!(
         (rate_m_s - velocity_m_s).length() < 0.01 * velocity_m_s.length(),
         "displacement changes at {rate_m_s}, orbital velocity {velocity_m_s}",
+    );
+}
+
+#[test]
+fn the_simple_trial_waves_of_a_deep_sea_displace_its_surface() {
+    let world = geometry();
+    let (position_m, sea) = (0..40)
+        .map(|index| Vector::new(-39_999.75 + 2_000.0 * index as f32, 6_250.0))
+        .map(|position_m| {
+            (
+                position_m,
+                procedural_world_environment(world, SEED, TICK, position_m),
+            )
+        })
+        .find(|(_, sample)| sample.environment.water_depth_m > 50.0)
+        .map(|(position_m, sample)| (position_m, sample.sea))
+        .expect("the world has deep water");
+    let displacement_m = sea_orbital_displacement_m(world, SEED, TICK, 0.0, position_m, &sea);
+    let at_m = position_m.as_dvec2();
+    let summed_m = sea
+        .simple_trial_waves(&ocean_wave_table(world, SEED, TICK, 0.0))
+        .map(|(mode, amplitude_m)| {
+            let wave = DVec2::new(mode.wave_number_x_per_m, mode.wave_number_y_per_m);
+            -amplitude_m * (wave.dot(at_m) + mode.phase_rad).sin() * wave.normalize()
+        })
+        .sum::<DVec2>();
+    assert!(displacement_m.length() > 0.05);
+    assert!(
+        (summed_m - displacement_m).length() < 0.01 * displacement_m.length(),
+        "summed {summed_m}, displaced {displacement_m}",
     );
 }
 

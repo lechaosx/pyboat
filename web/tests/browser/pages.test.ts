@@ -95,7 +95,7 @@ async function openPage(path: string, ready: (page: Page) => Promise<void>): Pro
 }
 
 describe("the built pages", { concurrency: true }, () => {
-  test("Set sail pressed at once ends at sea on a local server", async (t) => {
+  for (const [picture, trial, resolution] of [["", "", 0.5], [" with the simple trial", "&trial=simple", 1]] as const) test(`Set sail pressed at once ends at sea on a local server${picture}`, async (t) => {
     const server = spawn("cargo", ["run", "--locked", "-p", "server", "--", "127.0.0.1:0"], {
       cwd: join(web, ".."),
       stdio: ["ignore", "pipe", "inherit"],
@@ -111,13 +111,19 @@ describe("the built pages", { concurrency: true }, () => {
       server.on("exit", (code) => reject(new Error(`The server stopped with code ${code}`)));
     });
     await openPage(
-      `/?quality=low&resolution=half&webtransportPort=${port}&webtransportCertificateHash=${hash}`,
+      `/?quality=low&resolution=half&webtransportPort=${port}&webtransportCertificateHash=${hash}${trial}`,
       async (page) => {
         await page.locator("#join").click();
         // The title stays until the player is at sea or something is wrong.
         const title = page.locator("#welcome-title");
         await title.and(page.getByText("Under sail")).waitFor({ state: "detached" });
         assert.equal(await title.textContent(), "At the helm");
+        await page.locator("#game.shown").waitFor();
+        // Only the simple trial ignores the chosen resolution.
+        const width = await page.evaluate(() => innerWidth);
+        await page.locator("#menu-open").click();
+        await page.locator("#graphics-open").click();
+        await page.locator("#graphics-drawn").filter({ hasText: `${resolution * width} × ` }).waitFor();
       },
     );
   });
