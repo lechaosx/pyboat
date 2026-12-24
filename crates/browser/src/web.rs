@@ -3469,15 +3469,17 @@ impl BrowserGame {
         self.salvage_ahead = Some((game::salvage::START, luck.to_bits()));
     }
 
-    /// The seconds left, and the kilos of cargo aboard and of all that the boat
-    /// can carry.
+    /// The seconds left, the kilos of cargo aboard, and the share of the hold
+    /// they fill, which is 1 once the crew hauls nothing more.
     pub fn salvage_state(&self) -> Option<Vec<f64>> {
         let run = self.salvage.as_ref()?.run();
-        Some(vec![
-            run.seconds_left(),
-            run.boats()[0].cargo_kg(),
-            game::salvage::BUOYANCY_KG,
-        ])
+        let boat = &run.boats()[0];
+        let filled = if boat.full() {
+            1.0
+        } else {
+            boat.cargo_kg() / game::salvage::BUOYANCY_KG
+        };
+        Some(vec![run.seconds_left(), boat.cargo_kg(), filled])
     }
 
     fn send_inputs(&self, inputs: Vec<protocol::ClientMessage>) -> Result<(), JsValue> {
