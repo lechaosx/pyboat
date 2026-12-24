@@ -25,7 +25,7 @@ export class BrowserGame {
   supports_leaving_boat() { return true; }
   /** The seconds left, the kilos aboard and the share of the hold they fill. */
   run?: number[];
-  start_salvage() { this.calls.push("salvage"); this.run = [300, 0, 0]; this.state = "salvaging"; }
+  start_salvage() { this.calls.push("salvage"); this.run = [300, 0, 0]; this.state = "loading"; }
   salvage_state() { return this.run; }
   graphics_settings() { return "quality=medium&waves=medium&material=medium&caustics=soft&renderScale=&pixelRatio=2&fps=60&autoResolution=0&effectiveRenderScale=1"; }
   presented_frames() { return performance.now() / 17; }
