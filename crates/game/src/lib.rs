@@ -15,7 +15,7 @@ pub use ocean::{
     sea_components, sea_orbital_displacement_m, surface_drift_m_s, swell_climate_knots, wind_sea,
     wind_sea_components, wind_sea_slope_variance,
 };
-pub use open_water::{OpenWaterMap, OpenWaterMapBuild, open_water_map};
+pub use open_water::{OpenWaterMap, OpenWaterMapBuild, open_water_map, open_water_map_is_kept};
 use physics::glamx::Vec2 as Vector;
 use physics::prelude::Vector as PhysicsVector;
 use simulation::{

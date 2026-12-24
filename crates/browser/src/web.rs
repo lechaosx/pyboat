@@ -3132,10 +3132,8 @@ pub struct BrowserGame {
     touch_screen: bool,
     reference_view_height_m: f32,
     presented_view_height_m: f32,
-    /// The match's open-water map while it is being built, and the world whose
-    /// map is ready.
+    /// The world's open-water map while it is being built.
     open_water_build: Option<game::OpenWaterMapBuild>,
-    open_water_world: Option<(WorldGeometry, u64)>,
     world_presented: bool,
     joining_seconds: Option<f64>,
     leaving: bool,
@@ -3263,7 +3261,6 @@ impl BrowserGame {
             reference_view_height_m: DEFAULT_VIEW_HEIGHT_M,
             presented_view_height_m: DEFAULT_VIEW_HEIGHT_M,
             open_water_build: None,
-            open_water_world: None,
             world_presented: false,
             joining_seconds: None,
             leaving: false,
@@ -3298,7 +3295,7 @@ impl BrowserGame {
         let Some(world) = self.world() else {
             return false;
         };
-        if self.open_water_world == Some(world) {
+        if game::open_water_map_is_kept(world.0, world.1) {
             return true;
         }
         let build = self
@@ -3313,7 +3310,6 @@ impl BrowserGame {
         if let Some(build) = self.open_water_build.take() {
             build.keep();
         }
-        self.open_water_world = Some(world);
         true
     }
 
