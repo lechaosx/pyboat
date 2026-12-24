@@ -14,6 +14,8 @@ struct PressureFieldSample {
     // The climate band's and zonal belts' share of the gradient and Hessian.
     climate_gradient_m_s: vec2<f32>,
     climate_hessian_per_s: vec3<f32>,
+    // The 3.2 km band's share of the gradient.
+    broad_synoptic_gradient_m_s: vec2<f32>,
 }
 
 struct SurfaceClimateSample {
@@ -256,6 +258,7 @@ fn procedural_pressure_sample_filtered_bands(
     sample.departure_hpa = 0.0;
     sample.climate_gradient_m_s = vec2<f32>(0.0);
     sample.climate_hessian_per_s = vec3<f32>(0.0);
+    sample.broad_synoptic_gradient_m_s = vec2<f32>(0.0);
     for (var band = first_band; band < band_count; band++) {
         let zonal_wavelength_m = zonal_wavelengths_m[band];
         let meridional_wavelength_m = select(
@@ -362,6 +365,7 @@ fn procedural_pressure_sample_filtered_bands(
             sample.climate_gradient_m_s = gradient_m_s;
             sample.climate_hessian_per_s = hessian_per_s;
         }
+        if band == 1u { sample.broad_synoptic_gradient_m_s = gradient_m_s; }
     }
     let zonal_phase = 6.0 * latitude_rad;
     let zonal_potential_scale_m2_s = 3.1 * scene.world_size_m.y / (6.0 * PI);
@@ -456,6 +460,29 @@ fn resolved_surface_wind_m_s_from_pressure(
         pressure.gradient_m_s / 6000.0,
         surface_latitude_degrees_at(position_m),
     );
+}
+
+// The slower wind that raises the sea, as `SEA_SYNOPTIC_WIND_SHARE` in
+// crates/game/src/lib.rs describes it, from a directly evaluated `pressure`.
+const SEA_SYNOPTIC_WIND_SHARE: f32 = 0.5;
+const CLIMATE_BAND_RELATIVE_ENERGY: f32 = 0.81;
+
+fn sea_wind_m_s_from_pressure(
+    position_m: vec2<f32>,
+    pressure: PressureFieldSample,
+) -> vec2<f32> {
+    let latitude_degrees = surface_latitude_degrees_at(position_m);
+    let midlatitude_sine = sin(2.0 * radians(latitude_degrees));
+    // The climate, 3.2 km and 960 m bands' shares of the wind's variance.
+    let variances = vec3<f32>(0.30, 0.54, 0.08)
+        + midlatitude_sine * midlatitude_sine * vec3<f32>(-0.15, 0.15, 0.0);
+    let given_up = (1.0 - SEA_SYNOPTIC_WIND_SHARE * SEA_SYNOPTIC_WIND_SHARE) * variances.y
+        + variances.z;
+    let belts_m_s = vec2<f32>(0.0, 3.1 * sin(6.0 * radians(latitude_degrees)));
+    let gradient_m_s = belts_m_s
+        + sqrt(1.0 + given_up / (CLIMATE_BAND_RELATIVE_ENERGY * variances.x)) * (pressure.climate_gradient_m_s - belts_m_s)
+        + SEA_SYNOPTIC_WIND_SHARE * pressure.broad_synoptic_gradient_m_s;
+    return wind_from_pressure_gradient(gradient_m_s / 6000.0, latitude_degrees);
 }
 
 // Mirrors `resolved_surface_wind_gradient` in crates/game/src/lib.rs and the
@@ -889,6 +916,7 @@ fn atmosphere_noise_sample_at(position_m: vec2<f32>) -> AtmosphereNoiseSample {
             0.0,
             vec2<f32>(0.0),
             vec3<f32>(0.0),
+            vec2<f32>(0.0),
         ),
         TerrainNoiseSample(0.0, vec2<f32>(0.0)),
         0.0,
@@ -929,6 +957,7 @@ fn surface_atmosphere_sample_from_noise(
         0.0,
         vec2<f32>(0.0),
         vec3<f32>(0.0),
+        vec2<f32>(0.0),
     );
     if environment_feature_visibility().x > 0.0 {
         pressure = noise.pressure;

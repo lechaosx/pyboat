@@ -6,10 +6,9 @@ use std::{
 };
 
 use bytemuck::{Pod, Zeroable};
-use rapier2d_f64::glamx::Vec2 as Vector;
 use simulation::{TICKS_PER_SECOND, WorldGeometry};
 
-use crate::WAVE_TILE_SHADER;
+use crate::{ViewSea, WAVE_TILE_SHADER};
 
 // Keep synchronized with crates/browser/src/shader/components/wave-tile-state.wgsl.
 const WAVE_TILE_LAYERS: usize = 5;
@@ -163,8 +162,16 @@ fn cox_munk_alignment(peak_per_m: f64, wind_speed_m_s: f64, modes_slope_variance
     });
     let [along, across] = [3.16e-3, 1.92e-3].map(|slope| 0.0015 + slope * wind_speed_m_s);
     let [modes_along, modes_across] = modes_slope_variance;
-    let target = (along - modes_along) / (along + across - modes_along - modes_across);
-    (target - unaligned) / (aligned - unaligned)
+    let left = along + across - modes_along - modes_across;
+    let target = (along - modes_along) / left;
+    // A sea at an angle to a weak wind can hold most of the slopes, or all of
+    // them, on one axis, where no spreading leaves the split: the tiles then
+    // take the nearest they can.
+    if left > 0.0 {
+        ((target - unaligned) / (aligned - unaligned)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
 /// The shares of an octave's slope variance, from `lowest` to twice that
@@ -189,8 +196,8 @@ fn resolved_octave_shares(
 
 /// The wave tiles at the world clock for a view centred on `camera_m` whose
 /// sea-level pixels span `pixel_footprint_m`, under the sustained surface
-/// wind at the view centre, drawing at most `tier_layers` layers, carried by
-/// the water's `orbital_displacement_m` at the view centre.
+/// wind and over the sea at the view centre, drawing at most `tier_layers`
+/// layers.
 #[allow(clippy::too_many_arguments)]
 pub fn wave_tile_uniforms(
     world_geometry: WorldGeometry,
@@ -202,7 +209,7 @@ pub fn wave_tile_uniforms(
     pixel_footprint_m: f32,
     surface_wind_m_s: [f32; 2],
     tier_layers: usize,
-    orbital_displacement_m: [f64; 2],
+    sea: &ViewSea,
 ) -> WaveTileUniforms {
     let width_m = f64::from(world_geometry.width_m() as f32);
     let footprint_m = f64::from(pixel_footprint_m);
@@ -212,8 +219,8 @@ pub fn wave_tile_uniforms(
     // by it). Compromise: the whole view takes the centre's displacement,
     // about a·k of strain, 0.1 in a moderate sea, away from it.
     let [camera_x_m, camera_y_m] = [
-        f64::from(camera_m[0]) - orbital_displacement_m[0],
-        f64::from(camera_m[1]) - orbital_displacement_m[1],
+        f64::from(camera_m[0]) - sea.orbital_displacement_m[0],
+        f64::from(camera_m[1]) - sea.orbital_displacement_m[1],
     ];
     let wind = surface_wind_m_s.map(f64::from);
     let speed = wind[0].hypot(wind[1]);
@@ -224,7 +231,8 @@ pub fn wave_tile_uniforms(
     };
     // The spectrum's peak, no shorter than the decorative octaves reach, as
     // `wave_peak_wavelength_m` in ocean-waves.wgsl.
-    let peak_per_m = game::wind_sea(speed)
+    let sea_wind_m_s = sea.forcing.surface_wind_velocity_m_s;
+    let peak_per_m = game::wind_sea(f64::from(sea_wind_m_s.length()))
         .peak_wavenumber_per_m
         .min(TAU / (SQRT_2 * LONGEST_OCTAVE_M));
     // Compromise: the alignment takes the wind sea's modes in deep water and
@@ -232,11 +240,12 @@ pub fn wave_tile_uniforms(
     // the wind sea, the tiles can take up to a quarter more of Cox and Munk's
     // slopes across the wind than the modes leave, and the unresolved facets
     // there keep none across it.
-    let modes_slope_variance = game::wind_sea_slope_variance(
-        world_geometry,
-        match_seed,
-        Vector::new(wind[0] as f32, wind[1] as f32),
-    );
+    // As `short_wave_slope_budget` in ocean-waves.wgsl counts them.
+    let total = |wind_speed_m_s: f64| 0.003 + 5.08e-3 * wind_speed_m_s;
+    let share = (total(speed) / total(f64::from(sea_wind_m_s.length()))).min(1.0);
+    let modes_slope_variance =
+        game::wind_sea_slope_variance(world_geometry, match_seed, sea_wind_m_s, direction)
+            .map(|variance| share * variance);
     let aligned = cox_munk_alignment(peak_per_m, speed, modes_slope_variance);
     let octave_m = |octave: usize| LONGEST_OCTAVE_M / (1u64 << octave) as f64;
     // Each octave reaches half an octave either side of its wavelength.
@@ -638,7 +647,22 @@ impl WaveTiles {
 
 #[cfg(test)]
 mod tests {
+    use game::{OceanWaveForcing, Swell};
+    use rapier2d_f64::glamx::Vec2 as Vector;
+
     use super::*;
+
+    /// The sea of `wind_m_s` in deep water, displacing nothing.
+    fn open_sea(wind_m_s: Vector) -> ViewSea {
+        ViewSea {
+            forcing: OceanWaveForcing {
+                surface_wind_velocity_m_s: wind_m_s,
+                swell: Swell::NONE,
+                water_depth_m: 1_000.0,
+            },
+            orbital_displacement_m: [0.0; 2],
+        }
+    }
 
     // The drawn tiles and the wave modes together hold no more than Cox and
     // Munk's (1954) slope variance along or across the wind, so the
@@ -654,6 +678,7 @@ mod tests {
                 WorldGeometry::default(),
                 0x5eed,
                 Vector::new(wind_m_s as f32, 0.0),
+                [1.0, 0.0],
             );
             for footprint_m in [1.0e-4, 1.0e-3, 0.014, 0.05, 0.22, 1.0] {
                 for tier_layers in 1..=WAVE_TILE_LAYERS {
@@ -667,7 +692,7 @@ mod tests {
                         footprint_m,
                         [wind_m_s as f32, 0.0],
                         tier_layers,
-                        [0.0; 2],
+                        &open_sea(Vector::new(wind_m_s as f32, 0.0)),
                     );
                     let total = cox_munk[0] + cox_munk[1];
                     let peak_m = TAU / f64::from(uniforms.sea[2]);

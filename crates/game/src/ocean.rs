@@ -334,16 +334,16 @@ fn for_each_component(
     (window_variance, weighted_wavenumber)
 }
 
-/// The slope variance along and across a surface wind of its wind sea's
-/// modes, in deep water and unfiltered by any footprint.
+/// The slope variance along and across the unit vector `direction` of the
+/// modes of the wind sea that `surface_wind_velocity_m_s` raises, in deep water
+/// and unfiltered by any footprint.
 pub fn wind_sea_slope_variance(
     world_geometry: WorldGeometry,
     match_seed: u64,
     surface_wind_velocity_m_s: Vector,
+    [x, y]: [f64; 2],
 ) -> [f64; 2] {
     let table = ocean_wave_table_at_start(world_geometry, match_seed);
-    let direction = surface_wind_velocity_m_s.normalize_or_zero();
-    let [x, y] = [f64::from(direction.x), f64::from(direction.y)];
     let mut slope_variance = [0.0; 2];
     for_each_component(
         &table.band_rotation_rad,
@@ -360,8 +360,8 @@ pub fn wind_sea_slope_variance(
     slope_variance
 }
 
-/// What raises the sea at a point: the sustained surface wind, the swell, and
-/// the water's depth.
+/// What raises the sea at a point: the slower surface wind the sea takes, the
+/// swell, and the water's depth.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OceanWaveForcing {
     pub surface_wind_velocity_m_s: Vector,

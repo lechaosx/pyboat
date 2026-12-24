@@ -354,25 +354,25 @@ impl Player {
 }
 
 /// The significant height from which the WMO's scale calls a sea rough, and which
-/// a fresh breeze, Beaufort 5, raises in the open. The waves decide rather than
-/// the wind, which land shelters at the start but not beyond it.
+/// a fresh breeze, Beaufort 5, raises in the open.
 const ROUGH_SEA_M: f32 = 2.5;
+/// Where Beaufort's strong breeze, 6, begins.
+const STRONG_WIND_M_S: f32 = 10.8;
 
-fn significant_wave_height_m(
-    world_geometry: WorldGeometry,
-    match_seed: u64,
-    tick: u64,
-    position_m: Vector,
-) -> f32 {
-    procedural_world_environment(world_geometry, match_seed, tick, position_m.as_vec2())
-        .ocean
-        .significant_wave_height_m
+/// How rough it is; from 1 it is too rough for a match to begin. The waves alone
+/// don't tell, as gusts and small eddies of the wind don't raise them. The wind
+/// is the one before land shelters it, which a boat meets once it leaves.
+fn roughness(world_geometry: WorldGeometry, match_seed: u64, tick: u64, position_m: Vector) -> f32 {
+    let sample =
+        procedural_world_environment(world_geometry, match_seed, tick, position_m.as_vec2());
+    (sample.ocean.significant_wave_height_m / ROUGH_SEA_M)
+        .max(sample.weather.wind_velocity_m_s.length() / STRONG_WIND_M_S)
 }
 
 /// Where a match without boats begins at `tick`: off an island's shelf, where
 /// its tidal stream runs, a few minutes' sail from land, and in deep water with
 /// room for a fleet. At least half the horizon is open sea, so it is no closed
-/// bay. It is the nearest such place to the middle of the map whose sea is not
+/// bay. It is the nearest such place to the middle of the map that is not too
 /// rough, or the calmest one if all are. The search stops at 45° of latitude,
 /// short of the sea ice.
 fn match_start_m(world_geometry: WorldGeometry, match_seed: u64, tick: u64) -> Vector {
@@ -415,13 +415,12 @@ fn match_start_m(world_geometry: WorldGeometry, match_seed: u64, tick: u64) -> V
         if open_bearings < 8 {
             continue;
         }
-        let wave_height_m =
-            significant_wave_height_m(world_geometry, match_seed, tick, candidate_m);
-        if wave_height_m < ROUGH_SEA_M {
+        let roughness = roughness(world_geometry, match_seed, tick, candidate_m);
+        if roughness < 1.0 {
             return candidate_m;
         }
-        if calmest.is_none_or(|(lowest_m, _)| wave_height_m < lowest_m) {
-            calmest = Some((wave_height_m, candidate_m));
+        if calmest.is_none_or(|(lowest, _)| roughness < lowest) {
+            calmest = Some((roughness, candidate_m));
         }
     }
     calmest.map_or(Vector::ZERO, |(_, start_m)| start_m)
@@ -486,14 +485,14 @@ impl GameMatch {
 
     fn add_player(&mut self, player_id: String, player_number: u64) {
         // The search can take longer than a tick, so the last start is kept while
-        // its sea isn't rough.
+        // it isn't too rough.
         if self.players.is_empty()
-            && significant_wave_height_m(
+            && roughness(
                 self.world_geometry,
                 self.match_seed,
                 self.tick,
                 self.start_m,
-            ) >= ROUGH_SEA_M
+            ) >= 1.0
         {
             self.start_m = match_start_m(self.world_geometry, self.match_seed, self.tick);
         }
@@ -1890,7 +1889,7 @@ mod tests {
 
     /// Whatever the seed and hour, an empty match starts off an island: a few
     /// hundred metres from land, in water deep enough all round for a fleet,
-    /// with a way out to sea and no rough sea.
+    /// with a way out to sea, no rough sea and no strong wind.
     #[test]
     fn matches_start_in_calm_deep_water_near_land() {
         let world = WorldGeometry::default();
@@ -1923,10 +1922,16 @@ mod tests {
                     sample.environment.water_depth_m
                 );
             }
-            let wave_height_m = significant_wave_height_m(world, seed, tick, start_m);
+            let sample = procedural_world_environment(world, seed, tick, start_m.as_vec2());
+            let wave_height_m = sample.ocean.significant_wave_height_m;
             assert!(
                 wave_height_m < 2.5,
                 "seed {seed}: {wave_height_m} m of waves"
+            );
+            let wind_speed_m_s = sample.weather.wind_velocity_m_s.length();
+            assert!(
+                wind_speed_m_s < 10.8,
+                "seed {seed}: {wind_speed_m_s} m/s of wind"
             );
             let ways_out = (0..32)
                 .filter(|&bearing| {

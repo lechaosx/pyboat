@@ -436,6 +436,49 @@ fn wave_motion_has_no_persistent_drift_and_constructively_interferes() {
     );
 }
 
+/// The wind that raises the sea has the resolved surface wind's climate, the
+/// same root-mean-square speed within 3% over places and times, but
+/// changes less than half as much over 300 m, a minute's sailing.
+#[test]
+fn the_seas_wind_keeps_the_winds_climate_and_changes_more_slowly() {
+    let world = WorldGeometry::default();
+    let winds_m_s = |seed, tick, position_m| {
+        let sample = procedural_world_environment(world, seed, tick, position_m);
+        [
+            sample.weather.wind_velocity_m_s - sample.weather.surface_gust_velocity_m_s,
+            sample.wave_forcing.surface_wind_velocity_m_s,
+        ]
+    };
+    let (mut squares, mut changes) = ([0.0; 2], [0.0; 2]);
+    for index in 0..8_192_u32 {
+        // Weyl sequences over longitude, sine of latitude and time.
+        let [x, y, time] = [0.754_877_7, 0.569_840_3, 0.438_579_0]
+            .map(|step: f64| (f64::from(index) * step).fract() as f32 - 0.5);
+        let position_m = Vector::new(
+            x * world.width_m() as f32,
+            (2.0 * y).asin() / std::f32::consts::PI * world.height_m() as f32,
+        );
+        let seed = u64::from(index % 4);
+        let tick = ((f64::from(time) + 0.5) * 6.0e10) as u64;
+        let here = winds_m_s(seed, tick, position_m);
+        let there = winds_m_s(seed, tick, position_m + Vector::new(300.0, 0.0));
+        for wind in 0..2 {
+            squares[wind] += here[wind].length_squared();
+            changes[wind] += (there[wind] - here[wind]).length();
+        }
+    }
+    let speed_ratio = (squares[1] / squares[0]).sqrt();
+    assert!(
+        (0.97..=1.03).contains(&speed_ratio),
+        "the sea's wind is {speed_ratio} times as fast"
+    );
+    let change_ratio = changes[1] / changes[0];
+    assert!(
+        change_ratio < 0.5,
+        "the sea's wind changes {change_ratio} times as much"
+    );
+}
+
 const GRAVITY_M_S2: f64 = 9.81;
 
 /// Pierson and Moskowitz's (1964) spectrum of a sea peaking at `peak_frequency`,
@@ -525,7 +568,12 @@ fn wind_sea_slope_variance_splits_the_modes_slopes_along_and_across_the_wind() {
                     * component.mode.wave_number_per_m
             })
             .sum();
-        let [along, across] = wind_sea_slope_variance(geometry(), SEED, wind);
+        let [along, across] = wind_sea_slope_variance(
+            geometry(),
+            SEED,
+            wind,
+            wind.normalize().as_dvec2().to_array(),
+        );
         assert!(
             ((along + across) / total - 1.0).abs() < 1.0e-6 && along > 2.0 * across,
             "{wind_m_s} m/s: {along} along and {across} across of {total}"

@@ -30,10 +30,7 @@ fn diagnostic_water_significant_wave_height(input: VertexOutput) -> vec4<f32> {
 // significant height in metres.
 fn diagnostic_water_wave_direction(input: VertexOutput) -> vec4<f32> {
     let position_m = input.world_position_m;
-    let wind_m_s = resolved_surface_wind_m_s_from_pressure(
-        position_m,
-        surface_atmosphere_sample_at(position_m).pressure,
-    );
+    let wind_m_s = sea_wind_m_s(position_m);
     let sea = wind_sea(length(wind_m_s));
     let swell = background_swell(position_m);
     let direction = sea.variance_m2 * wind_m_s / max(length(wind_m_s), 1.0e-6)

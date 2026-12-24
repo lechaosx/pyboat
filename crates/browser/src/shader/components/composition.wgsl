@@ -261,10 +261,7 @@ fn ground_weather(
     elevation_m: f32,
     atmosphere: SurfaceAtmosphereSample,
 ) -> GroundWeather {
-    let sea = wind_sea(length(resolved_surface_wind_m_s_from_pressure(
-        position_m,
-        atmosphere.pressure,
-    )));
+    let sea = wind_sea(length(sea_wind_m_s(position_m)));
     let swell = background_swell(position_m);
     return GroundWeather(
         // Cooled by the standard atmosphere's lapse rate with height, as the
