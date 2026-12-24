@@ -2798,9 +2798,9 @@ impl Renderer {
             clear,
             valid_world.then_some(&field_grids),
         );
-        // Boats draw at backing resolution into their own picture, which the
-        // eye's pass lays over the scene, so a reduced scene scale never loses
-        // them. They hide behind the scene's surface
+        // Boats and birds draw at backing resolution into their own picture,
+        // which the eye's pass lays over the scene, so a reduced scene scale
+        // never loses them. Boats hide behind the scene's surface
         // height at its resolution, so their occlusion edge moves by up to a
         // scene texel and still follows the land drawn there.
         self.boat_sprites.encode(

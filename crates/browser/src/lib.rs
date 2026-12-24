@@ -86,6 +86,10 @@ mod adapting_field;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 mod bed_light;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
+mod bird_sprites;
+#[cfg(any(target_arch = "wasm32", feature = "playground"))]
+mod birds;
+#[cfg(any(target_arch = "wasm32", feature = "playground"))]
 mod boat_shadows;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 mod boat_sprites;

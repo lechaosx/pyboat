@@ -633,6 +633,19 @@ fn ripple_phase_shifted_gradient(
     );
 }
 
+// The share of the Sun's beam the birds leave at `position_m`. The map's
+// second channel holds the birds alone.
+fn bird_shadow_transmittance(position_m: vec3<f32>) -> f32 {
+    let shown = boat_shadow_frame.bird_sun.z > 0.0;
+    if !shown && !EVALUATE_ALL_BRANCHES {
+        return 1.0;
+    }
+    let sun = select(vec3<f32>(0.0, 0.0, 1.0), boat_shadow_frame.bird_sun.xyz, shown);
+    let uv = boat_sun_coverage_uv(position_m, sun);
+    let lit = textureSampleLevel(boat_sun_coverage_map, boat_sun_coverage_sampler, uv, 0.0).g;
+    return select(1.0, lit, shown && all(uv > vec2<f32>(0.0)) && all(uv < vec2<f32>(1.0)));
+}
+
 // The Sun's light on the bed `depth_m` beneath `receiver_m`, where the view
 // meets it (`bed_view_offset_m`), where `bed_shows`, per unit of level
 // water's, as the boats, and where `kelp` grows the kelp, leave it and the
@@ -902,7 +915,7 @@ fn lit_scene_surface(
         surface_direct_light.height_m,
     );
     var boat_shadow = vec2<f32>(
-        boat_shadow_transmittance(receiver_m, 0u),
+        boat_shadow_transmittance(receiver_m, 0u) * bird_shadow_transmittance(receiver_m),
         boat_shadow_transmittance(receiver_m, 1u),
     );
     let light = scene_surface_light(is_land, ambient_sky, surface_direct_light);

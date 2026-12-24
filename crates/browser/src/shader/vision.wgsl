@@ -14,7 +14,8 @@ override FIRST_VISION_MIP: bool = false;
 @group(1) @binding(3) var<uniform> output_size: vec2<f32>;
 @group(1) @binding(4) var blurred_color: texture_2d<f32>;
 @group(1) @binding(5) var blurred_aux: texture_2d<f32>;
-// The boats' picture over the window it covers, premultiplied by its coverage.
+// The picture of the boats, and of any birds, over the window it covers,
+// premultiplied by its coverage.
 @group(2) @binding(0) var boat_color: texture_2d<f32>;
 @group(2) @binding(1) var<uniform> boat_target: BoatTarget;
 @group(2) @binding(2) var boat_aux: texture_2d<f32>;
@@ -35,8 +36,8 @@ struct BoatTarget {
     origin_and_size_px: vec4<f32>,
 };
 
-// The boats' light and its luminance, each premultiplied by the coverage in
-// `color.a`.
+// The light of boats and birds and its luminance, each premultiplied by the
+// coverage in `color.a`.
 struct BoatLight {
     color: vec4<f32>,
     auxiliary: vec4<f32>,

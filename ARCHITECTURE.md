@@ -139,8 +139,9 @@ Start: `terrain_surface` in
 ### The picture remembers little
 
 A frame normally follows from the current state alone. A few things carry
-memory: the eye's adaptation, cloth, and the clouds' drift, which each client
-adds up itself, so two players can see a cloud's shadow in different places.
+memory: the eye's adaptation, cloth, gulls, and the clouds' drift. Each client
+keeps its own, so two players can see different gulls, or a cloud's shadow in
+different places.
 Memory stays on the client, never affects play, and starts as if it had been
 running, so joining or jumping shows no warm-up. Look for a form without memory
 first.

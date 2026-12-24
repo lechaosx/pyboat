@@ -354,7 +354,7 @@ impl VisionPass {
         }
     }
 
-    /// Shows the scene in `targets` with the `boats` of `BoatSprites::picture`
+    /// Shows the scene in `targets` with `boats`, the `BoatSprites::picture`,
     /// on `output`, which can be finer than the scene.
     #[allow(clippy::too_many_arguments)]
     pub fn encode(
