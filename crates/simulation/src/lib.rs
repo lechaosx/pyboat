@@ -876,7 +876,8 @@ pub fn laden(parameters: BoatParameters, load_kg: f64) -> BoatParameters {
 pub fn sinkage_m(parameters: BoatParameters, load_kg: f64) -> f64 {
     let outline = hull_outline_m(parameters.hull);
     let waterplane_m2 = (0..outline.len())
-        .map(|index| outline[index].perp_dot(outline[(index + 1) % outline.len()]))
+        // The outline runs clockwise.
+        .map(|index| outline[(index + 1) % outline.len()].perp_dot(outline[index]))
         .sum::<f64>()
         / 2.0;
     load_kg / (parameters.water_density_kg_m3 * waterplane_m2)
