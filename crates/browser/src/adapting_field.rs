@@ -200,10 +200,10 @@ impl AdaptingField {
     }
 
     /// Renders the illumination that `draw_illumination` records and the view's
-    /// picture that `draw_picture` records with the scene pipeline and
-    /// `PICTURE_INSTANCE`, then blurs the illumination into the field's target
-    /// and adapts the field toward it. Before anything is drawn the
-    /// illumination holds daylight in the display's white and clear air.
+    /// picture that `draw_picture` records, then blurs the illumination into
+    /// the field's target and adapts the field toward it. Before anything is
+    /// drawn the illumination holds daylight in the display's white and clear
+    /// air.
     /// Timestamps, when given as a query set and a beginning index, mark the
     /// start of the first pass.
     pub fn encode(

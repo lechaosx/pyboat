@@ -2149,9 +2149,9 @@ fn cloud_weather_from_atmosphere_and_upper_air(
         2.0,
         max(water_temperature_c, SEAWATER_FREEZING_POINT_C) - air_temperature_c,
     ) * smoothstep(0.12, 0.68, instability);
-    // The scene evaluates the stratus per pixel: storing it on the
-    // environment-field lattice pushes the forced scene pipelines past their
-    // occupancy step.
+    // The stratus is evaluated here rather than stored on the
+    // environment-field lattice, where it pushes the lab's forced scene
+    // pipelines past their occupancy step.
     weather.regional = regional_cloud_drivers_from_atmosphere(
         atmosphere,
         deck,

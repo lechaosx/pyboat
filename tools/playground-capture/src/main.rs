@@ -17,8 +17,8 @@ use browser::{
     LANDFORM_HORIZON_LAYER, NAMED_PLACES, OCCLUDER_FIELD_LAYERS, OCCLUDER_FIELD_TEXELS,
     OCCLUDER_FIELD_TEXTURE_LAYERS, OCEAN_WAVE_BAND_ROTATION_ROWS, PLACE_QUANTITIES,
     PlaceConditions, PlaceView, SETTLED_ADAPTATION_SECONDS, SURFACE_HEIGHT_CLEAR,
-    SURFACE_HEIGHT_FORMAT, TerrainCache, TerrainCacheFrame, TerrainCachePass, TerrainDepth,
-    WAVE_GRID_LAYER, WaveTileUniforms, WaveTiles, baked_surface_sizes, boat_scene,
+    SURFACE_HEIGHT_FORMAT, ScenePicture, TerrainCache, TerrainCacheFrame, TerrainCachePass,
+    TerrainDepth, WAVE_GRID_LAYER, WaveTileUniforms, WaveTiles, baked_surface_sizes, boat_scene,
     cloud_noise_time_uniforms, describe_place, exposure_target, field_grids, find_place,
     noise_time_uniform, ocean_wave_uniforms, sample_view_cloud_state, seasonal_phase_factors,
     surface_height_texture, view_orbital_displacement_m, view_width_m, visual_pixel_footprint_m,
@@ -275,7 +275,7 @@ impl CaptureFields {
             label: Some("scene uniforms and field grids layout"),
             entries: &[
                 uniform_entry(wgpu::ShaderStages::VERTEX_FRAGMENT),
-                field_entry(1, wgpu::ShaderStages::FRAGMENT, false),
+                field_entry(1, wgpu::ShaderStages::VERTEX_FRAGMENT, false),
                 field_entry(2, wgpu::ShaderStages::FRAGMENT, true),
                 wgpu::BindGroupLayoutEntry {
                     binding: 3,
@@ -2542,18 +2542,19 @@ async fn render(options: &Options) -> Result<(), String> {
         bind_group_layouts: &bind_group_layouts,
         immediate_size: 0,
     });
-    let scene_pipeline = |entry_point: &str, targets: &[Option<wgpu::ColorTargetState>]| {
+    let quad = [Some(wgpu::VertexBufferLayout {
+        array_stride: size_of::<Vertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x3, 2 => Float32],
+    })];
+    let scene_pipeline = |strips: bool, entry_point: &str, targets: &[_]| {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("playground capture pipeline"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
-                entry_point: Some("vertex"),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x3, 2 => Float32],
-                })],
+                entry_point: Some(if strips { "vertex_scene" } else { "vertex" }),
+                buffers: if strips { &[] } else { &quad },
                 compilation_options: Default::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -2565,7 +2566,14 @@ async fn render(options: &Options) -> Result<(), String> {
                     ..Default::default()
                 },
             }),
-            primitive: wgpu::PrimitiveState::default(),
+            primitive: wgpu::PrimitiveState {
+                topology: if strips {
+                    wgpu::PrimitiveTopology::TriangleStrip
+                } else {
+                    wgpu::PrimitiveTopology::TriangleList
+                },
+                ..Default::default()
+            },
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
@@ -2599,6 +2607,7 @@ async fn render(options: &Options) -> Result<(), String> {
         wgpu::TextureFormat::Rgba8UnormSrgb
     };
     let pipeline = scene_pipeline(
+        production,
         &fragment_entry,
         &[
             Some(scene_color.into()),
@@ -2608,6 +2617,7 @@ async fn render(options: &Options) -> Result<(), String> {
     );
     let adaptation = scene_composition.then(|| CaptureAdaptation {
         illumination_pipeline: scene_pipeline(
+            false,
             if production {
                 "fragment_illumination"
             } else {
@@ -2832,23 +2842,42 @@ fn render_world(
         let bind_group = bind_group(device, scene_layout, &buffer, "scene uniforms bind group");
         Ok::<_, String>((buffer, bind_group))
     };
-    let encode_adaptation = |encoder: &mut wgpu::CommandEncoder,
-                             adaptation: &CaptureAdaptation,
-                             uniforms: &wgpu::BindGroup,
-                             scene: &wgpu::BindGroup| {
-        let draw = |pass: &mut wgpu::RenderPass<'_>, pipeline, instances| {
+    let draw_scene =
+        |pass: &mut wgpu::RenderPass<'_>, scene: &wgpu::BindGroup, grids: &FieldGrids, picture| {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, scene, &[]);
             pass.set_bind_group(1, playground_bind_group, &[]);
-            pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-            pass.draw(0..6, instances);
+            if options.diagnostic.id == "scene_production" {
+                let [vertices, rows] = grids.scene_strips(picture);
+                pass.draw(vertices, rows);
+            } else {
+                pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+                pass.draw(
+                    0..6,
+                    match picture {
+                        ScenePicture::View => 0..1,
+                        ScenePicture::AdaptingField => AdaptingField::PICTURE_INSTANCE,
+                    },
+                );
+            }
         };
+    let encode_adaptation = |encoder: &mut wgpu::CommandEncoder,
+                             adaptation: &CaptureAdaptation,
+                             uniforms: &wgpu::BindGroup,
+                             scene: &wgpu::BindGroup,
+                             grids: &FieldGrids| {
         adaptation.field.encode(
             encoder,
             uniforms,
             None,
-            |pass| draw(pass, &adaptation.illumination_pipeline, 0..1),
-            |pass| draw(pass, pipeline, AdaptingField::PICTURE_INSTANCE),
+            |pass| {
+                pass.set_pipeline(&adaptation.illumination_pipeline);
+                pass.set_bind_group(0, scene, &[]);
+                pass.set_bind_group(1, playground_bind_group, &[]);
+                pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+                pass.draw(0..6, 0..1);
+            },
+            |pass| draw_scene(pass, scene, grids, ScenePicture::AdaptingField),
         );
     };
     // Earlier views run one frame each, adapting the eye when asked; the
@@ -2934,7 +2963,13 @@ fn render_world(
                 &bindings.bed_light_input,
                 false,
             );
-            encode_adaptation(&mut encoder, adaptation, &bind_group, &bindings.scene);
+            encode_adaptation(
+                &mut encoder,
+                adaptation,
+                &bind_group,
+                &bindings.scene,
+                &grids,
+            );
         }
         queue.submit([encoder.finish()]);
     }
@@ -3097,6 +3132,7 @@ fn render_world(
             adaptation,
             &scene_bind_group,
             &fragment_scene_bind_group,
+            &capture_field_grids(options)?,
         );
     }
     match adaptation {
@@ -3210,11 +3246,12 @@ fn render_world(
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &fragment_scene_bind_group, &[]);
-        pass.set_bind_group(1, playground_bind_group, &[]);
-        pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-        pass.draw(0..6, 0..1);
+        draw_scene(
+            &mut pass,
+            &fragment_scene_bind_group,
+            &capture_field_grids(options)?,
+            ScenePicture::View,
+        );
     }
     if let (Some((sprites, world_geometry, scene, cloth)), Some(_)) = (boat.as_mut(), adaptation) {
         let unhidden = options.boat_unhidden.then(|| {

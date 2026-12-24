@@ -41,14 +41,15 @@ use crate::{
     LANDFORM_HORIZON_LAYER, LANDFORM_HORIZON_SHADER, MAX_SERVER_MESSAGE_BYTES, MultiplayerClient,
     OCCLUDER_FIELD_LAYERS, OCCLUDER_FIELD_SHADER, OCCLUDER_FIELD_TEXELS,
     OCCLUDER_FIELD_TEXTURE_LAYERS, OCEAN_WAVE_BAND_ROTATION_ROWS, ResolutionController,
-    SCENE_SHADER, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, TerrainCache, TerrainCachePass,
-    TerrainDepth, UpscaleTargets, Upscaler, ViewCloudMotion, WAVE_GRID_LAYER, WaveTiles,
-    append_reliable_server_message_chunk, baked_surface_sizes, bounded_canvas_dimensions,
-    cloud_noise_time_uniforms, disconnect_and_clear_pending_snapshot, field_grids,
-    gameplay_view_height_m, noise_time_uniform, ocean_wave_uniforms, queue_latest_snapshot,
-    requeue_failed_viewport, sample_view_cloud_state, scale_bar, scene_render_size,
-    seasonal_phase_factors, surface_height_texture, view_width_m, viewport_interest_radius_m,
-    visual_pixel_footprint_m, wave_tile_uniforms, webtransport_server_url, zoom_view_height_m,
+    SCENE_SHADER, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, ScenePicture, TerrainCache,
+    TerrainCachePass, TerrainDepth, UpscaleTargets, Upscaler, ViewCloudMotion, WAVE_GRID_LAYER,
+    WaveTiles, append_reliable_server_message_chunk, baked_surface_sizes,
+    bounded_canvas_dimensions, cloud_noise_time_uniforms, disconnect_and_clear_pending_snapshot,
+    field_grids, gameplay_view_height_m, noise_time_uniform, ocean_wave_uniforms,
+    queue_latest_snapshot, requeue_failed_viewport, sample_view_cloud_state, scale_bar,
+    scene_render_size, seasonal_phase_factors, surface_height_texture, view_width_m,
+    viewport_interest_radius_m, visual_pixel_footprint_m, wave_tile_uniforms,
+    webtransport_server_url, zoom_view_height_m,
 };
 
 #[wasm_bindgen(
@@ -560,6 +561,7 @@ pub struct PlaygroundSceneFrame {
     uniforms: Vec<u8>,
     field_grids: Vec<f32>,
     landform_quads: Vec<u32>,
+    scene_strips: Vec<u32>,
     terrain_cache_fill: Vec<u8>,
     terrain_cache_workgroups: u32,
     baked_surface_fill: Vec<u8>,
@@ -588,6 +590,14 @@ impl PlaygroundSceneFrame {
     #[wasm_bindgen(getter)]
     pub fn landform_quads(&self) -> Vec<u32> {
         self.landform_quads.clone()
+    }
+
+    /// Vertices of a strip and strips, one instance each, that draw the view
+    /// with the production scene's pipeline, then the first instance that draws
+    /// the adapting field's picture.
+    #[wasm_bindgen(getter)]
+    pub fn scene_strips(&self) -> Vec<u32> {
+        self.scene_strips.clone()
     }
 
     /// The terrain cache fill table; dispatch the fill pass only when
@@ -1094,6 +1104,11 @@ pub fn playground_scene_uniforms(
             .into_iter()
             .flat_map(|range| [range.start, range.end])
             .collect(),
+        scene_strips: {
+            let [vertices, rows] = grids.scene_strips(ScenePicture::View);
+            let [_, picture_rows] = grids.scene_strips(ScenePicture::AdaptingField);
+            vec![vertices.end, rows.end, picture_rows.start]
+        },
         terrain_cache_fill: terrain_cache_frame.fill_bytes().0.to_vec(),
         terrain_cache_workgroups: terrain_cache_frame.fill_bytes().1,
         baked_surface_fill: baked_surface_frame.fill_bytes().0.to_vec(),
@@ -1859,20 +1874,11 @@ fn scene_pipelines(
         bind_group_layouts: &[Some(scene_layout)],
         immediate_size: 0,
     });
-    let scene_pipeline = |entry_point, targets: &[Option<wgpu::ColorTargetState>]| {
+    let scene_pipeline = |vertex, topology, entry_point, targets: &[_]| {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(entry_point),
             layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vertex"),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: mem::size_of::<SceneVertex>() as wgpu::BufferAddress,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x3, 2 => Float32],
-                })],
-                compilation_options: Default::default(),
-            },
+            vertex,
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
                 entry_point: Some(entry_point),
@@ -1882,7 +1888,10 @@ fn scene_pipelines(
                     ..Default::default()
                 },
             }),
-            primitive: wgpu::PrimitiveState::default(),
+            primitive: wgpu::PrimitiveState {
+                topology,
+                ..Default::default()
+            },
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
@@ -1890,6 +1899,13 @@ fn scene_pipelines(
         })
     };
     let pipeline = scene_pipeline(
+        wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vertex_scene"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        wgpu::PrimitiveTopology::TriangleStrip,
         "fragment_vision",
         &[
             Some(crate::VISION_COLOR_FORMAT.into()),
@@ -1898,6 +1914,17 @@ fn scene_pipelines(
         ],
     );
     let illumination_pipeline = scene_pipeline(
+        wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vertex"),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: mem::size_of::<SceneVertex>() as wgpu::BufferAddress,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x3, 2 => Float32],
+            })],
+            compilation_options: Default::default(),
+        },
+        wgpu::PrimitiveTopology::TriangleList,
         "fragment_illumination",
         &AdaptingField::illumination_targets(),
     );
@@ -2024,7 +2051,7 @@ impl Renderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: false },
                         view_dimension: wgpu::TextureViewDimension::D2Array,
@@ -2427,7 +2454,6 @@ impl Renderer {
         } else {
             1.0
         };
-        let terrain_vertex_count = if valid_world { 6 } else { 0 };
         let output_size = (self.config.width, self.config.height);
         let scene_size = scene_render_size(output_size.0, output_size.1, self.render_scale);
         let mut resized = self.terrain_depth.resize(&self.device, scene_size);
@@ -2445,7 +2471,7 @@ impl Renderer {
         if resized {
             self.rebuild_scene_bind_group();
         }
-        let upscaled = scene_size != output_size && terrain_vertex_count > 0;
+        let upscaled = scene_size != output_size && valid_world;
         let pixel_footprint_m = visual_pixel_footprint_m(
             view_height_m,
             if upscaled {
@@ -2626,7 +2652,7 @@ impl Renderer {
         ) {
             self.rebuild_scene_bind_group();
         }
-        if terrain_vertex_count > 0 {
+        if valid_world {
             self.terrain_depth
                 .encode(&mut encoder, &self.terrain_depth_input, &field_grids, None);
             self.bed_light.encode(
@@ -2637,18 +2663,17 @@ impl Renderer {
             );
         }
         if valid_world {
-            let draw = |pass: &mut wgpu::RenderPass<'_>, pipeline, instances| {
-                pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, &self.scene_bind_group, &[]);
-                pass.set_vertex_buffer(0, self.terrain_quad.slice(..));
-                pass.draw(0..terrain_vertex_count, instances);
-            };
             self.adapting_field.encode(
                 &mut encoder,
                 &self.bind_group,
                 None,
-                |pass| draw(pass, &self.illumination_pipeline, 0..1),
-                |pass| draw(pass, &self.pipeline, AdaptingField::PICTURE_INSTANCE),
+                |pass| {
+                    pass.set_pipeline(&self.illumination_pipeline);
+                    pass.set_bind_group(0, &self.scene_bind_group, &[]);
+                    pass.set_vertex_buffer(0, self.terrain_quad.slice(..));
+                    pass.draw(0..6, 0..1);
+                },
+                |pass| self.draw_scene(pass, &field_grids, ScenePicture::AdaptingField),
             );
         }
         if let Some(targets) = self.upscale_targets.take_if(|targets| {
@@ -2698,7 +2723,7 @@ impl Renderer {
                 &targets.scene_view,
                 &vision.scene_luminance_view,
                 clear,
-                terrain_vertex_count,
+                valid_world.then_some(&field_grids),
             );
             self.upscaler
                 .encode(&mut encoder, targets, &vision.color_view, None);
@@ -2710,7 +2735,7 @@ impl Renderer {
                 &vision.color_view,
                 &vision.luminance_view,
                 clear,
-                terrain_vertex_count,
+                valid_world.then_some(&field_grids),
             );
         }
         // Boats draw at backing resolution over the finished view, so a reduced
@@ -2793,7 +2818,7 @@ impl Renderer {
         view: &wgpu::TextureView,
         luminance: &wgpu::TextureView,
         load: wgpu::LoadOp<wgpu::Color>,
-        terrain_vertex_count: u32,
+        field_grids: Option<&FieldGrids>,
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Scene pass"),
@@ -2831,10 +2856,21 @@ impl Renderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        if let Some(field_grids) = field_grids {
+            self.draw_scene(&mut pass, field_grids, ScenePicture::View);
+        }
+    }
+
+    fn draw_scene(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        field_grids: &FieldGrids,
+        picture: ScenePicture,
+    ) {
+        let [vertices, rows] = field_grids.scene_strips(picture);
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.scene_bind_group, &[]);
-        pass.set_vertex_buffer(0, self.terrain_quad.slice(..));
-        pass.draw(0..terrain_vertex_count, 0..1);
+        pass.draw(vertices, rows);
     }
 
     /// Follows the canvas's size and pixel ratio in the scene resolution, and

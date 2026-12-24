@@ -443,6 +443,7 @@ await showStartupPhase("Creating startup shader…");
 const startupShader = device.createShaderModule({ code: playground_startup_shader_source() });
 const surfaceHeightPipelines = new WeakSet<GPURenderPipeline>();
 const visionPipelines = new WeakSet<GPURenderPipeline>();
+const stripPipelines = new WeakSet<GPURenderPipeline>();
 const arrayTexture = (binding: number, sampleType: GPUTextureSampleType): GPUBindGroupLayoutEntry =>
   ({ binding, visibility: 2, texture: { sampleType, viewDimension: "2d-array" } });
 // Every input that the scenes, their illumination passes and the diagnostics
@@ -450,14 +451,14 @@ const arrayTexture = (binding: number, sampleType: GPUTextureSampleType): GPUBin
 // shader that stops reading an input would no longer accept their bind group.
 const sceneLayout = device.createBindGroupLayout({ entries: [
   { binding: 0, visibility: 3, buffer: { type: "uniform" } },
-  arrayTexture(1, "unfilterable-float"),
+  { ...arrayTexture(1, "unfilterable-float"), visibility: 3 },
   arrayTexture(2, "float"),
   { binding: 3, visibility: 2, sampler: {} },
   arrayTexture(4, "unfilterable-float"),
   arrayTexture(5, "unfilterable-float"),
   arrayTexture(6, "unfilterable-float"),
   { binding: 7, visibility: 2, texture: { sampleType: "unfilterable-float" } },
-  { binding: 8, visibility: 2, texture: { sampleType: "depth" } },
+  { binding: 8, visibility: 3, texture: { sampleType: "depth" } },
   arrayTexture(9, "depth"),
   { binding: 10, visibility: 2, buffer: { type: "uniform" } },
   arrayTexture(11, "float"),
@@ -486,12 +487,13 @@ function createPlaygroundPipeline(
   const vision = entryPoint === "fragment_playground_vision" || entryPoint === "fragment_vision";
   const illumination = entryPoint.endsWith("_illumination");
   const writesSurface = vision || entryPoint === "fragment_playground_scene" || entryPoint === "fragment";
+  const strips = entryPoint === "fragment_vision" || entryPoint === "fragment";
   return device.createRenderPipelineAsync({
     layout: entryPoint === "fragment_playground_startup" ? "auto" : scenePipelineLayout,
     vertex: {
       module: shader,
-      entryPoint: "vertex",
-      buffers: [{
+      entryPoint: strips ? "vertex_scene" : "vertex",
+      buffers: strips ? [] : [{
         arrayStride: 24,
         attributes: [
           { shaderLocation: 0, offset: 0, format: "float32x2" },
@@ -510,8 +512,9 @@ function createPlaygroundPipeline(
           || entryPoint === "fragment"
       ) ? "rgba16float" : sdrViewFormat) }, ...(writesSurface ? [{ format: "r16float" as GPUTextureFormat }, { format: "rg16float" as GPUTextureFormat }] : []), ...(illumination ? [{ format: "rgba32float" as GPUTextureFormat }] : [])],
     },
-    primitive: { topology: "triangle-list" },
+    primitive: { topology: strips ? "triangle-strip" : "triangle-list" },
   }).then((pipeline) => {
+    if (strips) stripPipelines.add(pipeline);
     if (writesSurface) surfaceHeightPipelines.add(pipeline);
     if (vision) visionPipelines.add(pipeline);
     return pipeline;
@@ -836,6 +839,7 @@ let bakedSurfacePass: BakedSurfacePass | undefined;
 let fieldGrids: Float32Array = new Float32Array([1, 1, 1, 1, 5, 1, 1, 2, 0, 0]);
 // First and end landform quad column, then row, that the terrain depth draws.
 let landformQuads: Uint32Array = new Uint32Array(4);
+let sceneStrips: Uint32Array = new Uint32Array(3);
 // The depth of the first surface each scene pixel's eye ray meets, at the
 // scene size. Grid scenes rasterize it from the landform layer; views without
 // field grids evaluate the broad landform at the layer's texels.
@@ -1113,6 +1117,7 @@ function updateUniforms(
   sceneUniforms = frame.uniforms;
   fieldGrids = frame.field_grids;
   landformQuads = frame.landform_quads;
+  sceneStrips = frame.scene_strips;
   terrainCacheFill = frame.terrain_cache_fill;
   terrainCacheWorkgroups = frame.terrain_cache_workgroups;
   bakedSurfaceFill = frame.baked_surface_fill;
@@ -1289,6 +1294,16 @@ function advanceFrame(now: number): void {
   updateStatus(now, ticks);
 }
 
+function drawScene(pass: GPURenderPassEncoder, pipeline: GPURenderPipeline, picture: boolean): void {
+  if (stripPipelines.has(pipeline)) {
+    const [vertices, rows, firstPictureRow] = sceneStrips;
+    pass.draw(vertices!, rows!, 0, picture ? firstPictureRow! : 0);
+  } else {
+    pass.setVertexBuffer(0, vertexBuffer);
+    pass.draw(6, 1, 0, picture ? view_picture_instance() : 0);
+  }
+}
+
 function renderFrame(): Promise<void> {
   if (sizeTerrainDepth()) {
     if (installedScenePipelines && sceneFields) {
@@ -1438,12 +1453,12 @@ function renderFrame(): Promise<void> {
   }
   const illumination = renderResources.illumination;
   if (illumination) {
-    for (const [pipeline, views, instance] of [
-      [illumination, [illuminationView, illuminationAirView], 0],
+    for (const [pipeline, views, picture] of [
+      [illumination, [illuminationView, illuminationAirView], false],
       [
         renderResources.pipeline,
         [wholeViewVision ? pictureColorViews.vision : pictureColorViews.display, pictureSurfaceView, pictureLuminanceView],
-        view_picture_instance(),
+        true,
       ],
     ] as const) {
       const pass = encoder.beginRenderPass({
@@ -1457,8 +1472,7 @@ function renderFrame(): Promise<void> {
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, renderResources.sceneBindGroup);
       pass.setBindGroup(1, renderResources.playgroundBindGroup!);
-      pass.setVertexBuffer(0, vertexBuffer);
-      pass.draw(6, 1, 0, instance);
+      drawScene(pass, pipeline, picture);
       pass.end();
     }
     const fieldPass = encoder.beginRenderPass({
@@ -1514,8 +1528,7 @@ function renderFrame(): Promise<void> {
   if (renderResources.playgroundBindGroup) {
     pass.setBindGroup(1, renderResources.playgroundBindGroup);
   }
-  pass.setVertexBuffer(0, vertexBuffer);
-  pass.draw(6);
+  drawScene(pass, renderResources.pipeline, false);
   pass.end();
   if (upscale) {
     for (const [pipeline, input, view] of [

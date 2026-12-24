@@ -14,7 +14,7 @@ use wgpu::util::DeviceExt;
 use browser::{
     AdaptingField, BAKED_SURFACE_LEVELS, BakedSurface, BakedSurfaceFrame, BakedSurfaceSizes,
     BedLightMap, BoatScene, BoatSprites, ClothPose, FieldGrids, GraphicsQuality,
-    MINIMUM_RENDER_SCALE, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, TerrainCache,
+    MINIMUM_RENDER_SCALE, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, ScenePicture, TerrainCache,
     TerrainCacheFrame, TerrainDepth, UpscaleTargets, Upscaler, VISION_COLOR_FORMAT,
     VISION_LUMINANCE_FORMAT, VisionPass, VisionTargets, WaveTiles, baked_surface_sizes,
     scene_render_size, surface_height_texture, visual_pixel_footprint_m,
@@ -471,22 +471,13 @@ impl ModeRenderer {
             bind_group_layouts: &[Some(&fields[0].1.scene_layout), Some(unused_layout)],
             immediate_size: 0,
         });
-        let pipeline = |entry_point: &str, targets: &[Option<wgpu::ColorTargetState>]| {
+        let pipeline = |vertex, topology, entry_point: &str, targets: &[_]| {
             let scene_constants =
                 [constants(scene_source), &[("VISION_INTERMEDIATE", 1.0)]].concat();
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("bench production scene pipeline"),
                 layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vertex"),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: size_of::<Vertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x3, 2 => Float32],
-                    })],
-                    compilation_options: Default::default(),
-                },
+                vertex,
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
                     entry_point: Some(entry_point),
@@ -496,7 +487,10 @@ impl ModeRenderer {
                         ..Default::default()
                     },
                 }),
-                primitive: wgpu::PrimitiveState::default(),
+                primitive: wgpu::PrimitiveState {
+                    topology,
+                    ..Default::default()
+                },
                 depth_stencil: None,
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
@@ -508,6 +502,13 @@ impl ModeRenderer {
             vision: VisionPass::new(device, wgpu::TextureFormat::Rgba8Unorm),
             vision_targets: RefCell::new(None),
             pipeline: pipeline(
+                wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vertex_scene"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                wgpu::PrimitiveTopology::TriangleStrip,
                 "fragment_vision",
                 &[
                     Some(VISION_COLOR_FORMAT.into()),
@@ -516,6 +517,17 @@ impl ModeRenderer {
                 ],
             ),
             illumination_pipeline: pipeline(
+                wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vertex"),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: size_of::<Vertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x3, 2 => Float32],
+                    })],
+                    compilation_options: Default::default(),
+                },
+                wgpu::PrimitiveTopology::TriangleList,
                 "fragment_illumination",
                 &AdaptingField::illumination_targets(),
             ),
@@ -697,19 +709,25 @@ impl ModeRenderer {
                 .as_deref()
                 .is_some_and(|boats| boats.sprites.shadows.coverage_used()),
         );
-        let draw = |pass: &mut wgpu::RenderPass<'_>, pipeline, instances| {
-            pass.set_pipeline(pipeline);
+        let draw_scene = |pass: &mut wgpu::RenderPass<'_>, picture| {
+            let [vertices, rows] = bindings.field_grids.scene_strips(picture);
+            pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &bindings.fields.scene, &[]);
             pass.set_bind_group(1, bindings.unused, &[]);
-            pass.set_vertex_buffer(0, bindings.vertices.slice(..));
-            pass.draw(0..6, instances);
+            pass.draw(vertices, rows);
         };
         self.adapting_field.encode(
             encoder,
             bindings.scene,
             None,
-            |pass| draw(pass, &self.illumination_pipeline, 0..1),
-            |pass| draw(pass, &self.pipeline, AdaptingField::PICTURE_INSTANCE),
+            |pass| {
+                pass.set_pipeline(&self.illumination_pipeline);
+                pass.set_bind_group(0, &bindings.fields.scene, &[]);
+                pass.set_bind_group(1, bindings.unused, &[]);
+                pass.set_vertex_buffer(0, bindings.vertices.slice(..));
+                pass.draw(0..6, 0..1);
+            },
+            |pass| draw_scene(pass, ScenePicture::AdaptingField),
         );
         let scene_size = bindings
             .upscale
@@ -766,11 +784,7 @@ impl ModeRenderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &bindings.fields.scene, &[]);
-        pass.set_bind_group(1, bindings.unused, &[]);
-        pass.set_vertex_buffer(0, bindings.vertices.slice(..));
-        pass.draw(0..6, 0..1);
+        draw_scene(&mut pass, ScenePicture::View);
         drop(pass);
         if let Some(upscale) = bindings.upscale {
             bindings.upscaler.encode(

@@ -236,6 +236,38 @@ impl FieldGrids {
             texel(-half_view_m).floor() as u32..texel(half_view_m).ceil() as u32
         })
     }
+
+    /// Vertices, then instances, that draw `picture` with the production scene
+    /// pipeline: a triangle strip along each row of the mesh's cells that the
+    /// view touches.
+    pub fn scene_strips(&self, picture: ScenePicture) -> [std::ops::Range<u32>; 2] {
+        /// Keep synchronized with `PICTURE_ROW` in production-entry.wgsl.
+        const PICTURE_ROW: u32 = 65_536;
+        // Keep synchronized with `cells_per_texel` in production-entry.wgsl.
+        let cells_per_texel = match self.view_size_m[1] / self.environment.uniforms[3] {
+            ..=16.0 => 4.0,
+            ..=32.0 => 2.0,
+            _ => 1.0,
+        };
+        let [columns, rows] = [0, 1].map(|axis| {
+            let cell_m = self.environment.uniforms[2 + axis] / cells_per_texel;
+            (self.view_size_m[axis] / cell_m).ceil() as u32 + 1
+        });
+        let first_row = match picture {
+            ScenePicture::View => 0,
+            ScenePicture::AdaptingField => PICTURE_ROW,
+        };
+        [0..2 * (columns + 1), first_row..first_row + rows]
+    }
+}
+
+/// Which picture the production scene pipeline draws.
+#[derive(Clone, Copy)]
+pub enum ScenePicture {
+    /// The view.
+    View,
+    /// The small one the adapting field takes the view's luminance from.
+    AdaptingField,
 }
 
 fn layer_workgroups(grids: &[FieldGrid]) -> [u32; 3] {

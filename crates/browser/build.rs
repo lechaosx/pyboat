@@ -90,6 +90,7 @@ fn main() {
         &production,
         &[
             "vertex",
+            "vertex_scene",
             "fragment",
             "fragment_vision",
             "fragment_illumination",
