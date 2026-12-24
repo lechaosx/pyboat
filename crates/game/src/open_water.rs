@@ -3,7 +3,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 use physics::glamx::Vec2 as Vector;
 use simulation::WorldGeometry;
 
-use super::{broad_landform_elevation_m, coral_growth_at};
+use super::{broad_landform_elevation_m, coral_growth_at, longest_landforms_elevation_m};
 
 /// The directions of travel the map holds, `TAU / 16` apart from east.
 const OPEN_WATER_SECTORS: usize = 16;
@@ -19,6 +19,13 @@ const LARGEST_SHARE: f32 = 0.9999;
 /// fine and averages neighbouring directions by about the seas they let grow.
 /// `WIND_SEA_DISTANCE_SCALE_M` in ocean-waves.wgsl mirrors it.
 const WIND_SEA_DISTANCE_SCALE_M: f32 = 16_000.0;
+/// Where the longest landforms alone lie deeper than this, the shorter ones
+/// raise hardly any land or reef from the bed: over 12 worlds 99.99% of the seas
+/// at coasts and in lagoons stay within 6 mm of those over the whole landform,
+/// at 11 m within 13 cm.
+const DEEP_WATER_M: f32 = -13.0;
+/// How many cells apart the longest landforms are sampled.
+const LONGEST_LANDFORMS_CELLS: usize = 3;
 /// Behind land the swell's energy recovers as 1 − exp(−F / L). Compromise: this
 /// distance is chosen. The recovery stands in for the spread of directions a
 /// real swell arrives from, which fills an island's lee.
@@ -152,7 +159,7 @@ pub fn open_water_map_is_kept(world_geometry: WorldGeometry, match_seed: u64) ->
     })
 }
 
-/// The world's map, built now unless it is kept, which takes a good part of a
+/// The world's map, built now unless it is kept, which takes a few tenths of a
 /// second. Where that would stall something, build it ahead: the server before
 /// its first step, a page in slices through `OpenWaterMapBuild`.
 pub fn open_water_map(world_geometry: WorldGeometry, match_seed: u64) -> Arc<OpenWaterMap> {
@@ -168,6 +175,12 @@ pub struct OpenWaterMapBuild {
     world_geometry: WorldGeometry,
     match_seed: u64,
     map: OpenWaterMap,
+    /// The longest landforms' height at places spread evenly over the world, and
+    /// how many columns and rows of them there are.
+    longest_landforms_m: Vec<f32>,
+    longest_landforms: [usize; 2],
+    /// The broad landform by row and column; in deep water only the longest
+    /// landforms' height, which is far cheaper.
     elevation_m: Vec<f32>,
     /// The share of the waves reaching each cell that land there stops.
     land: Vec<f32>,
@@ -205,6 +218,7 @@ impl OpenWaterMapBuild {
         let cells =
             world_m.map(|size_m| (size_m / CELL_M).round().clamp(2.0, MOST_CELLS_ACROSS) as usize);
         let count = cells[0] * cells[1];
+        let longest_landforms = cells.map(|cells| cells.div_ceil(LONGEST_LANDFORMS_CELLS).max(2));
         Self {
             world_geometry,
             match_seed,
@@ -213,6 +227,8 @@ impl OpenWaterMapBuild {
                 world_m,
                 shares: vec![[0; 2]; OPEN_WATER_SECTORS * count],
             },
+            longest_landforms_m: Vec::with_capacity(longest_landforms[0] * longest_landforms[1]),
+            longest_landforms,
             elevation_m: Vec::with_capacity(count),
             land: Vec::with_capacity(count),
             reefs: Vec::new(),
@@ -223,46 +239,89 @@ impl OpenWaterMapBuild {
     /// Takes one step and tells whether more remain.
     pub fn step(&mut self) -> bool {
         let rows = self.map.cells[1];
+        let sampled = self.longest_landforms[1] + rows;
         let step = self.steps_taken;
         self.steps_taken += 1;
-        if step < rows {
-            self.sample_elevation(step);
-        } else if step < rows + HEADINGS {
-            if step == rows {
+        if step < self.longest_landforms[1] {
+            self.sample_longest_landforms(step);
+        } else if step < sampled {
+            self.sample_elevation(step - self.longest_landforms[1]);
+        } else if step < sampled + HEADINGS {
+            if step == sampled {
                 self.find_shores();
             }
-            self.sweep_heading(step - rows);
+            self.sweep_heading(step - sampled);
         } else {
-            self.spread_wind_sea(step - rows - HEADINGS);
+            self.spread_wind_sea(step - sampled - HEADINGS);
         }
-        self.steps_taken < 2 * rows + HEADINGS
+        self.steps_taken < self.steps()
+    }
+
+    fn steps(&self) -> usize {
+        self.longest_landforms[1] + 2 * self.map.cells[1] + HEADINGS
     }
 
     /// Keeps the map, once no steps remain, for `open_water_map`.
     pub fn keep(self) {
-        debug_assert_eq!(self.steps_taken, 2 * self.map.cells[1] + HEADINGS);
+        debug_assert_eq!(self.steps_taken, self.steps());
         kept_map(self.world_geometry, self.match_seed).get_or_init(|| Arc::new(self.map));
     }
 
-    fn sample_elevation(&mut self, row: usize) {
-        let [columns, rows] = self.map.cells;
+    /// The middle of one of the world's equal `parts`, by column and row.
+    fn middle_m(&self, parts: [usize; 2], [column, row]: [usize; 2]) -> Vector {
         let [width_m, height_m] = self.map.world_m;
-        let y = ((row as f64 + 0.5) / rows as f64 - 0.5) * height_m;
-        self.elevation_m.extend((0..columns).map(|column| {
-            let x = (column as f64 + 0.5) / columns as f64 * width_m;
-            broad_landform_elevation_m(
+        Vector::new(
+            ((column as f64 + 0.5) / parts[0] as f64 * width_m) as f32,
+            (((row as f64 + 0.5) / parts[1] as f64 - 0.5) * height_m) as f32,
+        )
+    }
+
+    fn sample_longest_landforms(&mut self, row: usize) {
+        for column in 0..self.longest_landforms[0] {
+            let position_m = self.middle_m(self.longest_landforms, [column, row]);
+            self.longest_landforms_m.push(longest_landforms_elevation_m(
                 self.world_geometry,
                 self.match_seed,
-                Vector::new(x as f32, y as f32),
-            )
-        }));
+                position_m,
+            ));
+        }
+    }
+
+    fn sample_elevation(&mut self, row: usize) {
+        let cells = self.map.cells;
+        let [columns, rows] = self.longest_landforms;
+        let between = |cell: usize, axis: usize| {
+            (cell as f64 + 0.5) / cells[axis] as f64 * self.longest_landforms[axis] as f64 - 0.5
+        };
+        let y = between(row, 1).clamp(0.0, (rows - 1) as f64);
+        let lower_row = (y as usize).min(rows - 2);
+        let y = (y - lower_row as f64) as f32;
+        for column in 0..cells[0] {
+            let (columns_about, x) = cyclic_neighbours(between(column, 0), columns);
+            let along = |row: usize| {
+                let [west, east] =
+                    columns_about.map(|column| self.longest_landforms_m[row * columns + column]);
+                west + (east - west) * x as f32
+            };
+            let (south, north) = (along(lower_row), along(lower_row + 1));
+            let longest_landforms_m = south + (north - south) * y;
+            self.elevation_m
+                .push(if longest_landforms_m < DEEP_WATER_M {
+                    longest_landforms_m
+                } else {
+                    broad_landform_elevation_m(
+                        self.world_geometry,
+                        self.match_seed,
+                        self.middle_m(cells, [column, row]),
+                    )
+                });
+        }
     }
 
     /// Finds the share of each cell that is land, by how far its coast lies from
     /// its centre along the slope there, and the cells that may hold a reef.
     fn find_shores(&mut self) {
         let [columns, rows] = self.map.cells;
-        let [width_m, height_m] = self.map.world_m;
         let at = |column: usize, row: usize| self.elevation_m[row * columns + column];
         for row in 0..rows {
             for column in 0..columns {
@@ -277,10 +336,7 @@ impl OpenWaterMapBuild {
                     .push((0.5 + elevation_m / fall_m.max(1.0e-3)).clamp(0.0, 1.0));
                 let [lowest_m, highest_m] = REEF_LANDFORM_M;
                 if elevation_m + 0.5 * fall_m > lowest_m && elevation_m - 0.5 * fall_m < highest_m {
-                    let position_m = Vector::new(
-                        ((column as f64 + 0.5) / columns as f64 * width_m) as f32,
-                        (((row as f64 + 0.5) / rows as f64 - 0.5) * height_m) as f32,
-                    );
+                    let position_m = self.middle_m(self.map.cells, [column, row]);
                     let growth = coral_growth_at(self.world_geometry, self.match_seed, position_m);
                     if growth > 0.0 {
                         self.reefs.push(ReefCell {
@@ -366,6 +422,9 @@ fn stored_share(share: f32) -> u16 {
 /// the heading at a time, downwind. Around the world the sweep goes twice, so
 /// that its second round starts from what lies upwind; beyond the poles lies
 /// land.
+///
+/// Inlined into `OpenWaterMapBuild::step`, WebAssembly takes half as long again.
+#[inline(never)]
 fn sweep(
     [columns, rows]: [usize; 2],
     world_m: [f64; 2],

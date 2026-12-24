@@ -4064,6 +4064,43 @@ fn broad_landform(
     (elevation_m, elevation_scale)
 }
 
+/// The broad landform's longest waves, down to 768 m, at the scale of flat
+/// coasts: they tell deep water from places that may hold land.
+fn longest_landforms_elevation_m(
+    world_geometry: WorldGeometry,
+    match_seed: u64,
+    position_m: Vector,
+) -> f32 {
+    const ISLAND_OCTAVE_COUNT: usize = 2;
+    let cluster = terrain_simplex_fractal_noise(
+        world_geometry,
+        match_seed,
+        TERRAIN_CLUSTER_NOISE_FIELD,
+        position_m,
+        8192.0,
+        TERRAIN_CLUSTER_OCTAVE_COUNT,
+        0.5,
+        TERRAIN_CLUSTER_CIRCLE_OCTAVE_COUNT,
+    ) as f64;
+    let island = terrain_simplex_fractal_noise(
+        world_geometry,
+        match_seed,
+        TERRAIN_ISLAND_NOISE_FIELD,
+        position_m,
+        1536.0,
+        ISLAND_OCTAVE_COUNT,
+        TERRAIN_ISLAND_PERSISTENCE,
+        TERRAIN_ISLAND_CIRCLE_OCTAVE_COUNT,
+    ) as f64;
+    let amplitudes = |octave_count: usize| {
+        (0..octave_count).fold(0.0, |sum, _| {
+            1.0 + f64::from(TERRAIN_ISLAND_PERSISTENCE) * sum
+        })
+    };
+    let island = island * amplitudes(ISLAND_OCTAVE_COUNT) / amplitudes(TERRAIN_ISLAND_OCTAVE_COUNT);
+    (uncut_landform(cluster, island).0 * TERRAIN_ELEVATION_SCALE) as f32
+}
+
 /// The landform before valleys cut it, unscaled, and its vertical scale.
 fn uncut_landform(cluster: f64, island: f64) -> (f64, f64) {
     let unscaled_elevation_m = 18.0 * (0.78 * cluster + 0.22 * island - SHORELINE_LAND_DENSITY);
@@ -4329,42 +4366,31 @@ fn terrain_simplex_fractal_noise(
     let mut value = 0.0;
     let mut amplitude = 1.0;
     let mut amplitude_sum = 0.0;
+    let longitude_sin_cos = if circle_octave_count > 0 {
+        longitude_sin_cos(world_geometry, position_m.x)
+    } else {
+        [0.0; 2]
+    };
     for octave in 0..octave_count {
-        let basis = if octave < circle_octave_count {
-            PeriodicNoiseBasis::LongitudeCircleSimplex4d
-        } else {
-            PeriodicNoiseBasis::LongitudePeriodicTriangularSimplex2d
-        };
+        let key = noise_key(match_seed, noise_field, octave);
         value += amplitude
-            * terrain_simplex_noise(
-                world_geometry,
-                noise_key(match_seed, noise_field, octave),
-                position_m,
-                wavelength_m,
-                basis,
-            );
+            * if octave < circle_octave_count {
+                terrain_simplex_noise_4d(
+                    world_geometry,
+                    key,
+                    position_m,
+                    longitude_sin_cos,
+                    wavelength_m,
+                )
+                .0
+            } else {
+                terrain_simplex_noise_2d(world_geometry, key, position_m, wavelength_m)
+            };
         amplitude_sum += amplitude;
         amplitude *= persistence;
         wavelength_m *= 0.5;
     }
     value / amplitude_sum
-}
-
-fn terrain_simplex_noise(
-    world_geometry: WorldGeometry,
-    key: u32,
-    position_m: Vector,
-    wavelength_m: f32,
-    basis: PeriodicNoiseBasis,
-) -> f32 {
-    match basis {
-        PeriodicNoiseBasis::LongitudePeriodicTriangularSimplex2d => {
-            terrain_simplex_noise_2d(world_geometry, key, position_m, wavelength_m)
-        }
-        PeriodicNoiseBasis::LongitudeCircleSimplex4d => {
-            terrain_simplex_noise_4d(world_geometry, key, position_m, wavelength_m).0
-        }
-    }
 }
 
 fn terrain_simplex_noise_2d(
@@ -4428,16 +4454,21 @@ fn terrain_simplex_noise_2d(
     NORMALIZATION * value
 }
 
+fn longitude_sin_cos(world_geometry: WorldGeometry, x_m: f32) -> [f32; 2] {
+    let wrapped_x_m = field_wrapped_x_m(world_geometry, x_m);
+    let angle_x = std::f32::consts::TAU * wrapped_x_m / (world_geometry.width_m() as f32);
+    [libm::sinf(angle_x), libm::cosf(angle_x)]
+}
+
+/// Takes `longitude_sin_cos` of the position, which octaves share.
 #[inline(always)]
 fn terrain_simplex_noise_4d(
     world_geometry: WorldGeometry,
     key: u32,
     position_m: Vector,
+    [sin_x, cos_x]: [f32; 2],
     wavelength_m: f32,
 ) -> (f32, Vector) {
-    let wrapped_x_m = field_wrapped_x_m(world_geometry, position_m.x);
-    let angle_x = std::f32::consts::TAU * wrapped_x_m / (world_geometry.width_m() as f32);
-    let (sin_x, cos_x) = (libm::sinf(angle_x), libm::cosf(angle_x));
     let circle_x = (world_geometry.width_m() as f32) / (std::f32::consts::TAU * wavelength_m);
     let linear_y = position_m.y / (std::f32::consts::SQRT_2 * wavelength_m);
     let point = [circle_x * cos_x, circle_x * sin_x, linear_y, linear_y + 0.5];
@@ -6013,7 +6044,13 @@ mod tests {
                     -0.291 * (world.height_m() as f32),
                 ),
             ] {
-                let portable = terrain_simplex_noise_4d(world, 0x5eed_cafe, position_m, 8192.0);
+                let portable = terrain_simplex_noise_4d(
+                    world,
+                    0x5eed_cafe,
+                    position_m,
+                    longitude_sin_cos(world, position_m.x),
+                    8192.0,
+                );
                 let reference = cylindrical_simplex_noise_sample_f64(
                     world,
                     0x5eed_cafe,

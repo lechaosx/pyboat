@@ -11,7 +11,7 @@ fn world() -> WorldGeometry {
 
 /// Water points spread over the world below 60° of latitude, each with a
 /// direction.
-fn water_points(count: usize) -> impl Iterator<Item = (Vector, f64)> {
+fn water_points(seed: u64, count: usize) -> impl Iterator<Item = (Vector, f64)> {
     let world = world();
     (1..)
         .map(move |index| {
@@ -25,13 +25,13 @@ fn water_points(count: usize) -> impl Iterator<Item = (Vector, f64)> {
                 turn * std::f64::consts::TAU,
             )
         })
-        .filter(move |(position_m, _)| broad_landform_elevation_m(world, SEED, *position_m) < 0.0)
+        .filter(move |(position_m, _)| broad_landform_elevation_m(world, seed, *position_m) < 0.0)
         .take(count)
 }
 
 /// The open water waves travelling toward `direction_rad` crossed to a point,
 /// by stepping upwind until the broad landform rises from the sea.
-fn marched_open_water_m(position_m: Vector, direction_rad: f64) -> f64 {
+fn marched_open_water_m(seed: u64, position_m: Vector, direction_rad: f64) -> f64 {
     let world = world();
     let upwind = -Vector::from_angle(direction_rad as f32);
     let step_m = 48.0;
@@ -41,7 +41,7 @@ fn marched_open_water_m(position_m: Vector, direction_rad: f64) -> f64 {
             let at_m = position_m + distance_m * upwind;
             distance_m >= 64_000.0
                 || f64::from(at_m.y.abs()) > 0.5 * world.height_m()
-                || broad_landform_elevation_m(world, SEED, at_m) > 0.0
+                || broad_landform_elevation_m(world, seed, at_m) > 0.0
         })
         .map_or(0.0, f64::from)
 }
@@ -60,7 +60,7 @@ fn the_map_finds_the_open_water_that_marching_upwind_finds() {
             / sea.significant_height_m()
     };
     let coral_m = (world().height_m() * 33.0 / 180.0) as f32;
-    let mut errors: Vec<f64> = water_points(200)
+    let mut errors: Vec<f64> = water_points(SEED, 200)
         .filter(|(position_m, _)| position_m.y.abs() > coral_m)
         .take(48)
         .map(|(position_m, direction_rad)| {
@@ -71,7 +71,7 @@ fn the_map_finds_the_open_water_that_marching_upwind_finds() {
             for step in -4..=4 {
                 let angle_rad = f64::from(step) * std::f64::consts::PI / 9.0;
                 let weight = angle_rad.cos().powi(2);
-                let marched_m = marched_open_water_m(position_m, direction_rad + angle_rad);
+                let marched_m = marched_open_water_m(SEED, position_m, direction_rad + angle_rad);
                 weights += weight;
                 shares += weight * (1.0 - (-marched_m / 16_000.0).exp());
             }
@@ -89,12 +89,42 @@ fn the_map_finds_the_open_water_that_marching_upwind_finds() {
     );
 }
 
+/// However steep the walls of a trench are, they stop no waves: over them the
+/// swell has grown at least since the nearest land upwind. This world has many
+/// steep ones.
+#[test]
+fn trenches_stop_no_swell() {
+    const SEED: u64 = 2;
+    const MISSING_SHARE: f64 = 0.15;
+    let (world, map) = (world(), open_water_map(world(), SEED));
+    let coral_m = (world.height_m() * 33.0 / 180.0) as f32;
+    for (position_m, direction_rad) in water_points(SEED, 40_000) {
+        let share = map.swell_share(position_m, direction_rad);
+        if share > 1.0 - MISSING_SHARE
+            || position_m.y.abs() < coral_m
+            || broad_landform_elevation_m(world, SEED, position_m) > -30.0
+        {
+            continue;
+        }
+        // The map's directions blend waves from up to 22.5 degrees either side.
+        let open_water_m = (-6..=6)
+            .map(|ray| direction_rad + (4.0 * f64::from(ray)).to_radians())
+            .map(|direction_rad| marched_open_water_m(SEED, position_m, direction_rad))
+            .fold(f64::INFINITY, f64::min);
+        let grown = 1.0 - (-open_water_m / 6_000.0).exp();
+        assert!(
+            grown - share < MISSING_SHARE,
+            "{share} instead of {grown} at {position_m} toward {direction_rad}"
+        );
+    }
+}
+
 /// Open water has no jump where the world joins or where directions do.
 #[test]
 fn open_water_joins_around_the_world_and_around_the_compass() {
     let map = open_water_map(world(), SEED);
     let edge_m = 0.5 * world().width_m() as f32;
-    for (position_m, direction_rad) in water_points(32) {
+    for (position_m, direction_rad) in water_points(SEED, 32) {
         for (left, right) in [
             (
                 (Vector::new(edge_m - 0.01, position_m.y), direction_rad),
@@ -126,7 +156,7 @@ fn reefs_calm_the_lagoons_behind_them() {
     let (world, map) = (world(), open_water_map(world(), SEED));
     let landform_m = |position_m: Vector| broad_landform_elevation_m(world, SEED, position_m);
     let (mut lagoons, mut inside, mut outside) = (0, 0.0, 0.0);
-    for (position_m, _) in water_points(40_000) {
+    for (position_m, _) in water_points(SEED, 40_000) {
         if !(-2.5..-1.0).contains(&landform_m(position_m)) {
             continue;
         }
