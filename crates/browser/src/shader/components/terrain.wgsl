@@ -129,7 +129,7 @@ fn solid_ice_sample(
     if surface.elevation_m >= SEA_ICE_HEIGHT_M || openness >= FLOE_OPEN_WATER {
         return surface;
     }
-    let floe = composed_floe_at(position_m, visual_pixel_footprint_m);
+    let floe = floe_at(position_m, visual_pixel_footprint_m);
     // Closed ice covers its cracks too, whose floes hold less than 0.
     if openness >= 0.0 && floe.openness <= openness {
         return surface;

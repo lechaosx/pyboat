@@ -35,22 +35,21 @@ use wgpu::CurrentSurfaceTexture;
 
 use crate::frame_queue::{FramePermit, FrameQueue};
 use crate::{
-    AdaptationClock, AdaptingField, BAKED_SURFACE_SHADER, BakedSurface, BakedSurfaceFrame,
-    BakedSurfacePass, BakedSurfaceResize, BakedSurfaceTextures, BedLightInput, BedLightMap,
-    BedLightPass, BoatScene, BoatSprites, ClothPresentation, DEFAULT_VIEW_HEIGHT_M, DroneCamera,
-    ENVIRONMENT_FIELD_LAYERS, ENVIRONMENT_FIELD_SHADER, ENVIRONMENT_FIELD_TEXTURE_TEXELS,
-    FieldGridHistory, FieldGridTuning, FieldGrids, FramePacer, GraphicsSettings,
-    LANDFORM_HORIZON_LAYER, LANDFORM_HORIZON_SHADER, MAX_SERVER_MESSAGE_BYTES, MultiplayerClient,
-    OCCLUDER_FIELD_LAYERS, OCCLUDER_FIELD_SHADER, OCCLUDER_FIELD_TEXELS,
-    OCCLUDER_FIELD_TEXTURE_LAYERS, OCEAN_WAVE_BAND_ROTATION_ROWS, ResolutionController,
-    SCENE_SHADER, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, SalvageRun, ScenePicture,
-    TerrainCache, TerrainCachePass, TerrainDepth, ViewCloudMotion, WAVE_GRID_LAYER, WaveTiles,
-    append_reliable_server_message_chunk, baked_surface_sizes, bounded_canvas_dimensions,
-    cloud_noise_time_uniforms, disconnect_and_clear_pending_snapshot, field_grids,
-    gameplay_view_height_m, noise_time_uniform, ocean_wave_uniforms, queue_latest_snapshot,
-    requeue_failed_viewport, sample_view_cloud_state, scale_bar, scene_render_size,
-    seasonal_phase_factors, surface_height_texture, view_width_m, visual_pixel_footprint_m,
-    wave_tile_uniforms, webtransport_server_url, zoom_view_height_m,
+    AdaptationClock, AdaptingField, BAKED_SURFACE_SHADER, BakedSurface, BakedSurfacePass,
+    BakedSurfaceResize, BakedSurfaceTextures, BedLightInput, BedLightMap, BedLightPass, BoatScene,
+    BoatSprites, ClothPresentation, DEFAULT_VIEW_HEIGHT_M, DroneCamera, ENVIRONMENT_FIELD_LAYERS,
+    ENVIRONMENT_FIELD_SHADER, ENVIRONMENT_FIELD_TEXTURE_TEXELS, FieldGridHistory, FieldGridTuning,
+    FieldGrids, FramePacer, GraphicsSettings, LANDFORM_HORIZON_LAYER, LANDFORM_HORIZON_SHADER,
+    MAX_SERVER_MESSAGE_BYTES, MultiplayerClient, OCCLUDER_FIELD_LAYERS, OCCLUDER_FIELD_SHADER,
+    OCCLUDER_FIELD_TEXELS, OCCLUDER_FIELD_TEXTURE_LAYERS, OCEAN_WAVE_BAND_ROTATION_ROWS,
+    ResolutionController, SCENE_SHADER, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, SalvageRun,
+    ScenePicture, TerrainCache, TerrainCachePass, TerrainDepth, ViewCloudMotion, WAVE_GRID_LAYER,
+    WaveTiles, append_reliable_server_message_chunk, baked_surface_sizes,
+    bounded_canvas_dimensions, cloud_noise_time_uniforms, disconnect_and_clear_pending_snapshot,
+    field_grids, gameplay_view_height_m, noise_time_uniform, ocean_wave_uniforms,
+    queue_latest_snapshot, requeue_failed_viewport, sample_view_cloud_state, scale_bar,
+    scene_render_size, seasonal_phase_factors, surface_height_texture, view_width_m,
+    visual_pixel_footprint_m, wave_tile_uniforms, webtransport_server_url, zoom_view_height_m,
 };
 
 #[wasm_bindgen(
@@ -1754,8 +1753,8 @@ struct Renderer {
     baked_surface_input: wgpu::BindGroup,
     baked_surface: BakedSurface,
     baked_surface_resize: BakedSurfaceResize,
-    /// None once even the smallest bake ran out of memory; every position
-    /// then evaluates directly.
+    /// None once even the smallest bake ran out of memory; the bake then keeps
+    /// its size.
     bake_memory_bytes: Option<u64>,
     pending_baked_surface: Option<PendingBakedSurface>,
     vision: crate::VisionPass,
@@ -2196,12 +2195,8 @@ impl Renderer {
             ],
         });
         // Before any shader, because the answer waits for everything sent earlier.
-        let mut bake_memory_bytes = Some(bake_memory_bytes);
+        let mut memory_bytes = bake_memory_bytes;
         let baked_surface_textures = loop {
-            let Some(memory_bytes) = bake_memory_bytes else {
-                // Bindings need textures even when nothing bakes into them.
-                break BakedSurfaceTextures::new(&device, baked_surface_sizes((1, 1), u64::MAX));
-            };
             let error_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
             let textures = BakedSurfaceTextures::new(
                 &device,
@@ -2214,7 +2209,9 @@ impl Renderer {
                 break textures;
             }
             textures.destroy();
-            bake_memory_bytes = halved_bake_memory(memory_bytes);
+            // The page looks for "not enough memory" to explain the failure.
+            memory_bytes = halved_bake_memory(memory_bytes)
+                .ok_or_else(|| JsValue::from_str("not enough memory for the stored ground"))?;
         };
         let (pipeline, illumination_pipeline) = scene_pipelines(&device, &scene_layout);
         let terrain_quad_vertices = [
@@ -2366,7 +2363,7 @@ impl Renderer {
             terrain_cache: TerrainCache::default(),
             baked_surface: BakedSurface::new(baked_surface_pass.textures().sizes()),
             baked_surface_resize: BakedSurfaceResize::default(),
-            bake_memory_bytes,
+            bake_memory_bytes: Some(memory_bytes),
             pending_baked_surface: None,
             baked_surface_pass,
             baked_surface_input,
@@ -2571,20 +2568,16 @@ impl Renderer {
                 output_size.1
             },
         );
-        let baked_surface_frame = if self.bake_memory_bytes.is_some() {
-            self.baked_surface.bake_kelp(caustics.draws_kelp());
-            self.baked_surface
-                .bake_season(seasonal_phase_factors(celestial.season_phase)[3]);
-            self.baked_surface.frame(
-                world_geometry,
-                match_seed,
-                canonical_camera_m,
-                [view_width_m, view_height_m],
-                pixel_footprint_m,
-            )
-        } else {
-            BakedSurfaceFrame::direct()
-        };
+        self.baked_surface.bake_kelp(caustics.draws_kelp());
+        self.baked_surface
+            .bake_season(seasonal_phase_factors(celestial.season_phase)[3]);
+        let baked_surface_frame = self.baked_surface.frame(
+            world_geometry,
+            match_seed,
+            canonical_camera_m,
+            [view_width_m, view_height_m],
+            pixel_footprint_m,
+        );
         let waves = ocean_wave_uniforms(
             world_geometry,
             match_seed,
