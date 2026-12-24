@@ -142,10 +142,28 @@ describe("the built pages", { concurrency: true }, () => {
       await page.waitForFunction(() => window.gpuDevice);
     }));
 
-  test("the playground draws its full scene, then the map its address names", () =>
+  test("the playground draws its full scene, then the map its address names, and returns to it from a comparison", () =>
     openPage("/playground/?diagnostic=wind_surface", async (page) => {
       await page.locator("#preview[aria-busy=false]").waitFor();
       // Shown until the map is there.
       await page.locator("#status").waitFor({ state: "hidden" });
+
+      const { width, height } = page.viewportSize()!;
+      const wholeWindow = { x: 0, y: 0, width, height };
+      assert.deepEqual(await page.locator("#preview").boundingBox(), wholeWindow);
+      const comparison = page.locator("#compare");
+      const closings = [() => page.locator("#compare-close").click(), () => page.keyboard.press("Escape"), () => page.goBack()];
+      for (const close of closings) {
+        await page.locator("#tabs [value=sail]").click();
+        await page.locator("#compare-open").click();
+        await comparison.waitFor();
+        // Sailing both boats shows the game's picture.
+        await page.waitForFunction(() => document.querySelector<HTMLSelectElement>("#diagnostic")!.value === "scene");
+        assert.deepEqual(await page.locator("#preview").boundingBox(), wholeWindow);
+        await close();
+        await comparison.waitFor({ state: "hidden" });
+        await page.waitForFunction(() => document.querySelector<HTMLSelectElement>("#diagnostic")!.value === "wind_surface");
+        assert.doesNotMatch(page.url(), /compare/);
+      }
     }));
 });

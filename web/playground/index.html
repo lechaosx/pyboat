@@ -8,13 +8,19 @@
   </head>
   <body>
     <main>
+      <canvas id="preview" aria-busy="true" aria-label="The sea around the chosen place"></canvas>
+      <svg id="tracks" aria-hidden="true" hidden>
+        <polyline class="a" /><polyline class="b" />
+        <g id="rival"><path vector-effect="non-scaling-stroke" /><line x2="-.52" vector-effect="non-scaling-stroke" /></g>
+        <g class="mark a"><circle r="11" /><text>A</text></g><g class="mark b"><circle r="11" /><text>B</text></g>
+      </svg>
+      <!-- What the controls leave free of the sea. The chosen place stands in its middle. -->
       <div class="view">
-        <canvas id="preview" aria-busy="true" aria-label="The sea around the chosen place"></canvas>
-        <p id="status" class="box" role="status">Starting WebGPU…</p>
+        <p id="status" role="status">Starting WebGPU…</p>
         <button id="show" class="chip" type="button" hidden>Show controls</button>
         <div id="cost" hidden>
-          <button id="cost-open" class="chip" type="button" aria-expanded="false" aria-controls="cost-details">Cost</button>
-          <div id="cost-details" class="box" hidden>
+          <button id="cost-open" type="button" aria-expanded="false" aria-controls="cost-details">Cost</button>
+          <div id="cost-details" hidden>
             <div id="cost-rows" class="readings"></div>
             <p id="cost-note" class="hint"></p>
           </div>
@@ -32,7 +38,7 @@
             <div class="bar" id="year-bar"><input id="year-day" type="range" min="1" max="365" step="1" aria-label="Day of the year" /></div>
           </div>
         </section>
-        <div id="scale" class="chip" aria-label="Map scale">
+        <div id="scale" aria-label="Map scale">
           <div id="scale-line"><span></span><span></span><span></span><span></span></div>
           <div class="scale-labels"><span>0</span><span id="scale-label">200 m</span></div>
         </div>
@@ -106,18 +112,24 @@
           </details>
         </section>
       </aside>
-      <aside id="compare" class="box" aria-label="Compare ways of steering" hidden>
+      <aside id="compare" class="box" aria-labelledby="compare-title" hidden>
+        <header>
+          <h2 id="compare-title">Compare two ways of steering</h2>
+          <button id="compare-close" type="button" title="Esc">Close</button>
+          <div class="segments" role="group" aria-label="Comparison"><button type="button" value="sail">Sail both</button><button type="button" value="replay">Same input, still water</button><button type="button" value="forces">Forces</button></div>
+        </header>
         <div class="sides">
           <label><b class="key a">A</b><select id="compare-a"></select><span id="compare-a-hint" class="hint"></span></label>
           <label><b class="key b">B</b><select id="compare-b"></select><span id="compare-b-hint" class="hint"></span></label>
         </div>
-        <div class="view-choice"><div class="segments" role="group" aria-label="Comparison"><button type="button" value="replay">Same input, still water</button><button type="button" value="forces">Forces</button></div><button id="compare-close" class="quiet" type="button">Close</button></div>
         <div class="conditions">
+          <label>Start<select id="compare-course"><option value="0">Downwind</option><option value="90">Wind from port</option><option value="-90">Wind from starboard</option><option value="180">Into the wind</option></select></label>
           <label>Input<select id="compare-input"><option value="keyboard_ahead_then_let_go_at_10s">Ahead, let go at 10 s</option><option value="keyboard_ahead_then_astern_at_10s">Ahead, then astern at 10 s</option><option value="keyboard_left">Full left</option><option value="keyboard_full_ahead_left">Full ahead and left</option><option value="stick_left">Stick to the left</option><option value="stick_partial_up_left">Stick up and left</option></select></label>
           <label>Show<select id="compare-metric"></select></label>
           <label>Wind from<select id="compare-bearing"><option value="0">Ahead</option><option value="45">Port bow</option><option value="90" selected>Port side</option><option value="135">Port quarter</option><option value="180">Astern</option></select></label>
           <label>Wind<select id="compare-wind"><option value="0">None</option><option value="3">3 m/s</option><option value="6">6 m/s</option><option value="10" selected>10 m/s</option><option value="16">16 m/s</option><option value="20">20 m/s</option></select></label>
           <label>Starting speed<select id="compare-speed"><option value="2" selected>2 m/s ahead</option><option value="0">At rest</option><option value="-2">2 m/s astern</option></select></label>
+          <button id="compare-restart" type="button">Start both again</button>
         </div>
         <p id="compare-message" class="hint" role="status"></p>
         <div id="compare-results"></div>

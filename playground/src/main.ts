@@ -257,11 +257,37 @@ let unreadLuminance: GPUTexture | undefined;
 let boatSurfaceView: GPUTextureView | undefined;
 
 type ViewPoint = [x: number, y: number];
+// Beyond it a dinghy is too small to see what its sail does.
+const widestPairViewM = 120;
+// The canvas fills the window and the controls lie over it, so the chosen place
+// stands in the middle of what they leave free, not of the canvas.
+const freeView = document.querySelector<HTMLElement>(".view")!;
+let place: ViewPoint = [0, 0];
+if (!bench) new ResizeObserver(() => {
+  const rect = freeView.getBoundingClientRect();
+  place = canvasViewPoint({ clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 });
+}).observe(freeView);
+/** Where the camera hovers, which puts the chosen place at `place`. */
+function hover(): ViewPoint {
+  return [
+    state.cameraX - place[0] * canvasAspect() * viewHeightM(),
+    state.cameraY - place[1] * viewHeightM(),
+  ];
+}
+/** Widens the view until two boats this far apart fit between the controls. */
+function showBoth(apartX: number, apartY: number, lengthM: number): void {
+  const pixelsPerM = Math.min(
+    freeView.clientWidth / (apartX + 3 * lengthM),
+    freeView.clientHeight / (apartY + 3 * lengthM),
+  );
+  const heightM = Math.min(widestPairViewM, previewCanvas.clientHeight / pixelsPerM);
+  if (heightM > viewHeightM()) state.fieldOfViewDegrees = droneFieldOfViewDegrees(heightM, state.cameraHeightM);
+}
 // Where the pointers held on the canvas are, at most two.
 const pointers = new Map<number, ViewPoint>();
 let dragElevationM = 0;
 
-function canvasViewPoint(event: MouseEvent): ViewPoint {
+function canvasViewPoint(event: Pick<MouseEvent, "clientX" | "clientY">): ViewPoint {
   const rect = previewCanvas.getBoundingClientRect();
   return [
     (event.clientX - rect.left) / rect.width - 0.5,
@@ -275,8 +301,7 @@ function viewPointElevationM(viewX: number, viewY: number, aspect: number): numb
     worldSizeM,
     worldSizeM,
     parsedSeed(),
-    state.cameraX,
-    state.cameraY,
+    ...hover(),
     state.cameraHeightM,
     viewHeightM(),
     viewX * aspect,
@@ -308,8 +333,9 @@ function show(camera: DroneCamera): void {
 function showAt(camera: DroneCamera, [viewX, viewY]: ViewPoint): void {
   const aspect = canvasAspect();
   const shiftM = droneAnchorShiftM(droneCamera(), camera, viewPointElevationM(viewX, viewY, aspect));
-  state.cameraX += viewX * aspect * shiftM;
-  state.cameraY += viewY * shiftM;
+  const widerM = droneViewHeightM(camera) - viewHeightM();
+  state.cameraX += (viewX * shiftM + place[0] * widerM) * aspect;
+  state.cameraY += viewY * shiftM + place[1] * widerM;
   show(camera);
 }
 
@@ -1070,8 +1096,7 @@ function updateRenderedGeometry(): void {
   const inputs: [number, number, number, number] = [
     worldSizeM,
     worldSizeM,
-    state.cameraX,
-    state.cameraY,
+    ...hover(),
   ];
   if (sampledGeometryInputs?.every((value, index) => value === inputs[index])) return;
   const sample = sample_playground_world_geometry(
@@ -1298,7 +1323,9 @@ function advanceFrame(now: number): void {
   });
   const boatState = drivingBoat.state();
   if (boatState && drivingBoat.following) {
-    state.cameraX = boatState[0]!; state.cameraY = boatState[1]!;
+    const rival = drivingBoat.rival?.state() ?? boatState;
+    state.cameraX = (boatState[0]! + rival[0]!) / 2; state.cameraY = (boatState[1]! + rival[1]!) / 2;
+    if (drivingBoat.rival) showBoth(Math.abs(boatState[0]! - rival[0]!), Math.abs(boatState[1]! - rival[1]!), drivingBoat.driver!.length_m());
   }
   const renderFractionSeconds = fixedClockFraction(clock) * fixedTickSeconds;
   const worldTimeSeconds = advanceProceduralTimeSeconds(
@@ -1306,6 +1333,12 @@ function advanceFrame(now: number): void {
     renderFractionSeconds * state.worldTimeScale,
   );
   updateRenderedGeometry();
+  const [hoverX, hoverY] = hover();
+  const pixelsPerM = previewCanvas.clientHeight / viewHeightM();
+  panel.comparison.trace((x, y) => [
+    previewCanvas.clientWidth / 2 + (x - hoverX) * pixelsPerM,
+    previewCanvas.clientHeight / 2 - (y - hoverY) * pixelsPerM,
+  ], pixelsPerM);
   panel.follow(now);
   const renderResources = renderResourcesForFrame();
   if (canvasHdr !== Boolean(renderResources.hdr)) {
@@ -1352,7 +1385,7 @@ function renderFrame(): Promise<void> {
     }
   }
   const encoder = device.createCommandEncoder();
-  if (boatPass?.prepareShadows(encoder, state.diagnostic === "scene" ? drivingBoat.driver : undefined, { x: state.cameraX, y: state.cameraY, height: viewHeightM(), cameraHeight: state.cameraHeightM, outputWidth: previewCanvas.width, outputHeight: previewCanvas.height, sceneHeight: sceneSize[1]!, time: renderWorldTimeSeconds })) {
+  if (boatPass?.prepareShadows(encoder, state.diagnostic === "scene" ? drivingBoat.driver : undefined, { x: renderedCameraX, y: renderedCameraY, height: viewHeightM(), cameraHeight: state.cameraHeightM, outputWidth: previewCanvas.width, outputHeight: previewCanvas.height, sceneHeight: sceneSize[1]!, time: renderWorldTimeSeconds })) {
     if (installedScenePipelines && sceneFields) installScenePipelines(installedScenePipelines, sceneFields);
     for (const resources of diagnosticRenderResources.values()) {
       resources.sceneBindGroup = createSceneBindGroup();
@@ -1589,7 +1622,7 @@ function renderFrame(): Promise<void> {
   if (drivingBoat.driver && state.diagnostic === "scene" && writesSurface) {
     boatPass ??= new BoatPass(device, sceneBuffer, adaptingFieldView, environmentFieldView, occluderFieldView, occluderFieldSampler);
     const target = vision?.colorView ?? canvasTexture.createView({ format: canvasHdr ? "rgba16float" : sdrViewFormat });
-    boatPass.encode(encoder, target, vision ? "rgba16float" : canvasHdr ? "rgba16float" : sdrViewFormat, vision?.luminanceView, boatSurfaceView!, [previewCanvas.width, previewCanvas.height], { x: state.cameraX, y: state.cameraY, height: viewHeightM(), cameraHeight: state.cameraHeightM, outputWidth: previewCanvas.width, outputHeight: previewCanvas.height, sceneHeight: sceneSize[1]!, time: state.worldTimeSeconds });
+    boatPass.encode(encoder, target, vision ? "rgba16float" : canvasHdr ? "rgba16float" : sdrViewFormat, vision?.luminanceView, boatSurfaceView!, [previewCanvas.width, previewCanvas.height], { x: renderedCameraX, y: renderedCameraY, height: viewHeightM(), cameraHeight: state.cameraHeightM, outputWidth: previewCanvas.width, outputHeight: previewCanvas.height, sceneHeight: sceneSize[1]!, time: state.worldTimeSeconds });
   } else {
     boatPass?.releaseTargets();
   }
