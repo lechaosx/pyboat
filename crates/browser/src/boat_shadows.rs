@@ -5,7 +5,7 @@ pub const SHADOW_LIGHTS: usize = 2;
 pub const SHADOW_TEXELS: u32 = 1024;
 const COVERAGE_TEXELS: u32 = 512;
 const COVERAGE_LEVELS: u32 = COVERAGE_TEXELS.ilog2() + 1;
-const COVERAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+const COVERAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg8Unorm;
 // Lookups farther than this beyond the boats' shadow on the coverage plane
 // read full light. A shadow of area A spread by any σ removes at most
 // A / (e π r²) of the light r away. Near midday a dinghy's shadow of about
@@ -13,6 +13,13 @@ const COVERAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 // below the 1% step in luminance an eye discerns; under a Sun about 20° high,
 // which lengthens the shadow two to three times, about 1%.
 const COVERAGE_MARGIN_M: f32 = 16.0;
+/// Points of the Sun's disc that cast each bird's shadow: 17 shares of 255
+/// levels are 15 levels each, so all of them add up to full shadow exactly.
+/// Keep synchronized with bird-shadow.wgsl.
+const BIRD_SHADOW_SUNS: u32 = 17;
+// Under a lower Sun a gull's shadow lies far from it, stretched and blurred
+// past seeing.
+const BIRD_SHADOW_LOWEST_SUN: f32 = 0.08;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -27,6 +34,32 @@ pub struct BoatShadowUniforms {
     /// The wake field's corner from the view centre and its inverse width
     /// and height in metres; zero while it holds no foam.
     pub wake: [f32; 4],
+    /// The Sun's direction while the coverage map holds birds, else zero.
+    pub bird_sun: [f32; 4],
+}
+
+impl BoatShadowUniforms {
+    /// Widens the coverage map over a view of `view_m` for birds' shadows.
+    /// Compromise: it is sized for sea level, so high land at the view's edge
+    /// can lie beyond it and lose a bird's shadow.
+    pub fn cover_birds(&mut self, sun: [f32; 3], view_m: Vec2) {
+        if sun[2] < BIRD_SHADOW_LOWEST_SUN {
+            return;
+        }
+        self.bird_sun = [sun[0], sun[1], sun[2], 0.0];
+        // Beams that enter beside the view reach beds within it.
+        let half = 0.5 * view_m + Vec2::splat(2.0);
+        let (mut minimum, mut maximum, mut height) = (-half, half, 0.0);
+        let [x, y, inverse_span, boats_height] = self.coverage;
+        if inverse_span > 0.0 {
+            minimum = minimum.min(Vec2::new(x, y));
+            maximum = maximum.max(Vec2::new(x, y) + inverse_span.recip());
+            height = boats_height;
+        }
+        let span = (maximum - minimum).max_element();
+        let origin = 0.5 * (minimum + maximum - Vec2::splat(span));
+        self.coverage = [origin.x, origin.y, span.recip(), height];
+    }
 }
 
 /// Compromise: `directions`, the lights' at the view centre, stand for every
@@ -160,6 +193,8 @@ pub struct BoatShadowMaps {
     coverage_sampler: wgpu::Sampler,
     coverage_smear_sampler: wgpu::Sampler,
     coverage_used: bool,
+    bird_pipeline: wgpu::RenderPipeline,
+    bird_input: wgpu::BindGroup,
     lanterns: crate::lantern_maps::LanternMaps,
     pub(crate) wake: crate::wake_field::WakeField,
 }
@@ -369,6 +404,60 @@ impl BoatShadowMaps {
             &coverage_level_layout,
             "fragment_coverage_mip",
         );
+        let bird_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Bird shadow layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                visibility: wgpu::ShaderStages::VERTEX,
+                ..Self::SCENE_LAYOUT_ENTRIES[1]
+            }],
+        });
+        let bird_input = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Bird shadow input"),
+            layout: &bird_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 10,
+                resource: uniforms.as_entire_binding(),
+            }],
+        });
+        let taken = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::ReverseSubtract,
+        };
+        let bird_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Bird shadows"),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("Bird shadow pipeline layout"),
+                    bind_group_layouts: &[Some(&bird_layout)],
+                    immediate_size: 0,
+                }),
+            ),
+            vertex: wgpu::VertexState {
+                module: &coverage_shader,
+                entry_point: Some("vertex_bird_shadow"),
+                buffers: &[Some(crate::bird_sprites::BirdVertex::layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &coverage_shader,
+                entry_point: Some("fragment_bird_shadow"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: COVERAGE_FORMAT,
+                    blend: Some(wgpu::BlendState {
+                        color: taken,
+                        alpha: taken,
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         let linear = wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -420,6 +509,8 @@ impl BoatShadowMaps {
             coverage_sampler,
             coverage_smear_sampler,
             coverage_used: false,
+            bird_pipeline,
+            bird_input,
             lanterns: crate::lantern_maps::LanternMaps::new(device, &input_layout),
             wake: crate::wake_field::WakeField::new(device),
         }
@@ -433,7 +524,7 @@ impl BoatShadowMaps {
     ) -> bool {
         self.active = frame.active.map(|active| active > 0.0);
         self.coverage_used = frame.coverage[2] > 0.0;
-        let occupied = self.active.contains(&true);
+        let occupied = self.active.contains(&true) || self.coverage_used;
         let resized = self.occupied != occupied;
         if resized {
             self.texture.destroy();
@@ -471,9 +562,11 @@ impl BoatShadowMaps {
         indices: &wgpu::Buffer,
         batches: &[crate::boat_sprites::SpriteBatch],
         images: &[wgpu::BindGroup],
+        birds: (&wgpu::Buffer, u32),
     ) {
         for (index, &active) in self.active.iter().enumerate() {
-            if !active {
+            // The coverage map reads the Sun's layer even when no boat casts.
+            if !active && !(index == 0 && self.coverage_used) {
                 continue;
             }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -527,6 +620,12 @@ impl BoatShadowMaps {
             });
             pass.set_bind_group(0, &self.coverage.inputs[level], &[]);
             pass.draw(0..3, 0..1);
+            if level == 0 && birds.1 > 0 {
+                pass.set_pipeline(&self.bird_pipeline);
+                pass.set_bind_group(0, &self.bird_input, &[]);
+                pass.set_vertex_buffer(0, birds.0.slice(..));
+                pass.draw(0..birds.1, 0..BIRD_SHADOW_SUNS);
+            }
         }
     }
 

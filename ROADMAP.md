@@ -57,7 +57,8 @@ Only the owner drops or reorders wanted items.
 
 ### Life, air and sky
 
-- **Birds and fish**, gulls first. Only visual, near the view, moving in swarms.
+- **Fish, and birds that move in swarms.** Only visual, near the view. A few
+  gulls already fly along coasts, each on its own.
 - **Sea fog.** Weather may hide boats, but mostly as a symbol: fog covers boats
   like everything else and isn't tuned for hiding.
 - **Clouds seen from above.** Every cloud lies at its real height, and those

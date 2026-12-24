@@ -370,6 +370,8 @@ export class BoatPass {
       { binding: 3, visibility: 2, sampler: {} },
       { binding: 9, visibility: 2, texture: { sampleType: "depth", viewDimension: "2d-array" } },
       { binding: 10, visibility: 2, buffer: { type: "uniform" } },
+      { binding: 14, visibility: 2, texture: {} },
+      { binding: 15, visibility: 2, sampler: {} },
       ...lanternLayoutEntries,
     ] });
     this.imageLayout = device.createBindGroupLayout({ entries: [
@@ -384,7 +386,7 @@ export class BoatPass {
     this.bounds = device.createBuffer({ size: 32, usage: 0x40 | 0x08 });
     this.compositeLayout = device.createBindGroupLayout({ entries: boatPictureEntries });
     this.compositeShader = device.createShaderModule({ code: playground_boat_composite_shader_source() });
-    this.shadowFrame = device.createBuffer({ size: 176, usage: 0x40 | 0x08 });
+    this.shadowFrame = device.createBuffer({ size: 192, usage: 0x40 | 0x08 });
     this.shadowProjections = device.createBuffer({ size: (2 + 6) * 256, usage: 0x40 | 0x08 });
     const [texels, sourceBytes, cellBytes] = playground_lantern_layout();
     this.lanternTexels = texels!;
@@ -440,7 +442,7 @@ export class BoatPass {
     this.wakeVertex = device.createBuffer({ size: 52, usage: 0x20 | 0x08 });
     this.sceneEntries = [{ binding: 0, resource: { buffer: sceneBuffer } }, { binding: 7, resource: adaptation },
       { binding: 1, resource: environment }, { binding: 2, resource: occluders }, { binding: 3, resource: occluderSampler }];
-    this.scene = device.createBindGroup({ layout: this.sceneLayout, entries: [...this.sceneEntries, ...this.shadowMapEntries(), ...this.lanternEntries()] });
+    this.scene = device.createBindGroup({ layout: this.sceneLayout, entries: [...this.sceneEntries, ...this.shadowMapEntries(), ...this.coverageEntries(), ...this.lanternEntries()] });
     this.vertex = device.createBuffer({ size: this.vertexBytes, usage: 0x20 | 0x08 });
     const sampler = device.createSampler({ magFilter: "linear", minFilter: "linear", mipmapFilter: "linear", maxAnisotropy: 8 });
     for (let index = 0; index < playground_boat_image_count(); index++) {
@@ -486,6 +488,7 @@ export class BoatPass {
     this.targets = undefined;
   }
   private shadowMapEntries(): GPUBindGroupEntry[] { return [{ binding: 9, resource: this.shadowView }, { binding: 10, resource: { buffer: this.shadowFrame } }]; }
+  private coverageEntries(): GPUBindGroupEntry[] { return [{ binding: 14, resource: this.coverage.texture.createView() }, { binding: 15, resource: this.coverageSampler }]; }
   private lanternEntries(): GPUBindGroupEntry[] {
     return [
       { binding: 17, resource: { buffer: this.lanternSources } },
@@ -497,7 +500,7 @@ export class BoatPass {
   // Whether the Sun's coverage map holds the boats' cover this frame.
   coverageUsed(): boolean { return this.coverageInUse; }
   shadowEntries(): GPUBindGroupEntry[] {
-    return [...this.shadowMapEntries(), { binding: 14, resource: this.coverage.texture.createView() }, { binding: 15, resource: this.coverageSampler },
+    return [...this.shadowMapEntries(), ...this.coverageEntries(),
       { binding: 16, resource: this.coverageSmearSampler }, ...this.lanternEntries(),
       { binding: 31, resource: this.wakeField.createView() }, { binding: 32, resource: this.wakeSampler }];
   }
@@ -514,7 +517,7 @@ export class BoatPass {
     return { texture, inputs };
   }
   prepareShadows(encoder: GPUCommandEncoder, driver: PlaygroundBoatDriver | undefined, view: BoatView): boolean {
-    let frame: Float32Array = new Float32Array(44);
+    let frame: Float32Array = new Float32Array(48);
     if (driver) {
       driver.prepare_mesh(view.x, view.y, view.outputWidth, view.outputHeight, view.sceneHeight, view.height, view.cameraHeight, view.time);
       this.vertices = driver.vertices(); this.batches = driver.batches();
@@ -527,7 +530,7 @@ export class BoatPass {
       this.shadowTexture = this.device.createTexture({ size: [occupied ? 1024 : 1, occupied ? 1024 : 1, 2], format: "depth32float", usage: 0x10 | 0x04 });
       this.shadowView = this.shadowTexture.createView({ dimension: "2d-array" }); this.shadowOccupied = occupied;
       this.coverage.texture.destroy(); this.coverage = this.createCoverage(occupied);
-      this.scene = this.device.createBindGroup({ layout: this.sceneLayout, entries: [...this.sceneEntries, ...this.shadowMapEntries(), ...this.lanternEntries()] });
+      this.scene = this.device.createBindGroup({ layout: this.sceneLayout, entries: [...this.sceneEntries, ...this.shadowMapEntries(), ...this.coverageEntries(), ...this.lanternEntries()] });
     }
     this.device.queue.writeBuffer(this.shadowFrame, 0, frame);
     if (this.vertices.byteLength > this.vertexBytes) {

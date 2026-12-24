@@ -124,7 +124,11 @@ fn main() {
         "bed-light-map.wgsl",
     );
     write_shader(
-        &compose(&[&production, &read_component("src/shader/boat-sprite.wgsl")]),
+        &compose(&[
+            &production,
+            &read_component("src/shader/boat-sprite.wgsl"),
+            &read_component("src/shader/bird.wgsl"),
+        ]),
         &[
             "vertex_boat_sprite",
             "fragment_boat_sprite",
@@ -132,6 +136,9 @@ fn main() {
             "fragment_sail_depth",
             "fragment_boat_vision",
             "fragment_sail_vision",
+            "vertex_bird",
+            "fragment_bird",
+            "fragment_bird_vision",
         ],
         "boat-sprite.wgsl",
     );
@@ -139,17 +146,20 @@ fn main() {
         &compose(&[
             &read_component("src/shader/components/boat-shadows.wgsl"),
             &read_component("src/shader/boat-shadow-coverage.wgsl"),
+            &read_component("src/shader/bird-shadow.wgsl"),
         ]),
         &[
             "vertex_coverage",
             "fragment_coverage",
             "fragment_coverage_mip",
+            "vertex_bird_shadow",
+            "fragment_bird_shadow",
         ],
         "boat-shadow-coverage.wgsl",
     );
     write_shader(
         &read_component("src/shader/boat-composite.wgsl"),
-        &["vertex", "fragment"],
+        &["vertex", "fragment", "fragment_vision"],
         "boat-composite.wgsl",
     );
     write_shader(

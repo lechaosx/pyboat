@@ -93,10 +93,12 @@ fn wreck_light_through_water(depth_m: f32) -> vec3<f32> {
     return exp(-per_m * depth_m * (1.0 / WATER_DIFFUSE_COSINE + 1.0));
 }
 
-fn boat_illumination(input: BoatSpriteOutput, normal: vec3<f32>) -> vec3<f32> {
+// The light on a surface at `position_m` from the view centre that faces
+// `normal`, where the birds leave `bird_shadow` of the Sun's beam.
+fn boat_illumination(position_m: vec3<f32>, normal: vec3<f32>, bird_shadow: f32) -> vec3<f32> {
     boat_shadow_receiver_normal = normal;
-    surface_position_m = canonical_world_position(scene.camera_and_view_m.xy + input.world_position_m.xy);
-    surface_view_offset_m = input.world_position_m.xy;
+    surface_position_m = canonical_world_position(scene.camera_and_view_m.xy + position_m.xy);
+    surface_view_offset_m = position_m.xy;
     visual_pixel_footprint_m = scene.world_phases_and_pixel_footprint_m.w;
     tuning = production_tuning();
     landscape_visibility = vec4<f32>(1.0);
@@ -106,7 +108,7 @@ fn boat_illumination(input: BoatSpriteOutput, normal: vec3<f32>) -> vec3<f32> {
     initialize_celestial_lighting();
     local_aerosol_optical_depth = local_aerosol_optical_depth_at(surface_cloud_weather);
     regional_aerosol_optical_depth = regional_aerosol_optical_depth_at(surface_cloud_weather.regional);
-    let receiver = celestial_receiver_light_at_height(input.world_position_m.z);
+    let receiver = celestial_receiver_light_at_height(position_m.z);
     let light = surface_light_at(regional_canopy_conditions(surface_cloud_weather), receiver);
     let split = light.ambient.split;
     let sky = vec3<f32>(0.5 + 0.5 * normal.z);
@@ -114,7 +116,10 @@ fn boat_illumination(input: BoatSpriteOutput, normal: vec3<f32>) -> vec3<f32> {
         vec3<f32>(split.normal.x * max(dot(normal, receiver.sun_direction), 0.0)),
         vec3<f32>(split.normal.y * max(dot(normal, receiver.moon_direction), 0.0)));
     let receiver_m = vec3<f32>(camera_relative_position_m(receiver.position_m), receiver.height_m);
-    let boat_shadow = vec2<f32>(boat_shadow_transmittance(receiver_m, 0u), boat_shadow_transmittance(receiver_m, 1u));
+    let boat_shadow = vec2<f32>(
+        boat_shadow_transmittance(receiver_m, 0u) * bird_shadow,
+        boat_shadow_transmittance(receiver_m, 1u),
+    );
     return fragment_surface_light(receiver, landform_shadow_transmittance(receiver), boat_shadow, response,
         light, sampled_ground_bounce_conditions(surface_position_m), vec4<f32>(1.0), 1.0)
         + lightning_matte_light(receiver, normal) + lantern_matte_light(receiver, normal);
@@ -203,7 +208,9 @@ fn shade_boat_sprite(
     if flame {
         stimulus = LANTERN_COLOR * (-input.color.z - 3.0);
     } else {
-        stimulus = color * boat_illumination(input, normal);
+        stimulus = color * boat_illumination(
+            input.world_position_m, normal, bird_shadow_transmittance(input.world_position_m),
+        );
     }
     var opacity = 1.0;
     if foundering {

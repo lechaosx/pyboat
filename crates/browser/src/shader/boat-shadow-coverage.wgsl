@@ -16,8 +16,9 @@ fn vertex_coverage(@builtin(vertex_index) index: u32) -> CoverageVertex {
 }
 
 // The share of the texel's area whose beam passes the boats, at a 4 × 4 grid
-// of points. The plane lies beneath every caster, so any caster the Sun's
-// depth map holds along a point's beam hides it.
+// of points, and in the second channel all of it, before the birds take theirs.
+// The plane lies beneath every caster, so any caster the Sun's depth map holds
+// along a point's beam hides it.
 @fragment
 fn fragment_coverage(input: CoverageVertex) -> @location(0) vec4<f32> {
     let map = boat_shadow_frame.coverage;
@@ -33,7 +34,7 @@ fn fragment_coverage(input: CoverageVertex) -> @location(0) vec4<f32> {
         let depth = textureLoad(boat_shadow_maps, clamp(p, vec2<i32>(0), size - 1), 0, 0);
         open += select(1.0, select(0.0, 1.0, depth == 1.0), inside);
     }
-    return vec4<f32>(open / 16.0, 0.0, 0.0, 1.0);
+    return vec4<f32>(open / 16.0, 1.0, 0.0, 1.0);
 }
 
 // Four bilinear taps three quarters of a finer texel off the centre weigh the

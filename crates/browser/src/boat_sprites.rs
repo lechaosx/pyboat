@@ -121,6 +121,12 @@ impl SpriteBatch {
     }
 }
 
+/// In views taller than this a gull is a few pixels, and its coverage map would
+/// blur the boats' shadows.
+/// Compromise: a view that shrinks below this, as at the end of a long pan,
+/// starts its gulls inside itself, where they appear about ten pixels wide.
+const GULL_VIEW_M: f32 = 150.0;
+
 /// Hulls, rigging, sails and windsocks, drawn at output resolution with the
 /// scene's first bind group.
 pub struct BoatSprites {
@@ -128,6 +134,8 @@ pub struct BoatSprites {
     wake_tracks: crate::wake::WakeTracks,
     /// The cargo adrift that `prepare_shadows` draws among the boats.
     pub flotsam: Vec<Flotsam>,
+    gulls: crate::birds::Gulls,
+    birds: crate::bird_sprites::BirdPass,
     prepared: Option<(Vec<Vertex>, Vec<SpriteBatch>)>,
     sprite_pipeline: wgpu::RenderPipeline,
     sail_depth_pipeline: wgpu::RenderPipeline,
@@ -137,8 +145,11 @@ pub struct BoatSprites {
     targets: Option<BoatTargets>,
     target_buffer: wgpu::Buffer,
     composite_layout: wgpu::BindGroupLayout,
-    /// Only where the boats are drawn over a view, without the eye's pass.
-    composite_pipeline: Option<wgpu::RenderPipeline>,
+    /// Lays the boats over a view, or over the birds.
+    composite_pipeline: wgpu::RenderPipeline,
+    /// Made for the first bird and then kept, because gulls at the view's edge
+    /// come and go several times a minute.
+    bird_picture: Option<BirdPicture>,
     format: wgpu::TextureFormat,
     vision: bool,
     vertex_buffer: wgpu::Buffer,
@@ -154,6 +165,16 @@ struct BoatTargets {
     depth: wgpu::TextureView,
     sail_depth: wgpu::TextureView,
     composite: wgpu::BindGroup,
+}
+
+/// The output's birds with the boats over them, for the eye's pass. Birds need
+/// no multisampling, and a boat window that reached them would hold four samples
+/// of all the sea between.
+struct BirdPicture {
+    size: (u32, u32),
+    color: wgpu::TextureView,
+    auxiliary: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
 }
 
 impl BoatSprites {
@@ -383,7 +404,7 @@ impl BoatSprites {
             mapped_at_creation: false,
         });
         let composite_layout = boat_picture_layout(device);
-        let composite_pipeline = (!vision).then(|| {
+        let composite_pipeline = {
             let composite_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("Boat composite shader"),
                 source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!(concat!(
@@ -408,12 +429,22 @@ impl BoatSprites {
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &composite_shader,
-                    entry_point: Some("fragment"),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: output_format,
-                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
+                    entry_point: Some(if vision {
+                        "fragment_vision"
+                    } else {
+                        "fragment"
+                    }),
+                    targets: &[
+                        Some(output_format),
+                        vision.then_some(wgpu::TextureFormat::Rg16Float),
+                    ]
+                    .map(|format| {
+                        format.map(|format| wgpu::ColorTargetState {
+                            format,
+                            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })
+                    }),
                     compilation_options: Default::default(),
                 }),
                 primitive: Default::default(),
@@ -422,8 +453,17 @@ impl BoatSprites {
                 multiview_mask: None,
                 cache: None,
             })
-        });
+        };
+        let birds = crate::bird_sprites::BirdPass::new(
+            device,
+            &shader,
+            scene_layout,
+            output_format,
+            vision,
+        );
         Ok(Self {
+            gulls: Default::default(),
+            birds,
             shadows: crate::boat_shadows::BoatShadowMaps::new(device),
             wake_tracks: Default::default(),
             prepared: None,
@@ -461,6 +501,7 @@ impl BoatSprites {
             composite_pipeline,
             format: output_format,
             flotsam: Vec::new(),
+            bird_picture: None,
             vision,
             vertex_buffer: vertex_buffer(device, INITIAL_VERTEX_CAPACITY),
             indices: index_buffer(device, 0),
@@ -551,6 +592,36 @@ impl BoatSprites {
             scene_footprint_m,
         );
         frame.wake = wake.mapping;
+        let view_m = Vector::new(
+            crate::view_width_m(output_size.0 as f32 / output_size.1 as f32, view_height_m),
+            view_height_m,
+        );
+        let avoided: Vec<_> = scenes
+            .iter()
+            .map(|scene| {
+                let middle_m = 0.25 * (2.0 * scene.hull_m[0] + scene.hull_m[7] + scene.hull_m[8]);
+                let offset = world_geometry
+                    .minimum_image_displacement_m((middle_m - camera_m).as_dvec2().to_array());
+                (Vector::from(offset.map(|m| m as f32)), scene.velocity_m_s)
+            })
+            .collect();
+        if view_height_m < GULL_VIEW_M {
+            self.gulls
+                .update(world_geometry, match_seed, time_seconds, camera_m, &avoided);
+        } else {
+            self.gulls = Default::default();
+        }
+        self.birds.upload(
+            device,
+            queue,
+            &self.gulls.gulls,
+            directions.0,
+            view_m,
+            view_height_m / output_size.1 as f32,
+        );
+        if self.birds.vertices().1 > 0 {
+            frame.cover_birds(directions.0, view_m);
+        }
         let wake_resized = self.shadows.wake.encode(device, queue, encoder, &wake);
         let resized = self.shadows.update(device, queue, &frame) || wake_resized;
         self.upload_geometry(device, queue, &vertices, &batches);
@@ -560,6 +631,7 @@ impl BoatSprites {
             &self.indices,
             &batches,
             &self.bind_groups,
+            self.birds.vertices(),
         );
         let lanterns_resized = self.shadows.encode_lanterns(
             device,
@@ -606,9 +678,11 @@ impl BoatSprites {
         }
     }
 
-    /// The boats the last `encode` drew, for `VisionPass::encode`.
+    /// The boats and birds the last `encode` drew, for `VisionPass::encode`.
     pub fn picture(&self) -> Option<&wgpu::BindGroup> {
-        self.targets.as_ref().map(|targets| &targets.composite)
+        let boats = self.targets.as_ref().map(|targets| &targets.composite);
+        let birds = self.bird_picture.as_ref().filter(|_| self.birds.seen);
+        birds.map(|picture| &picture.bind_group).or(boats)
     }
 
     /// Draws `scenes` for a view `view_height_m` tall centred on `camera_m`
@@ -658,6 +732,7 @@ impl BoatSprites {
             if let Some(targets) = self.targets.take() {
                 targets.destroy();
             }
+            self.compose(device, encoder, view, output_size, scene_bind_group, None);
             return;
         };
         if !uploaded {
@@ -829,34 +904,146 @@ impl BoatSprites {
                 }
             }
         }
-        let Some(view) = view else {
-            return;
+        self.compose(
+            device,
+            encoder,
+            view,
+            output_size,
+            scene_bind_group,
+            Some(rect),
+        );
+    }
+
+    /// Draws the birds and lays the boats, which fill `boats` of the output,
+    /// over them, so a gull that strays over a boat never hides it. Without a
+    /// `view` they go into the `picture`, and boats alone are one already.
+    fn compose(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        view: Option<&wgpu::TextureView>,
+        output_size: (u32, u32),
+        scene_bind_group: &wgpu::BindGroup,
+        boats: Option<[u32; 4]>,
+    ) {
+        if let Some(picture) = self
+            .bird_picture
+            .take_if(|picture| picture.size != output_size)
+        {
+            picture.color.texture().destroy();
+            picture.auxiliary.texture().destroy();
+        }
+        if view.is_none() && self.birds.seen && self.bird_picture.is_none() {
+            self.bird_picture = Some(BirdPicture::new(
+                device,
+                output_size,
+                self.format,
+                &self.composite_layout,
+            ));
+        }
+        let picture = self.bird_picture.as_ref().filter(|_| self.birds.seen);
+        let (color, auxiliary, load) = match (view, picture) {
+            (Some(view), _) => (view, None, wgpu::LoadOp::Load),
+            (None, Some(picture)) => (
+                &picture.color,
+                Some(&picture.auxiliary),
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            ),
+            (None, None) => return,
+        };
+        let attachment = |view| wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load,
+                store: wgpu::StoreOp::Store,
+            },
         };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Boat composite"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
+            label: Some("Birds and boat composite"),
+            color_attachments: &[Some(attachment(color)), auxiliary.map(attachment)],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_scissor_rect(rect[0], rect[1], rect[2], rect[3]);
-        pass.set_pipeline(self.composite_pipeline.as_ref().unwrap());
-        pass.set_bind_group(0, &targets.composite, &[]);
-        pass.draw(0..3, 0..1);
+        if self.birds.seen {
+            self.birds.draw(&mut pass, scene_bind_group);
+        }
+        if let (Some(rect), Some(targets)) = (boats, &self.targets) {
+            pass.set_scissor_rect(rect[0], rect[1], rect[2], rect[3]);
+            pass.set_pipeline(&self.composite_pipeline);
+            pass.set_bind_group(0, &targets.composite, &[]);
+            pass.draw(0..3, 0..1);
+        }
     }
 }
 
-/// A window of the output with the boats in it: their light, premultiplied by
-/// its coverage, where the window lies, and their luminance.
+impl BirdPicture {
+    fn new(
+        device: &wgpu::Device,
+        size: (u32, u32),
+        format: wgpu::TextureFormat,
+        layout: &wgpu::BindGroupLayout,
+    ) -> Self {
+        let texture = |label, format| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width: size.0,
+                        height: size.1,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        let color = texture("Bird picture", format);
+        let auxiliary = texture("Bird auxiliary", wgpu::TextureFormat::Rg16Float);
+        let (width, height) = (size.0 as f32, size.1 as f32);
+        let window = device.create_buffer_init(&BufferInitDescriptor {
+            label: Some("Bird picture bounds"),
+            contents: bytemuck::cast_slice(&[1.0, 1.0, 0.0, 0.0, 0.0, 0.0, width, height]),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Bird picture"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&color),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: window.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&auxiliary),
+                },
+            ],
+        });
+        Self {
+            size,
+            color,
+            auxiliary,
+            bind_group,
+        }
+    }
+}
+
+/// A window of the output with the boats in it, or while a bird shows all of
+/// the output with birds and boats: their light, premultiplied by its coverage,
+/// where the window lies, and their luminance.
 pub fn boat_picture_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     let texture = |binding| wgpu::BindGroupLayoutEntry {
         binding,
