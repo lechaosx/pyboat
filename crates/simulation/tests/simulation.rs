@@ -406,6 +406,17 @@ fn sailed(set_up: impl Fn(&mut SharedSimulation)) -> BoatMotion {
 }
 
 #[test]
+fn a_load_settles_the_boat_deeper_by_the_water_it_displaces() {
+    let light = reference_parameters();
+    let deeper_m = simulation::laden(light, 200.0).draft_m - light.draft_m;
+
+    let displaced_kg =
+        light.water_density_kg_m3 * deeper_m * light.hull.length_m * light.hull.beam_m;
+    // A hull covers part of the rectangle around it.
+    assert!((200.0..400.0).contains(&displaced_kg), "{displaced_kg} kg");
+}
+
+#[test]
 fn a_boat_loaded_at_sea_sails_as_one_launched_with_the_load() {
     let light = reference_parameters();
     let launched_light = sailed(|simulation| {
