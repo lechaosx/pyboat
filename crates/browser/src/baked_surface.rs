@@ -817,6 +817,7 @@ impl BakedSurfacePass {
                     },
                     count: None,
                 },
+                crate::OPEN_WATER_LAYOUT_ENTRY,
             ],
         });
         let storage_entry = |binding, format| wgpu::BindGroupLayoutEntry {
@@ -898,12 +899,14 @@ impl BakedSurfacePass {
         std::mem::replace(&mut self.textures, textures).destroy();
     }
 
-    /// The bake's group 0: scene uniforms and the terrain cache it reads.
+    /// The bake's group 0: scene uniforms, the terrain cache and the open-water
+    /// map it reads.
     pub fn input_bind_group(
         &self,
         device: &wgpu::Device,
         scene_uniforms: &wgpu::Buffer,
         terrain_cache_view: &wgpu::TextureView,
+        open_water: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Baked surface input bind group"),
@@ -917,6 +920,7 @@ impl BakedSurfacePass {
                     binding: 4,
                     resource: wgpu::BindingResource::TextureView(terrain_cache_view),
                 },
+                crate::open_water_entry(open_water),
             ],
         })
     }

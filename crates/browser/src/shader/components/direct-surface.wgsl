@@ -87,42 +87,17 @@ fn land_wind_share(position_m: vec2<f32>, wind_m_s: vec2<f32>) -> f32 {
     return 1.0 - 0.7 * shelter;
 }
 
-// The shares `OpenWaterMap` in crates/game/src/open_water.rs stores, by column,
-// row and sector of travel: the wind sea's, then the swell's.
-@group(0) @binding(33)
-var open_water_map: texture_2d_array<u32>;
-
 // The map's shares for waves travelling toward `direction_rad`, as
 // `OpenWaterMap::share` reads them.
 fn open_water_shares(position_m: vec2<f32>, direction_rad: f32) -> vec2<f32> {
-    let cells = vec2<i32>(textureDimensions(open_water_map));
-    let sectors = i32(textureNumLayers(open_water_map));
-    let world = position_m * scene.inverse_world_size_m;
-    let column = fract(world.x) * f32(cells.x) - 0.5;
-    let row = clamp((world.y + 0.5) * f32(cells.y) - 0.5, 0.0, f32(cells.y - 1));
+    let sectors = i32(textureNumLayers(open_water_map)) - 1;
     let sector = direction_rad / TAU * f32(sectors);
-    let lower = vec2<i32>(i32(floor(column)), min(i32(row), cells.y - 2));
-    let weight = vec2<f32>(column - floor(column), row - f32(lower.y));
-    var shares = array<vec2<f32>, 2>();
-    for (var step = 0; step < 2; step++) {
-        let layer = (i32(floor(sector)) + step + sectors) % sectors;
-        let left = (lower.x + cells.x) % cells.x;
-        let right = (lower.x + 1) % cells.x;
-        shares[step] = mix(
-            mix(
-                vec2<f32>(textureLoad(open_water_map, vec2<i32>(left, lower.y), layer, 0).xy),
-                vec2<f32>(textureLoad(open_water_map, vec2<i32>(right, lower.y), layer, 0).xy),
-                weight.x,
-            ),
-            mix(
-                vec2<f32>(textureLoad(open_water_map, vec2<i32>(left, lower.y + 1), layer, 0).xy),
-                vec2<f32>(textureLoad(open_water_map, vec2<i32>(right, lower.y + 1), layer, 0).xy),
-                weight.x,
-            ),
-            weight.y,
-        );
-    }
-    return mix(shares[0], shares[1], sector - floor(sector)) / 65535.0;
+    let lower = i32(floor(sector)) + sectors;
+    return mix(
+        open_water_layer(position_m, lower % sectors),
+        open_water_layer(position_m, (lower + 1) % sectors),
+        sector - floor(sector),
+    ) / 65535.0;
 }
 
 // What raises the sea, from a directly evaluated `pressure`.

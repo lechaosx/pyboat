@@ -21,6 +21,9 @@ const WEED_COVER_NOISE_FIELD: u32 = 87u;
 const ROCK_TONE_NOISE_FIELD: u32 = 88u;
 const ROCK_LICHEN_NOISE_FIELD: u32 = 89u;
 const ROCK_JOINT_NOISE_FIELD: u32 = 90u;
+const COUNTRY_ROCK_NOISE_FIELD: u32 = 91u;
+const ROCK_CONTACT_NOISE_FIELD: u32 = 92u;
+const WEED_TUFT_NOISE_FIELD: u32 = 93u;
 
 // Root-mean-square value of `terrain_simplex_noise`, a Monte Carlo average.
 const SIMPLEX_RMS: f32 = 0.38;
@@ -159,14 +162,29 @@ struct Strewn {
     hash: u32,
 };
 
+// Three directions a third of a half-turn apart: a stone has a face either way
+// along each.
+const STONE_AXES_X = vec3<f32>(1.0, 0.5, -0.5);
+const STONE_AXES_Y = vec3<f32>(0.0, 0.866, 0.866);
+
 // One body per jittered cell of `cell_m`, all grown until they cover `share`
 // of the ground. Their radius of R cells for that share, R² = 1.2 ln(1 -
 // 0.488 ln(1 - share)), fits a Monte Carlo average of these sizes and shapes
-// within 0.03 below a share of 0.95. Bodies reach at most 1.1 cells, so the
-// 3 × 3 cells around a point hold all but a sliver of them.
+// within 0.03 below a share of 0.95. Few stones' corners reach beyond 1.1
+// cells, so the 3 × 3 cells around a point hold all but a sliver of them.
 fn strewn(field: u32, layer: u32, position_m: vec2<f32>, cell_m: f32, share: f32) -> Strewn {
+    let angular = field == STONE_NOISE_FIELD;
     let unseen = Strewn(clamp(share, 0.0, 1.0), 0.5, vec2<f32>(0.0), 0.0, 0.0, 0.0, 0u);
-    let radius_cells = min(sqrt(1.2 * log(1.0 - 0.488 * log(max(1.0 - share, 1e-3)))), 1.1);
+    var radius_cells = min(sqrt(1.2 * log(1.0 - 0.488 * log(max(1.0 - share, 1e-3)))), 1.1);
+    // Where they lie sparse, stones thin out rather than all shrink to dots:
+    // each grows to its size within a fifth of this range of shares, soon
+    // enough to leave few dots and slowly enough that no edge of the share
+    // cuts through it. The part of them that grows is fitted to `share`.
+    var kept = 1.25;
+    if angular && share < 0.314 {
+        radius_cells = 0.45;
+        kept = max(share / 0.2512, sqrt(share / 0.7));
+    }
     let radius_m = 0.7 * radius_cells * cell_m;
     let seen = smoothstep(0.7 * visual_pixel_footprint_m, 2.0 * visual_pixel_footprint_m, radius_m);
     let shows = share > 0.0 && seen > 0.0;
@@ -194,20 +212,46 @@ fn strewn(field: u32, layer: u32, position_m: vec2<f32>, cell_m: f32, share: f32
             if dot(offset_m, offset_m) > reach_m * reach_m && !EVALUATE_ALL_BRANCHES {
                 continue;
             }
+            let grown = 4.0 * (kept - visual_hash_unit(hash32(hash ^ 0x9e3779b9u)));
+            if grown <= 0.0 && !EVALUATE_ALL_BRANCHES {
+                continue;
+            }
             let shape = visual_hash_unit_pair(hash32(hash));
             let turn = visual_hash_unit_pair(hash32(hash ^ 0x5bd1e995u));
-            let size_m = (0.6 + 0.4 * turn.y) * radius_cells * cell_m;
+            let size_m = (0.6 + 0.4 * turn.y) * radius_cells * cell_m * sqrt(clamp(grown, 1e-6, 1.0));
             let along = vec2<f32>(cos(TAU * turn.x), sin(TAU * turn.x));
             let local = vec2<f32>(dot(offset_m, along), dot(offset_m, vec2<f32>(-along.y, along.x)))
                 / (size_m * vec2<f32>(1.0, 0.65 + 0.35 * shape.x));
-            let from_middle = length(local);
+            var from_middle = length(local);
+            var outward = offset_m / size_m;
+            var drop = from_middle * from_middle;
+            if angular {
+                // Six faces at their own distances from the middle, which meet
+                // in worn corners.
+                let along_axes = local.x * STONE_AXES_X + local.y * STONE_AXES_Y;
+                let faces = vec3<u32>(hash) >> select(
+                    vec3<u32>(15u, 20u, 25u),
+                    vec3<u32>(0u, 5u, 10u),
+                    along_axes > vec3<f32>(0.0),
+                );
+                let near = along_axes / (0.64 + 0.72 * vec3<f32>(faces & vec3<u32>(31u)) / 31.0);
+                let squared = near * near;
+                let fourth = squared * squared;
+                from_middle = select(1e6, sqrt(sqrt(sqrt(dot(fourth, fourth)))), grown > 0.0);
+                let weight = fourth * squared * near;
+                let facing = vec2<f32>(dot(weight, STONE_AXES_X), dot(weight, STONE_AXES_Y));
+                // Worn flat on top and steep at the edges.
+                drop = from_middle * from_middle * from_middle * from_middle;
+                outward = 1.6 * drop / max(length(facing), 1e-6)
+                    * (facing.x * along + facing.y * vec2<f32>(-along.y, along.x));
+            }
             cover = max(cover, clamp(0.5 + (1.0 - from_middle) * size_m / visual_pixel_footprint_m, 0.0, 1.0));
             result.foot = max(result.foot, seen * clamp(3.0 - 2.0 * from_middle, 0.0, 1.0));
-            let height = size_m * (1.0 - from_middle * from_middle);
+            let height = size_m * (1.0 - drop);
             if height > highest {
                 highest = height;
-                result.dome = 1.0 - from_middle * from_middle;
-                result.slope = -offset_m / size_m;
+                result.dome = 1.0 - drop;
+                result.slope = -outward;
                 result.radius_m = seen * size_m;
                 result.hash = hash32(hash ^ 0x2545f491u);
             }
@@ -221,6 +265,72 @@ fn strewn(field: u32, layer: u32, position_m: vec2<f32>, cell_m: f32, share: f32
         return unseen;
     }
     return result;
+}
+
+// What a rock gives the ground: its darkest and palest faces and its sand as
+// sRGB palette colours, and its joints: the slabs' least and extra width in
+// metres and their length per width.
+struct CountryRock {
+    dark: vec3<f32>,
+    pale: vec3<f32>,
+    sand: vec3<f32>,
+    joints: vec3<f32>,
+};
+
+// Compromise: the colours are matched by eye to orthophotos of coasts of each
+// rock, and the joints are guesses.
+const COUNTRY_ROCKS = array<CountryRock, 5>(
+    // Basalt.
+    CountryRock(vec3<f32>(0.13, 0.13, 0.135), vec3<f32>(0.27, 0.26, 0.255), vec3<f32>(0.35, 0.335, 0.32), vec3<f32>(1.2, 1.6, 1.3)),
+    // Slate.
+    CountryRock(vec3<f32>(0.33, 0.345, 0.35), vec3<f32>(0.55, 0.56, 0.55), vec3<f32>(0.56, 0.54, 0.49), vec3<f32>(0.45, 0.9, 40.0)),
+    // Red sandstone.
+    CountryRock(vec3<f32>(0.40, 0.35, 0.32), vec3<f32>(0.64, 0.555, 0.505), vec3<f32>(0.70, 0.61, 0.545), vec3<f32>(0.9, 2.2, 30.0)),
+    // Granite.
+    CountryRock(vec3<f32>(0.49, 0.45, 0.415), vec3<f32>(0.74, 0.69, 0.64), vec3<f32>(0.76, 0.70, 0.60), vec3<f32>(3.0, 4.0, 1.5)),
+    // Limestone.
+    CountryRock(vec3<f32>(0.62, 0.59, 0.52), vec3<f32>(0.88, 0.85, 0.78), vec3<f32>(0.82, 0.78, 0.69), vec3<f32>(1.4, 1.6, 2.4)),
+);
+
+// The rock of the country around a place. Two regional noises place it on a
+// ring of the rocks, so each meets the same two, and all five mix only in the
+// rare places where both noises are near zero. Rock gives way to
+// rock across a contact some tens of metres wide, ragged by `contact_reach`,
+// while waves carry the sand of both for a kilometre.
+fn country_rock(position_m: vec2<f32>, contact_reach: f32) -> CountryRock {
+    let place = vec2<f32>(
+        terrain_simplex_noise_value(noise_key(COUNTRY_ROCK_NOISE_FIELD, 0u), position_m, 6000.0),
+        terrain_simplex_noise_value(noise_key(COUNTRY_ROCK_NOISE_FIELD, 1u), position_m, 6000.0),
+    );
+    var nearness: array<f32, 5>;
+    var nearest = -1e6;
+    var second = -1e6;
+    for (var kind = 0u; kind < 5u; kind++) {
+        let angle = TAU / 5.0 * f32(kind);
+        nearness[kind] = 100.0 * dot(place, vec2<f32>(cos(angle), sin(angle)));
+        second = max(second, min(nearest, nearness[kind]));
+        nearest = max(nearest, nearness[kind]);
+    }
+    var ragged = 0.0;
+    if (contact_reach > 0.0 && nearest - second < 6.0) || EVALUATE_ALL_BRANCHES {
+        ragged = contact_reach * cover_noise(ROCK_CONTACT_NOISE_FIELD, position_m, 50.0, 5u, 0.7).value;
+    }
+    // Neighbours on the ring move apart.
+    var pushes = array<f32, 5>(-1.0, 1.0, -1.0, 1.0, 0.0);
+    var rock = CountryRock(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
+    var rocks = 0.0;
+    var sands = 0.0;
+    for (var kind = 0u; kind < 5u; kind++) {
+        let share = exp(nearness[kind] - nearest + pushes[kind] * ragged);
+        let sand_share = exp(0.08 * (nearness[kind] - nearest));
+        rock.dark += share * COUNTRY_ROCKS[kind].dark;
+        rock.pale += share * COUNTRY_ROCKS[kind].pale;
+        rock.joints += share * COUNTRY_ROCKS[kind].joints;
+        rock.sand += sand_share * COUNTRY_ROCKS[kind].sand;
+        rocks += share;
+        sands += sand_share;
+    }
+    return CountryRock(rock.dark / rocks, rock.pale / rocks, rock.sand / sands, rock.joints / rocks);
 }
 
 // Solid rock split by its joints into long slabs: how light and which way
@@ -271,8 +381,9 @@ fn rock_slab(position_m: vec2<f32>) -> RockSlab {
         + 0.15 * (shape.x - 0.5);
     let along = vec2<f32>(cos(strike), sin(strike));
     let local_m = position_m - middle_m;
-    let width_m = 0.9 + 1.6 * shape.y;
-    let length_m = 4.5 * width_m;
+    let joints = country_rock(middle_m, 0.0).joints;
+    let width_m = joints.x + joints.y * shape.y;
+    let length_m = joints.z * width_m;
     let across = dot(local_m, vec2<f32>(-along.y, along.x)) / width_m + 64.0;
     let lane = hash32(block ^ (u32(across) * LATTICE_KEY_MULTIPLIERS[0]));
     let run = dot(local_m, along) / length_m + 64.0 + visual_hash_unit(lane);

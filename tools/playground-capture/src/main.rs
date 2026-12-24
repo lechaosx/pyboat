@@ -692,6 +692,7 @@ impl CaptureFields {
                 device,
                 scene_buffer,
                 &self.terrain_cache.noise_view,
+                open_water,
             ),
         }
     }

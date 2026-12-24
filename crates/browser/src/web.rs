@@ -403,7 +403,8 @@ pub fn playground_open_water_size(
     match_seed: u64,
 ) -> Result<Vec<u32>, JsValue> {
     let map = playground_open_water(world_width_m, world_height_m, match_seed)?;
-    Ok(map.size().map(|count| count as u32).to_vec())
+    let (size, _) = crate::open_water::open_water_texels(&map);
+    Ok(size.map(|count| count as u32).to_vec())
 }
 
 #[cfg(feature = "playground")]
@@ -415,8 +416,9 @@ pub fn playground_open_water_shares(
     match_seed: u64,
 ) -> Result<js_sys::Uint16Array, JsValue> {
     let map = playground_open_water(world_width_m, world_height_m, match_seed)?;
+    let (_, texels) = crate::open_water::open_water_texels(&map);
     Ok(js_sys::Uint16Array::from(bytemuck::cast_slice::<_, u16>(
-        map.shares(),
+        &texels,
     )))
 }
 
@@ -1347,7 +1349,7 @@ impl EnvironmentFields {
         }
     }
 
-    /// Takes the open water of the world to draw, once for each.
+    /// Takes the open water of the world to draw, and returns it once for each.
     fn enter_world(
         &mut self,
         device: &wgpu::Device,
@@ -1355,13 +1357,13 @@ impl EnvironmentFields {
         uniform_buffer: &wgpu::Buffer,
         world_geometry: WorldGeometry,
         match_seed: u64,
-    ) {
+    ) -> Option<wgpu::TextureView> {
         if self
             .input
             .as_ref()
             .is_some_and(|(geometry, seed, _)| (*geometry, *seed) == (world_geometry, match_seed))
         {
-            return;
+            return None;
         }
         let open_water = crate::open_water_view(device, queue, world_geometry, match_seed);
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1376,6 +1378,7 @@ impl EnvironmentFields {
             ],
         });
         self.input = Some((world_geometry, match_seed, bind_group));
+        Some(open_water)
     }
 
     /// Also transforms the wave tiles, which read the same scene uniforms.
@@ -1840,7 +1843,7 @@ struct Renderer {
     terrain_cache_pass: TerrainCachePass,
     terrain_cache: TerrainCache,
     baked_surface_pass: BakedSurfacePass,
-    baked_surface_input: wgpu::BindGroup,
+    baked_surface_input: Option<wgpu::BindGroup>,
     baked_surface: BakedSurface,
     baked_surface_resize: BakedSurfaceResize,
     /// None once even the smallest bake ran out of memory; the bake then keeps
@@ -2299,11 +2302,6 @@ impl Renderer {
             &[],
             &empty_bind_group_layout,
         );
-        let baked_surface_input = baked_surface_pass.input_bind_group(
-            &device,
-            &uniform_buffer,
-            &terrain_cache_pass.noise_view,
-        );
         let adapting_field =
             AdaptingField::new(&device, &bind_group_layout, crate::VISION_COLOR_FORMAT);
         let terrain_depth =
@@ -2392,7 +2390,7 @@ impl Renderer {
             bake_memory_bytes: Some(memory_bytes),
             pending_baked_surface: None,
             baked_surface_pass,
-            baked_surface_input,
+            baked_surface_input: None,
             vision,
             vision_state,
             vision_targets: None,
@@ -2739,22 +2737,31 @@ impl Renderer {
             None,
         );
         self.terrain_cache.commit();
-        self.baked_surface_pass.encode(
-            &self.queue,
-            &mut encoder,
-            &self.baked_surface_input,
-            &self.empty_bind_group,
-            &baked_surface_frame,
-            None,
-        );
-        self.baked_surface.commit();
-        self.environment_fields.enter_world(
+        if let Some(open_water) = self.environment_fields.enter_world(
             &self.device,
             &self.queue,
             &self.uniform_buffer,
             world_geometry,
             match_seed,
+        ) {
+            self.baked_surface_input = Some(self.baked_surface_pass.input_bind_group(
+                &self.device,
+                &self.uniform_buffer,
+                &self.terrain_cache_pass.noise_view,
+                &open_water,
+            ));
+        }
+        self.baked_surface_pass.encode(
+            &self.queue,
+            &mut encoder,
+            self.baked_surface_input
+                .as_ref()
+                .expect("a world was entered"),
+            &self.empty_bind_group,
+            &baked_surface_frame,
+            None,
         );
+        self.baked_surface.commit();
         self.environment_fields.encode(
             &mut encoder,
             &self.bind_group,
