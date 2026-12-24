@@ -1,14 +1,36 @@
+/// Boats enter the eye's local luminance by the share of samples they cover.
 #[test]
 fn luminance_coverage_matches_msaa_color_coverage() {
+    use bytemuck::Zeroable;
     use wgpu::util::DeviceExt;
     let (_, device, queue) =
         pollster::block_on(super::hardware_device(wgpu::Features::empty())).unwrap();
-    let texture = |label, format, samples| {
+    let size = (2, 2);
+    let vision = browser::VisionPass::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+    let targets = vision.targets(&device, size, size);
+    let field = browser::AdaptingField::new(
+        &device,
+        &super::uniform_layout(&device, "coverage scene"),
+        browser::VISION_COLOR_FORMAT,
+    );
+    let mut scene = super::SceneUniforms::zeroed();
+    scene.camera_and_view_m = [0., 0., 15., 15.];
+    scene.css_view_height_px = 2.;
+    scene.exposure_and_output[1] = 1.;
+    let uniform = |contents: &[u8]| {
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents,
+            usage: wgpu::BufferUsages::UNIFORM,
+        })
+    };
+    let state = vision.state_bind_group(&device, &uniform(bytemuck::bytes_of(&scene)), &field.view);
+    let texture = |format, size: (u32, u32), samples| {
         device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
+            label: None,
             size: wgpu::Extent3d {
-                width: 3,
-                height: 1,
+                width: size.0,
+                height: size.1,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -17,182 +39,140 @@ fn luminance_coverage_matches_msaa_color_coverage() {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         })
     };
-    let color = texture("resolved color", wgpu::TextureFormat::Rgba16Float, 1);
-    let aux = texture("resolved luminance", wgpu::TextureFormat::Rg16Float, 1);
-    let msaa_color = texture("color coverage", wgpu::TextureFormat::Rgba16Float, 4);
-    let msaa_aux = texture("luminance coverage", wgpu::TextureFormat::Rg16Float, 4);
-    let output_color = texture("composite color", wgpu::TextureFormat::Rgba16Float, 1);
-    let output_aux = texture("composite luminance", wgpu::TextureFormat::Rg16Float, 1);
-    let shader=device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some("coverage seed"),source:wgpu::ShaderSource::Wgsl(r#"
-      @vertex fn vertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32>{let uv=vec2<f32>(f32((i<<1u)&2u),f32(i&2u));return vec4<f32>(uv*vec2<f32>(2.,-2.)+vec2<f32>(-1.,1.),0.,1.);}
-      struct Out{@location(0) color:vec4<f32>,@location(1) auxiliary:vec4<f32>,@builtin(sample_mask) mask:u32};
-      @fragment fn fragment(@builtin(position) p:vec4<f32>)->Out{let masks=array<u32,3>(0u,1u,15u);return Out(vec4<f32>(0.,0.,0.,1.),vec4<f32>(2000.,0.,0.,1.),masks[u32(p.x)]);}
-    "#.into())});
-    let seed = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    let formats = [
+        browser::VISION_COLOR_FORMAT,
+        browser::VISION_LUMINANCE_FORMAT,
+    ];
+    let [resolved_color, resolved_luminance] =
+        formats.map(|format| texture(format, size, 1).create_view(&Default::default()));
+    let [msaa_color, msaa_luminance] =
+        formats.map(|format| texture(format, size, 4).create_view(&Default::default()));
+    let window = uniform(bytemuck::cast_slice(&[1f32, 1., 0., 0., 0., 0., 2., 2.]));
+    let boats = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
-        layout: None,
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vertex"),
-            buffers: &[],
-            compilation_options: Default::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fragment"),
-            targets: &[
-                Some(wgpu::TextureFormat::Rgba16Float.into()),
-                Some(wgpu::TextureFormat::Rg16Float.into()),
-            ],
-            compilation_options: Default::default(),
-        }),
-        primitive: Default::default(),
-        depth_stencil: None,
-        multisample: wgpu::MultisampleState {
-            count: 4,
-            ..Default::default()
-        },
-        multiview_mask: None,
-        cache: None,
-    });
-    let composite_source = include_str!("../../../crates/browser/src/shader/boat-composite.wgsl");
-    let composite_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("actual boat composite"),
-        source: wgpu::ShaderSource::Wgsl(composite_source.into()),
-    });
-    let composite = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: None,
-        layout: None,
-        vertex: wgpu::VertexState {
-            module: &composite_shader,
-            entry_point: Some("vertex"),
-            buffers: &[],
-            compilation_options: Default::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &composite_shader,
-            entry_point: Some("fragment_vision"),
-            targets: &[
-                Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba16Float,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                }),
-                Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rg16Float,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                }),
-            ],
-            compilation_options: Default::default(),
-        }),
-        primitive: Default::default(),
-        depth_stencil: None,
-        multisample: Default::default(),
-        multiview_mask: None,
-        cache: None,
-    });
-    let bounds = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: None,
-        contents: bytemuck::cast_slice(&[0f32; 8]),
-        usage: wgpu::BufferUsages::UNIFORM,
-    });
-    let color_view = color.create_view(&Default::default());
-    let aux_view = aux.create_view(&Default::default());
-    let inputs = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: None,
-        layout: &composite.get_bind_group_layout(0),
+        layout: &browser::boat_picture_layout(&device),
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
-                resource: wgpu::BindingResource::TextureView(&color_view),
+                resource: wgpu::BindingResource::TextureView(&resolved_color),
             },
             wgpu::BindGroupEntry {
                 binding: 1,
-                resource: bounds.as_entire_binding(),
+                resource: window.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 2,
-                resource: wgpu::BindingResource::TextureView(&aux_view),
+                resource: wgpu::BindingResource::TextureView(&resolved_luminance),
             },
         ],
     });
-    let mut encoder = device.create_command_encoder(&Default::default());
-    let mc = msaa_color.create_view(&Default::default());
-    let ma = msaa_aux.create_view(&Default::default());
-    let oc = output_color.create_view(&Default::default());
-    let oa = output_aux.create_view(&Default::default());
-    let attachment = |view, resolve_target, clear| {
-        Some(wgpu::RenderPassColorAttachment {
-            view,
-            depth_slice: None,
-            resolve_target,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(clear),
-                store: wgpu::StoreOp::Store,
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("coverage seed"),
+        source: wgpu::ShaderSource::Wgsl(r#"
+      override SAMPLES: u32;
+      @vertex fn vertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32>{let uv=vec2<f32>(f32((i<<1u)&2u),f32(i&2u));return vec4<f32>(uv*vec2<f32>(2.,-2.)+vec2<f32>(-1.,1.),0.,1.);}
+      struct Out{@location(0) color:vec4<f32>,@location(1) auxiliary:vec4<f32>,@builtin(sample_mask) mask:u32};
+      @fragment fn fragment()->Out{return Out(vec4<f32>(0.,0.,0.,1.),vec4<f32>(2000.,0.,0.,1.),SAMPLES);}
+    "#.into()),
+    });
+    let mip = texture(browser::VISION_LUMINANCE_FORMAT, (1, 1), 1);
+    let output = super::capture_texture(&device, size.0, size.1);
+    let luminance = [0u32, 1, 15].map(|samples| {
+        let seed = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vertex"),
+                buffers: &[],
+                compilation_options: Default::default(),
             },
-        })
-    };
-    {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: None,
-            color_attachments: &[
-                attachment(&mc, Some(&color_view), wgpu::Color::TRANSPARENT),
-                attachment(&ma, Some(&aux_view), wgpu::Color::TRANSPARENT),
-            ],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fragment"),
+                targets: &formats.map(|format| Some(format.into())),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &[("SAMPLES", f64::from(samples))],
+                    ..Default::default()
+                },
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState {
+                count: 4,
+                ..Default::default()
+            },
             multiview_mask: None,
+            cache: None,
         });
-        pass.set_pipeline(&seed);
-        pass.draw(0..3, 0..1);
-    }
-    {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: None,
-            color_attachments: &[
-                attachment(&oc, None, wgpu::Color::BLACK),
-                attachment(
-                    &oa,
-                    None,
-                    wgpu::Color {
-                        r: 1000.,
-                        g: 0.,
-                        b: 0.,
-                        a: 1.,
-                    },
-                ),
-            ],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_pipeline(&composite);
-        pass.set_bind_group(0, &inputs, &[]);
-        pass.draw(0..3, 0..1);
-    }
-    let bytes = super::read_texture(&device, &queue, encoder, &output_aux).unwrap();
-    let decode = |at| {
-        let bits = u16::from_le_bytes([bytes[at], bytes[at + 1]]);
-        let exp = (bits >> 10) & 31;
-        let mant = bits & 1023;
-        if exp == 0 {
-            f32::from(mant) * 2f32.powi(-24)
-        } else {
-            (1. + f32::from(mant) / 1024.) * 2f32.powi(i32::from(exp) - 15)
-        }
-    };
-    let values = [decode(0), decode(4), decode(8)];
+        let mut encoder = device.create_command_encoder(&Default::default());
+        field.encode_uniform(&mut encoder, 1.0, [1.0; 3]);
+        let attachment = |view, resolve_target, r| {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r,
+                        ..wgpu::Color::TRANSPARENT
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })
+        };
+        let mut pass = |color_attachments: &[_]| {
+            encoder
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    color_attachments,
+                    ..Default::default()
+                })
+                .forget_lifetime()
+        };
+        drop(pass(&[
+            attachment(&targets.color_view, None, 0.),
+            attachment(&targets.luminance_view, None, 1000.),
+        ]));
+        let mut boat_pass = pass(&[
+            attachment(&msaa_color, Some(&resolved_color), 0.),
+            attachment(&msaa_luminance, Some(&resolved_luminance), 0.),
+        ]);
+        boat_pass.set_pipeline(&seed);
+        boat_pass.draw(0..3, 0..1);
+        drop(boat_pass);
+        let output_view = super::vision_output_view(&output);
+        vision.encode(
+            &mut encoder,
+            &state,
+            &targets,
+            Some(&boats),
+            &output_view,
+            true,
+            None,
+        );
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &targets.blurred_luminance,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            mip.as_image_copy(),
+            mip.size(),
+        );
+        let bytes = super::read_texture(&device, &queue, encoder, &mip).unwrap();
+        let bits = u16::from_le_bytes([bytes[0], bytes[1]]);
+        (1. + f32::from(bits & 1023) / 1024.) * 2f32.powi(i32::from(bits >> 10) - 15)
+    });
     assert_eq!(
-        values,
+        luminance,
         [1000., 1250., 2000.],
-        "world1000/boat2000 cd/m² at coverage0,1/4,1"
+        "world 1000, boat 2000 cd/m² at coverage 0, 1/4, 1"
     );
 }
 
@@ -372,15 +352,23 @@ fn visible_luminance_range_and_odd_pooling_phase() {
                 }
                 continue;
             }
-            vision.encode(&mut encoder, &state, &targets, &output_view, true, None);
+            vision.encode(
+                &mut encoder,
+                &state,
+                &targets,
+                None,
+                &output_view,
+                true,
+                None,
+            );
             for (source, destination) in [
-                (&targets.luminance, &luminance_readback),
-                (&targets.color, &color_readback),
+                (&targets.blurred_luminance, &luminance_readback),
+                (&targets.blurred_color, &color_readback),
             ] {
                 encoder.copy_texture_to_texture(
                     wgpu::TexelCopyTextureInfo {
                         texture: source,
-                        mip_level: size.0.max(size.1).ilog2(),
+                        mip_level: size.0.max(size.1).ilog2() - 1,
                         origin: wgpu::Origin3d::ZERO,
                         aspect: wgpu::TextureAspect::All,
                     },
@@ -517,7 +505,15 @@ fn reduced_acuity_keeps_a_small_light_centered_as_it_moves() {
             pass.set_scissor_rect(x, 63, 1, 1);
             pass.draw(0..3, 0..1);
         }
-        vision.encode(&mut encoder, &state, &targets, &output_view, true, None);
+        vision.encode(
+            &mut encoder,
+            &state,
+            &targets,
+            None,
+            &output_view,
+            true,
+            None,
+        );
         let pixels = super::read_texture(&device, &queue, encoder, &output).unwrap();
         let source = (63 * size.0 + x) as usize;
         assert!(
@@ -557,14 +553,7 @@ fn scaled_linear_vision_preserves_dc_and_hdr_mixtures() {
     let scene_size = (7, 5);
     let output_size = (19, 13);
     let vision = browser::VisionPass::new(&device, wgpu::TextureFormat::Rgba16Float);
-    let targets = vision.targets(&device, output_size, scene_size);
-    let upscale = browser::Upscaler::new(&device, browser::VISION_COLOR_FORMAT);
-    let scaled = upscale.targets(
-        &device,
-        scene_size,
-        output_size,
-        browser::VISION_COLOR_FORMAT,
-    );
+    let targets = vision.targets(&device, scene_size, output_size);
     let layout = super::uniform_layout(&device, "linear vision fixture");
     let field = browser::AdaptingField::new(&device, &layout, browser::VISION_COLOR_FORMAT);
     let options = super::default_options();
@@ -701,7 +690,7 @@ fn scaled_linear_vision_preserves_dc_and_hdr_mixtures() {
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: None,
-                    color_attachments: &[a(&scaled.scene_view), a(&targets.scene_luminance_view)],
+                    color_attachments: &[a(&targets.color_view), a(&targets.luminance_view)],
                     depth_stencil_attachment: None,
                     timestamp_writes: None,
                     occlusion_query_set: None,
@@ -711,8 +700,6 @@ fn scaled_linear_vision_preserves_dc_and_hdr_mixtures() {
                 pass.set_bind_group(0, &seed_state, &[]);
                 pass.draw(0..3, 0..1);
             }
-            upscale.encode(&mut encoder, &scaled, &targets.color_view, None);
-            vision.upscale_luminance(&mut encoder, &state, &targets);
             let linear = super::read_texture(&device, &queue, encoder, &targets.color).unwrap();
             assert!(
                 linear
@@ -727,7 +714,15 @@ fn scaled_linear_vision_preserves_dc_and_hdr_mixtures() {
                 linear_reference = Some(linear);
             }
             let mut encoder = device.create_command_encoder(&Default::default());
-            vision.encode(&mut encoder, &state, &targets, &output_view, true, None);
+            vision.encode(
+                &mut encoder,
+                &state,
+                &targets,
+                None,
+                &output_view,
+                true,
+                None,
+            );
             let bytes = super::read_texture(&device, &queue, encoder, &output).unwrap();
             let pixels: Vec<[f32; 3]> = bytes
                 .as_chunks::<8>()
@@ -824,7 +819,15 @@ fn sdr_output_resolves_levels_between_codes_and_keeps_black_and_white() {
             ],
             ..Default::default()
         }));
-        vision.encode(&mut encoder, &state, &targets, &output_view, true, None);
+        vision.encode(
+            &mut encoder,
+            &state,
+            &targets,
+            None,
+            &output_view,
+            true,
+            None,
+        );
         let pixels = super::read_texture(&device, &queue, encoder, &output).unwrap();
         let codes: Vec<u8> = pixels.as_chunks::<4>().0.iter().map(|p| p[0]).collect();
         let expected = srgb_code(stimulus.min(1.));
@@ -846,5 +849,185 @@ fn sdr_output_resolves_levels_between_codes_and_keeps_black_and_white() {
                 "stimulus {stimulus}: mean code {mean}, expected {expected}"
             );
         }
+    }
+}
+
+/// Over a coarser scene a boat keeps every pixel, its softness in dim light and
+/// its light as it moves.
+#[test]
+fn boats_look_the_same_over_a_coarser_scene() {
+    use bytemuck::Zeroable;
+    use wgpu::util::DeviceExt;
+    const BOAT: u32 = 64;
+    let (_, device, queue) =
+        pollster::block_on(super::hardware_device(wgpu::Features::empty())).unwrap();
+    let vision = browser::VisionPass::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+    let field = browser::AdaptingField::new(
+        &device,
+        &super::uniform_layout(&device, "boat eye"),
+        browser::VISION_COLOR_FORMAT,
+    );
+    let uniform = |contents: &[u8]| {
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents,
+            usage: wgpu::BufferUsages::UNIFORM,
+        })
+    };
+    let picture = |format| {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: BOAT,
+                height: BOAT,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        })
+    };
+    let color = picture(wgpu::TextureFormat::Rgba8Unorm);
+    let luminance = picture(browser::VISION_LUMINANCE_FORMAT);
+    for side in [256u32, 255] {
+        let mut scene = super::SceneUniforms::zeroed();
+        scene.camera_and_view_m = [0., 0., 15., 15.];
+        scene.css_view_height_px = side as f32;
+        scene.exposure_and_output[1] = 1.;
+        let state =
+            vision.state_bind_group(&device, &uniform(bytemuck::bytes_of(&scene)), &field.view);
+        let output = super::capture_texture(&device, side, side);
+        let output_view = super::vision_output_view(&output);
+        let (share, origin) = (side as f32 / BOAT as f32, 96f32);
+        let window = uniform(bytemuck::cast_slice(&[
+            share,
+            share,
+            0.,
+            0.,
+            origin,
+            origin,
+            BOAT as f32,
+            BOAT as f32,
+        ]));
+        let boats = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &browser::boat_picture_layout(&device),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(
+                        &color.create_view(&Default::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: window.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(
+                        &luminance.create_view(&Default::default()),
+                    ),
+                },
+            ],
+        });
+        // One lit pixel of the boat, `x` pixels into its picture.
+        let draw = |scene_side: u32, scene_cd_m2: f64, x: u32| {
+            let targets = vision.targets(&device, (scene_side, scene_side), (side, side));
+            let mut pixels = vec![0u8; (BOAT * BOAT * 4) as usize];
+            let at = ((28 * BOAT + x) * 4) as usize;
+            pixels[at..at + 4].fill(255);
+            queue.write_texture(
+                color.as_image_copy(),
+                &pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(BOAT * 4),
+                    rows_per_image: Some(BOAT),
+                },
+                color.size(),
+            );
+            let mut encoder = device.create_command_encoder(&Default::default());
+            field.encode_uniform(&mut encoder, 1., [1.; 3]);
+            let clear = |view, r| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r,
+                            ..wgpu::Color::BLACK
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })
+            };
+            drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[
+                    clear(&targets.color_view, 0.),
+                    clear(&targets.luminance_view, scene_cd_m2),
+                ],
+                ..Default::default()
+            }));
+            vision.encode(
+                &mut encoder,
+                &state,
+                &targets,
+                Some(&boats),
+                &output_view,
+                true,
+                None,
+            );
+            super::read_texture(&device, &queue, encoder, &output).unwrap()
+        };
+        let total = |image: &[u8]| -> f64 {
+            image
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|pixel| f64::from(pixel[0]) / 255.)
+                .map(|code| {
+                    if code <= 0.04045 {
+                        code / 12.92
+                    } else {
+                        ((code + 0.055) / 1.055).powf(2.4)
+                    }
+                })
+                .sum()
+        };
+        for scene_cd_m2 in [0.00014, 0.3, 1000.] {
+            let mut totals = Vec::new();
+            for x in 24..32 {
+                let full = draw(side, scene_cd_m2, x);
+                totals.push(total(&full));
+                for scene_side in [side.div_ceil(2), side * 3 / 4] {
+                    let coarse = draw(scene_side, scene_cd_m2, x);
+                    let difference = full.iter().zip(&coarse).map(|(a, b)| a.abs_diff(*b)).max();
+                    assert!(
+                        difference <= Some(1),
+                        "{side} px output, {scene_side} px scene of {scene_cd_m2} cd/m², light at {x}: {difference:?} levels apart",
+                    );
+                }
+            }
+            let [least, most] =
+                [f64::min, f64::max].map(|pick| totals.iter().copied().reduce(pick));
+            if side % 2 == 0 {
+                assert!(
+                    most.unwrap() < 1.1 * least.unwrap(),
+                    "{side} px output, scene of {scene_cd_m2} cd/m²: the light changes as it moves, {totals:?}",
+                );
+            }
+        }
+        let first_column = draw(side, 1000., 0);
+        let row = ((96 + 28) * side * 4) as usize;
+        let [outside, inside] = [95, 96].map(|x| first_column[row + x * 4]);
+        assert!(
+            outside == 0 && inside > 200,
+            "the picture's first column is drawn at {outside} beside and {inside} in its window",
+        );
     }
 }

@@ -1,39 +1,43 @@
 use std::borrow::Cow;
+use wgpu::util::DeviceExt;
 
 pub const VISION_COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub const VISION_LUMINANCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 
 pub struct VisionPass {
     input_layout: wgpu::BindGroupLayout,
+    finish_layout: wgpu::BindGroupLayout,
     state_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     first_mip: wgpu::RenderPipeline,
     downsample: wgpu::RenderPipeline,
-    upscale_luminance: wgpu::RenderPipeline,
     finish: wgpu::RenderPipeline,
     unfiltered: wgpu::RenderPipeline,
+    no_boats: wgpu::BindGroup,
 }
 
 pub struct VisionTargets {
-    pub output_size: (u32, u32),
     pub scene_size: (u32, u32),
+    pub output_size: (u32, u32),
     pub color: wgpu::Texture,
     pub luminance: wgpu::Texture,
     pub color_view: wgpu::TextureView,
     pub luminance_view: wgpu::TextureView,
-    pub scene_luminance_view: wgpu::TextureView,
+    /// The picture's blurred levels, from half the output's size down.
+    pub blurred_color: wgpu::Texture,
+    pub blurred_luminance: wgpu::Texture,
     mip_color: Vec<wgpu::TextureView>,
     mip_luminance: Vec<wgpu::TextureView>,
     inputs: Vec<wgpu::BindGroup>,
     all: wgpu::BindGroup,
-    scene_luminance_input: Option<wgpu::BindGroup>,
 }
 
 impl VisionTargets {
     pub fn destroy(&self) {
         self.color.destroy();
         self.luminance.destroy();
-        self.scene_luminance_view.texture().destroy();
+        self.blurred_color.destroy();
+        self.blurred_luminance.destroy();
     }
 }
 
@@ -51,18 +55,36 @@ impl VisionPass {
             },
             count: None,
         };
+        let uniform_entry = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let input_entries = [
+            texture_entry(0),
+            texture_entry(1),
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            uniform_entry(3),
+            texture_entry(4),
+            texture_entry(5),
+        ];
         let input_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Vision inputs"),
-            entries: &[
-                texture_entry(0),
-                texture_entry(1),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
+            label: Some("Vision mip inputs"),
+            entries: &input_entries[..4],
+        });
+        let finish_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Vision output inputs"),
+            entries: &input_entries,
         });
         let mut field_entry = texture_entry(7);
         field_entry.ty = wgpu::BindingType::Texture {
@@ -72,19 +94,7 @@ impl VisionPass {
         };
         let state_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Vision scene and eye state"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                field_entry,
-            ],
+            entries: &[uniform_entry(0), field_entry],
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
@@ -95,68 +105,114 @@ impl VisionPass {
             label: Some("Whole-view vision"),
             source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(crate::VISION_SHADER)),
         });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Whole-view vision layout"),
-            bind_group_layouts: &[Some(&state_layout), Some(&input_layout)],
-            immediate_size: 0,
-        });
-        let pipeline =
-            |entry_point, targets: &[Option<wgpu::ColorTargetState>], constants: &[(&str, f64)]| {
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some(entry_point),
-                    layout: Some(&layout),
-                    vertex: wgpu::VertexState {
-                        module: &shader,
-                        entry_point: Some("vision_vertex"),
-                        buffers: &[],
-                        compilation_options: Default::default(),
+        let boat_picture_layout = crate::boat_sprites::boat_picture_layout(device);
+        let pipeline = |entry_point,
+                        inputs,
+                        targets: &[Option<wgpu::ColorTargetState>],
+                        constants: &[(&str, f64)]| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Whole-view vision layout"),
+                bind_group_layouts: &[
+                    Some(&state_layout),
+                    Some(inputs),
+                    Some(&boat_picture_layout),
+                ],
+                immediate_size: 0,
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(entry_point),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vision_vertex"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry_point),
+                    targets,
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants,
+                        ..Default::default()
                     },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &shader,
-                        entry_point: Some(entry_point),
-                        targets,
-                        compilation_options: wgpu::PipelineCompilationOptions {
-                            constants,
-                            ..Default::default()
-                        },
-                    }),
-                    primitive: Default::default(),
-                    depth_stencil: None,
-                    multisample: Default::default(),
-                    multiview_mask: None,
-                    cache: None,
-                })
-            };
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let no_boat = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("No boats"),
+                size: wgpu::Extent3d::default(),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let no_window = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("No boat window"),
+            size: 32,
+            usage: wgpu::BufferUsages::UNIFORM,
+            mapped_at_creation: false,
+        });
         let mip_targets = [
             Some(VISION_COLOR_FORMAT.into()),
             Some(VISION_LUMINANCE_FORMAT.into()),
         ];
         let first_mip = pipeline(
             "vision_downsample",
+            &input_layout,
             &mip_targets,
             &[("FIRST_VISION_MIP", 1.0)],
         );
-        let downsample = pipeline("vision_downsample", &mip_targets, &[]);
-        let upscale_luminance = pipeline(
-            "vision_upscale_luminance",
-            &[Some(VISION_LUMINANCE_FORMAT.into())],
+        let downsample = pipeline("vision_downsample", &input_layout, &mip_targets, &[]);
+        let finish = pipeline(
+            "vision_finish",
+            &finish_layout,
+            &[Some(output_format.into())],
             &[],
         );
-        let finish = pipeline("vision_finish", &[Some(output_format.into())], &[]);
         let unfiltered = pipeline(
             "vision_finish",
+            &finish_layout,
             &[Some(output_format.into())],
             &[("APPLY_ACUITY", 0.0)],
         );
+        let no_boats = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("No boats"),
+            layout: &boat_picture_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&no_boat),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: no_window.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&no_boat),
+                },
+            ],
+        });
         Self {
             input_layout,
+            finish_layout,
             state_layout,
             sampler,
             first_mip,
             downsample,
-            upscale_luminance,
             finish,
             unfiltered,
+            no_boats,
         }
     }
 
@@ -182,13 +238,15 @@ impl VisionPass {
         })
     }
 
+    /// Targets for a scene of `scene_size` shown on an output of `output_size`.
     pub fn targets(
         &self,
         device: &wgpu::Device,
-        output_size: (u32, u32),
         scene_size: (u32, u32),
+        output_size: (u32, u32),
     ) -> VisionTargets {
-        let levels = output_size.0.max(output_size.1).ilog2() + 1;
+        let blurred_size = ((output_size.0 / 2).max(1), (output_size.1 / 2).max(1));
+        let levels = blurred_size.0.max(blurred_size.1).ilog2() + 1;
         let texture = |label, (width, height), mip_level_count, format| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -207,15 +265,22 @@ impl VisionPass {
                 view_formats: &[],
             })
         };
-        let color = texture(
-            "Vision linear color",
-            output_size,
+        let color = texture("Vision linear color", scene_size, 1, VISION_COLOR_FORMAT);
+        let luminance = texture(
+            "Vision physical luminance",
+            scene_size,
+            1,
+            VISION_LUMINANCE_FORMAT,
+        );
+        let blurred_color = texture(
+            "Vision blurred color",
+            blurred_size,
             levels,
             VISION_COLOR_FORMAT,
         );
-        let luminance = texture(
-            "Vision physical luminance",
-            output_size,
+        let blurred_luminance = texture(
+            "Vision blurred luminance",
+            blurred_size,
             levels,
             VISION_LUMINANCE_FORMAT,
         );
@@ -230,103 +295,74 @@ impl VisionPass {
                 })
                 .collect::<Vec<_>>()
         };
-        let mip_color = mip_views(&color);
-        let mip_luminance = mip_views(&luminance);
-        let input = |color: &wgpu::TextureView, luminance: &wgpu::TextureView| {
+        let mip_color = mip_views(&blurred_color);
+        let mip_luminance = mip_views(&blurred_luminance);
+        let color_view = color.create_view(&Default::default());
+        let luminance_view = luminance.create_view(&Default::default());
+        let output_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Vision output size"),
+            contents: bytemuck::cast_slice(&[output_size.0 as f32, output_size.1 as f32]),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let all_color = blurred_color.create_view(&Default::default());
+        let all_luminance = blurred_luminance.create_view(&Default::default());
+        let input = |layout, [color, luminance]: [&wgpu::TextureView; 2], finish: bool| {
+            let entries = [
+                wgpu::BindingResource::TextureView(color),
+                wgpu::BindingResource::TextureView(luminance),
+                wgpu::BindingResource::Sampler(&self.sampler),
+                output_uniform.as_entire_binding(),
+                wgpu::BindingResource::TextureView(&all_color),
+                wgpu::BindingResource::TextureView(&all_luminance),
+            ];
+            let entries: Vec<_> = (0..)
+                .zip(entries)
+                .take(if finish { 6 } else { 4 })
+                .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
+                .collect();
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Vision image inputs"),
-                layout: &self.input_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(color),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(luminance),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                ],
+                layout,
+                entries: &entries,
             })
         };
-        let inputs = mip_color
-            .iter()
-            .zip(&mip_luminance)
-            .map(|(color, luminance)| input(color, luminance))
-            .collect();
-        let all = input(
-            &color.create_view(&Default::default()),
-            &luminance.create_view(&Default::default()),
-        );
-        let color_view = mip_color[0].clone();
-        let luminance_view = mip_luminance[0].clone();
-        let scene_luminance_view = if scene_size == output_size {
-            luminance_view.clone()
-        } else {
-            texture(
-                "Scaled physical luminance",
-                scene_size,
-                1,
-                VISION_LUMINANCE_FORMAT,
+        let scene = [&color_view, &luminance_view];
+        let inputs = std::iter::once(scene)
+            .chain(
+                mip_color
+                    .iter()
+                    .zip(&mip_luminance)
+                    .map(|(color, luminance)| [color, luminance]),
             )
-            .create_view(&Default::default())
-        };
-        let scene_luminance_input =
-            (scene_size != output_size).then(|| input(&color_view, &scene_luminance_view));
+            .take(mip_color.len())
+            .map(|source| input(&self.input_layout, source, false))
+            .collect();
+        let all = input(&self.finish_layout, scene, true);
         VisionTargets {
-            output_size,
             scene_size,
+            output_size,
             color,
             luminance,
             color_view,
             luminance_view,
-            scene_luminance_view,
+            blurred_color,
+            blurred_luminance,
             mip_color,
             mip_luminance,
             inputs,
             all,
-            scene_luminance_input,
         }
     }
 
-    pub fn upscale_luminance(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        state: &wgpu::BindGroup,
-        targets: &VisionTargets,
-    ) {
-        if let Some(input) = &targets.scene_luminance_input {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Upscale physical luminance"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &targets.luminance_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.upscale_luminance);
-            pass.set_bind_group(0, state, &[]);
-            pass.set_bind_group(1, input, &[]);
-            pass.draw(0..3, 0..1);
-        }
-    }
-
+    /// Shows the scene in `targets` with the `boats` of `BoatSprites::picture`
+    /// on `output`, which can be finer than the scene.
+    #[allow(clippy::too_many_arguments)]
     pub fn encode(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         state: &wgpu::BindGroup,
         targets: &VisionTargets,
+        boats: Option<&wgpu::BindGroup>,
         output: &wgpu::TextureView,
         acuity: bool,
         timestamps: Option<(&wgpu::QuerySet, Option<u32>, u32)>,
@@ -342,8 +378,9 @@ impl VisionPass {
                 },
             })
         };
+        let boats = boats.unwrap_or(&self.no_boats);
         let mut first = true;
-        for level in 1..if acuity { targets.mip_color.len() } else { 1 } {
+        for level in 0..if acuity { targets.mip_color.len() } else { 0 } {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Vision mip"),
                 color_attachments: &[
@@ -361,13 +398,14 @@ impl VisionPass {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(if level == 1 {
+            pass.set_pipeline(if first {
                 &self.first_mip
             } else {
                 &self.downsample
             });
             pass.set_bind_group(0, state, &[]);
-            pass.set_bind_group(1, &targets.inputs[level - 1], &[]);
+            pass.set_bind_group(1, &targets.inputs[level], &[]);
+            pass.set_bind_group(2, boats, &[]);
             pass.draw(0..3, 0..1);
             first = false;
         }
@@ -392,6 +430,7 @@ impl VisionPass {
         });
         pass.set_bind_group(0, state, &[]);
         pass.set_bind_group(1, &targets.all, &[]);
+        pass.set_bind_group(2, boats, &[]);
         pass.draw(0..3, 0..1);
     }
 }

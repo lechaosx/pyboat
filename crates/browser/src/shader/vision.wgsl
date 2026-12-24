@@ -4,10 +4,20 @@
 // supplies temporal sensitivity. The angular display assumption is shared
 // with adapting-field.wgsl.
 override APPLY_ACUITY: bool = true;
+// The first blurred level halves the output's pixels, not the scene's, which
+// can be coarser, so boats blur alike over any scene.
 override FIRST_VISION_MIP: bool = false;
+// The scene, or for the blurred levels after the first the one before.
 @group(1) @binding(0) var vision_color: texture_2d<f32>;
 @group(1) @binding(1) var vision_aux: texture_2d<f32>;
 @group(1) @binding(2) var vision_sampler: sampler;
+@group(1) @binding(3) var<uniform> output_size: vec2<f32>;
+@group(1) @binding(4) var blurred_color: texture_2d<f32>;
+@group(1) @binding(5) var blurred_aux: texture_2d<f32>;
+// The boats' picture over the window it covers, premultiplied by its coverage.
+@group(2) @binding(0) var boat_color: texture_2d<f32>;
+@group(2) @binding(1) var<uniform> boat_target: BoatTarget;
+@group(2) @binding(2) var boat_aux: texture_2d<f32>;
 struct VisionVertex { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> };
 @vertex fn vision_vertex(@builtin(vertex_index) index:u32)->VisionVertex {
  let uv=vec2<f32>(f32((index<<1u)&2u),f32(index&2u));
@@ -20,25 +30,73 @@ fn peak_response(color: vec3<f32>) -> f32 {
     return daylight_response(peak * SCENE_LUMINANCE_CD_M2);
 }
 
-fn mip_input(color: vec4<f32>) -> vec4<f32> {
-    if FIRST_VISION_MIP {
-        return vec4<f32>(color.rgb, peak_response(color.rgb));
+struct BoatTarget {
+    clip_scale_offset: vec4<f32>,
+    origin_and_size_px: vec4<f32>,
+};
+
+// The boats' light and its luminance, each premultiplied by the coverage in
+// `color.a`.
+struct BoatLight {
+    color: vec4<f32>,
+    auxiliary: vec4<f32>,
+};
+
+fn boats_at(uv: vec2<f32>) -> BoatLight {
+    let window = boat_target.origin_and_size_px;
+    if window.z == 0.0 {
+        return BoatLight(vec4<f32>(0.0), vec4<f32>(0.0));
     }
-    return color;
+    let window_uv = uv * boat_target.clip_scale_offset.xy - window.xy / window.zw;
+    if any(window_uv <= vec2<f32>(0.0)) || any(window_uv >= vec2<f32>(1.0)) {
+        return BoatLight(vec4<f32>(0.0), vec4<f32>(0.0));
+    }
+    return BoatLight(
+        textureSampleLevel(boat_color, vision_sampler, window_uv, 0.0),
+        vec4<f32>(textureSampleLevel(boat_aux, vision_sampler, window_uv, 0.0).rg, 0.0, 0.0),
+    );
+}
+
+fn boats_at_pixel(position: vec2<f32>) -> BoatLight {
+    let cell = vec2<i32>(floor(position - boat_target.origin_and_size_px.xy));
+    if any(cell < vec2<i32>(0)) || any(cell >= vec2<i32>(textureDimensions(boat_color))) {
+        return BoatLight(vec4<f32>(0.0), vec4<f32>(0.0));
+    }
+    return BoatLight(
+        textureLoad(boat_color, cell, 0),
+        vec4<f32>(textureLoad(boat_aux, cell, 0).rg, 0.0, 0.0),
+    );
+}
+
+// Adds a share `weight` of the colour and response at `uv` to `sum`'s colour,
+// and of the boats' part of its luminance to `sum`'s other half.
+fn add_mip_tap(sum: ptr<function, VisionMip>, coverage: ptr<function, f32>, color: vec4<f32>, uv: vec2<f32>, weight: f32) {
+    if FIRST_VISION_MIP {
+        let boats = boats_at(uv);
+        let mixed = color.rgb * (1.0 - boats.color.a) + boats.color.rgb;
+        (*sum).color += weight * vec4<f32>(mixed, peak_response(mixed));
+        (*sum).auxiliary += weight * boats.auxiliary;
+        *coverage += weight * boats.color.a;
+    } else {
+        (*sum).color += weight * color;
+    }
 }
 @fragment fn vision_downsample(input:VisionVertex)->VisionMip {
- let source=textureDimensions(vision_color);
+ var source=textureDimensions(vision_color);
+ if FIRST_VISION_MIP {source=vec2<u32>(output_size);}
+ var mip=VisionMip(vec4<f32>(0.0),vec4<f32>(0.0));
+ var coverage=0.0;
  if all(source%vec2<u32>(2u)==vec2<u32>(0u)) {
   // Bilinear taps at ±3/4 texel give a centered [1, 3, 3, 1]/8 kernel
   // along each axis. Overlap shares each detail between neighboring mip
   // cells, so its center can follow the source.
   let d=0.75/vec2<f32>(source);
-  let color=0.25*(
-   mip_input(textureSampleLevel(vision_color,vision_sampler,input.uv-d,0.0))+
-   mip_input(textureSampleLevel(vision_color,vision_sampler,input.uv+vec2<f32>(d.x,-d.y),0.0))+
-   mip_input(textureSampleLevel(vision_color,vision_sampler,input.uv+vec2<f32>(-d.x,d.y),0.0))+
-   mip_input(textureSampleLevel(vision_color,vision_sampler,input.uv+d,0.0)));
-  return VisionMip(color,textureSampleLevel(vision_aux,vision_sampler,input.uv,0.0));
+  for(var tap=0u;tap<4u;tap++) {
+   let uv=input.uv+d*(2.0*vec2<f32>(f32(tap&1u),f32(tap>>1u))-1.0);
+   add_mip_tap(&mip,&coverage,textureSampleLevel(vision_color,vision_sampler,uv,0.0),uv,0.25);
+  }
+  mip.auxiliary+=(1.0-coverage)*textureSampleLevel(vision_aux,vision_sampler,input.uv,0.0);
+  return mip;
  }
  // Odd mip extents require area weights; a center bilinear sample can
  // entirely miss a bright outer texel at a 3-to-1 reduction.
@@ -46,27 +104,27 @@ fn mip_input(color: vec4<f32>) -> vec4<f32> {
  let cell=vec2<u32>(input.position.xy);
  let low=vec2<f32>(cell)*vec2<f32>(source)/vec2<f32>(destination);
  let high=vec2<f32>(cell+1u)*vec2<f32>(source)/vec2<f32>(destination);
+ let area=(high.x-low.x)*(high.y-low.y);
  let origin=vec2<u32>(floor(low));
- var color=vec4<f32>(0.0);var auxiliary=vec4<f32>(0.0);
+ var auxiliary=vec4<f32>(0.0);
  for(var y=0u;y<3u;y++) {for(var x=0u;x<3u;x++) {
   let sample_cell=origin+vec2<u32>(x,y);
   let overlap=max(vec2<f32>(0.0),min(high,vec2<f32>(sample_cell+1u))-max(low,vec2<f32>(sample_cell)));
-  let weight=overlap.x*overlap.y;
+  let weight=overlap.x*overlap.y/area;
   if weight>0.0 {
-   color+=weight*mip_input(textureLoad(vision_color,sample_cell,0));
-   auxiliary+=weight*textureLoad(vision_aux,sample_cell,0);
+   let uv=(vec2<f32>(sample_cell)+0.5)/vec2<f32>(source);
+   add_mip_tap(&mip,&coverage,textureSampleLevel(vision_color,vision_sampler,uv,0.0),uv,weight);
+   auxiliary+=weight*textureSampleLevel(vision_aux,vision_sampler,uv,0.0);
   }
  }}
- let area=(high.x-low.x)*(high.y-low.y);
- return VisionMip(color/area,auxiliary/area);
+ mip.auxiliary+=(1.0-coverage)*auxiliary;
+ return mip;
 }
-fn sample_blurred_color(uv:vec2<f32>,level:f32)->vec4<f32> {
- if level==0.0 {
-  let color=textureSampleLevel(vision_color,vision_sampler,uv,0.0).rgb;
-  return vec4<f32>(color,peak_response(color));
- }
- let mip=min(u32(level),textureNumLevels(vision_color)-1u);
- let size=vec2<f32>(textureDimensions(vision_color,mip));
+// `sharp` is the picture at the pixel, which stands for level 0.
+fn sample_blurred_color(sharp:vec3<f32>,uv:vec2<f32>,level:f32)->vec4<f32> {
+ if level==0.0 {return vec4<f32>(sharp,peak_response(sharp));}
+ let mip=min(u32(level),textureNumLevels(blurred_color))-1u;
+ let size=vec2<f32>(textureDimensions(blurred_color,mip));
  let position=uv*size;
  let cell=floor(position);
  let t=position-cell;
@@ -76,14 +134,20 @@ fn sample_blurred_color(uv:vec2<f32>,level:f32)->vec4<f32> {
  let last=0.5*t*t;
  let a=(cell+0.5-first/(1.0-last))/size;
  let b=(cell+1.5)/size;
- let top=mix(textureSampleLevel(vision_color,vision_sampler,a,f32(mip)),
-  textureSampleLevel(vision_color,vision_sampler,vec2<f32>(b.x,a.y),f32(mip)),last.x);
- let bottom=mix(textureSampleLevel(vision_color,vision_sampler,vec2<f32>(a.x,b.y),f32(mip)),
-  textureSampleLevel(vision_color,vision_sampler,b,f32(mip)),last.x);
+ let top=mix(textureSampleLevel(blurred_color,vision_sampler,a,f32(mip)),
+  textureSampleLevel(blurred_color,vision_sampler,vec2<f32>(b.x,a.y),f32(mip)),last.x);
+ let bottom=mix(textureSampleLevel(blurred_color,vision_sampler,vec2<f32>(a.x,b.y),f32(mip)),
+  textureSampleLevel(blurred_color,vision_sampler,b,f32(mip)),last.x);
  return mix(top,bottom,last.y);
 }
-fn sample_rate_color(uv:vec2<f32>,rate:f32)->vec3<f32> {
- if rate<=1.0 {return textureSampleLevel(vision_color,vision_sampler,uv,0.0).rgb;}
+// The luminance over 2^`level` pixels; `sharp` as in `sample_blurred_color`.
+fn sample_blurred_luminance(sharp:vec2<f32>,uv:vec2<f32>,level:f32)->vec2<f32> {
+ if level==0.0 {return sharp;}
+ return textureSampleLevel(blurred_aux,vision_sampler,uv,level-1.0).rg;
+}
+// Pools over the pixels that `rate` spans.
+fn sample_rate_color(sharp:vec3<f32>,uv:vec2<f32>,rate:f32)->vec3<f32> {
+ if rate<=1.0 {return sharp;}
  let spacing=exp2(floor(log2(rate)));
  let variance=mix(select(0.25*spacing*spacing,0.0,spacing==1.0),spacing*spacing,rate/spacing-1.0);
  // Use the box pyramid's mean per-axis variance across pixel phases.
@@ -94,7 +158,7 @@ fn sample_rate_color(uv:vec2<f32>,rate:f32)->vec3<f32> {
  let low=select(0.5*squared_spacing-0.25,0.0,level==0.0);
  let high=2.0*squared_spacing-0.25;
  let blend=clamp((variance-low)/(high-low),0.0,1.0);
- let pooled=mix(sample_blurred_color(uv,level),sample_blurred_color(uv,level+1.0),blend);
+ let pooled=mix(sample_blurred_color(sharp,uv,level),sample_blurred_color(sharp,uv,level+1.0),blend);
  // Acuity pools a bounded receptor response before the virtual daylight
  // inverse. Pooling intensity after that inverse would let one saturated
  // source dominate an otherwise dark neighborhood. Linear RGB retains the
@@ -106,12 +170,14 @@ fn sample_rate_color(uv:vec2<f32>,rate:f32)->vec3<f32> {
  return pooled.rgb*min(1.0,inverse/peak);
 }
 @fragment fn vision_finish(input:VisionVertex)->@location(0) vec4<f32> {
- let size=vec2<f32>(textureDimensions(vision_color));
+ let size=output_size;
+ let boats=boats_at_pixel(input.position.xy);
+ let current=(1.0-boats.color.a)*textureSampleLevel(vision_aux,vision_sampler,input.uv,0.0).rg+boats.auxiliary.rg;
  let degree_pixels=size.y/VIEW_HEIGHT_DEGREES;
  let level=floor(log2(max(degree_pixels,1.0)));
  let blend=clamp(degree_pixels/exp2(level)-1.0,0.0,1.0);
- let pooled=mix(textureSampleLevel(vision_aux,vision_sampler,input.uv,level),
- textureSampleLevel(vision_aux,vision_sampler,input.uv,level+1.0),blend);
+ let pooled=mix(sample_blurred_luminance(current,input.uv,level),
+  sample_blurred_luminance(current,input.uv,level+1.0),blend);
  let luminance=pooled.r+32768.0*pooled.g;
  let acuity=17.25*atan(1.4*log(max(luminance,1e-30))/log(10.0)+0.35)+25.72;
  // The fit reaches zero below its measured range. Such a signal has no
@@ -124,10 +190,11 @@ fn sample_rate_color(uv:vec2<f32>,rate:f32)->vec3<f32> {
  var rate=largest_rate;
  if acuity>0.0 {rate=min(largest_rate,max(1.0,sqrt(2.0)*degree_pixels/acuity));}
  if !APPLY_ACUITY {rate=1.0;}
- let color=sample_rate_color(input.uv,rate);
+ let scene_color=textureSampleLevel(vision_color,vision_sampler,input.uv,0.0).rgb;
+ let sharp=(1.0-boats.color.a)*scene_color+boats.color.rgb;
+ let color=sample_rate_color(sharp,input.uv,rate);
  let css_height=scene.css_view_height_px;
  let css=vec2<f32>(css_height*size.x/size.y,css_height)*input.uv;
- let current=textureSampleLevel(vision_aux,vision_sampler,input.uv,0.0).rg;
  let current_luminance=current.r+32768.0*current.g;
  let adaptation=field_adaptation(css);
  // The monochrome grain uses a neutral, photopic-equivalent photon budget;
@@ -154,8 +221,4 @@ fn dithered_srgb(color:vec3<f32>,pixel:vec2<f32>)->vec3<f32> {
  let offset=sign(t)*(1.0-sqrt(1.0-abs(t)))/255.0;
  let encoded=select(1.055*pow(color,vec3<f32>(1.0/2.4))-0.055,12.92*color,color<=vec3<f32>(0.0031308));
  return encoded+offset*saturate(min(encoded,1.0-encoded)*255.0);
-}
-
-@fragment fn vision_upscale_luminance(input:VisionVertex)->@location(0) vec4<f32> {
- return textureSampleLevel(vision_aux,vision_sampler,input.uv,0.0);
 }

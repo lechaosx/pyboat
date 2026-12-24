@@ -101,7 +101,8 @@ pub use bed_light::{BedLightInput, BedLightMap, BedLightPass};
 pub use boat_shadows::{BoatShadowMaps, BoatShadowUniforms, boat_shadow_uniforms};
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 pub use boat_sprites::{
-    BoatSprites, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, surface_height_texture,
+    BoatSprites, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, boat_picture_layout,
+    surface_height_texture,
 };
 #[cfg(test)]
 mod diagnostics;
@@ -109,10 +110,6 @@ mod diagnostics;
 mod terrain_depth;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 pub use terrain_depth::TerrainDepth;
-#[cfg(any(target_arch = "wasm32", feature = "playground"))]
-mod upscale;
-#[cfg(any(target_arch = "wasm32", feature = "playground"))]
-pub use upscale::{UpscaleTargets, Upscaler};
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 mod wave_tiles;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
@@ -259,8 +256,6 @@ pub(crate) const WAVE_TILE_SHADER: &str =
     include_str!(concat!(env!("OUT_DIR"), "/wave-tiles.wgsl"));
 
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
-pub(crate) const UPSCALE_SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/upscale.wgsl"));
-
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 pub(crate) const ADAPTING_FIELD_BLUR_SHADER: &str =
     include_str!(concat!(env!("OUT_DIR"), "/adapting-field-blur.wgsl"));

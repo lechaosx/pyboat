@@ -44,13 +44,13 @@ use crate::{
     OCCLUDER_FIELD_LAYERS, OCCLUDER_FIELD_SHADER, OCCLUDER_FIELD_TEXELS,
     OCCLUDER_FIELD_TEXTURE_LAYERS, OCEAN_WAVE_BAND_ROTATION_ROWS, ResolutionController,
     SCENE_SHADER, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, SalvageRun, ScenePicture,
-    TerrainCache, TerrainCachePass, TerrainDepth, UpscaleTargets, Upscaler, ViewCloudMotion,
-    WAVE_GRID_LAYER, WaveTiles, append_reliable_server_message_chunk, baked_surface_sizes,
-    bounded_canvas_dimensions, cloud_noise_time_uniforms, disconnect_and_clear_pending_snapshot,
-    field_grids, gameplay_view_height_m, noise_time_uniform, ocean_wave_uniforms,
-    queue_latest_snapshot, requeue_failed_viewport, sample_view_cloud_state, scale_bar,
-    scene_render_size, seasonal_phase_factors, surface_height_texture, view_width_m,
-    visual_pixel_footprint_m, wave_tile_uniforms, webtransport_server_url, zoom_view_height_m,
+    TerrainCache, TerrainCachePass, TerrainDepth, ViewCloudMotion, WAVE_GRID_LAYER, WaveTiles,
+    append_reliable_server_message_chunk, baked_surface_sizes, bounded_canvas_dimensions,
+    cloud_noise_time_uniforms, disconnect_and_clear_pending_snapshot, field_grids,
+    gameplay_view_height_m, noise_time_uniform, ocean_wave_uniforms, queue_latest_snapshot,
+    requeue_failed_viewport, sample_view_cloud_state, scale_bar, scene_render_size,
+    seasonal_phase_factors, surface_height_texture, view_width_m, visual_pixel_footprint_m,
+    wave_tile_uniforms, webtransport_server_url, zoom_view_height_m,
 };
 
 #[wasm_bindgen(
@@ -214,12 +214,6 @@ pub fn playground_scene_render_size(
 ) -> Vec<u32> {
     let (width, height) = scene_render_size(output_width, output_height, render_scale);
     vec![width, height]
-}
-
-#[cfg(feature = "playground")]
-#[wasm_bindgen]
-pub fn upscale_shader_source() -> String {
-    crate::UPSCALE_SHADER.to_owned()
 }
 
 #[cfg(feature = "playground")]
@@ -1764,8 +1758,6 @@ struct Renderer {
     /// then evaluates directly.
     bake_memory_bytes: Option<u64>,
     pending_baked_surface: Option<PendingBakedSurface>,
-    upscaler: Upscaler,
-    upscale_targets: Option<UpscaleTargets>,
     vision: crate::VisionPass,
     vision_targets: Option<crate::VisionTargets>,
     vision_state: wgpu::BindGroup,
@@ -2303,7 +2295,6 @@ impl Renderer {
             scene_render_size(width, height, graphics.render_scale),
             graphics.detail.caustics,
         );
-        let upscaler = Upscaler::new(&device, crate::VISION_COLOR_FORMAT);
         let vision = crate::VisionPass::new(&device, config.format);
         // Pictures decode on this thread, so they come after what the browser can
         // build meanwhile.
@@ -2379,11 +2370,9 @@ impl Renderer {
             pending_baked_surface: None,
             baked_surface_pass,
             baked_surface_input,
-            upscaler,
             vision,
             vision_state,
             vision_targets: None,
-            upscale_targets: None,
             terminal_error,
             cloud_motion: ViewCloudMotion::default(),
             cloth: ClothPresentation::default(),
@@ -2781,30 +2770,17 @@ impl Renderer {
                 |pass| self.draw_scene(pass, &field_grids, ScenePicture::AdaptingField),
             );
         }
-        if let Some(targets) = self.upscale_targets.take_if(|targets| {
-            !upscaled || (targets.scene_size, targets.output_size) != (scene_size, output_size)
-        }) {
-            targets.destroy();
-        }
-        if upscaled && self.upscale_targets.is_none() {
-            self.upscale_targets = Some(self.upscaler.targets(
-                &self.device,
-                scene_size,
-                output_size,
-                crate::VISION_COLOR_FORMAT,
-            ));
-        }
         let scene_pass_size = if upscaled { scene_size } else { output_size };
         if let Some(targets) = self.vision_targets.take_if(|targets| {
-            (targets.output_size, targets.scene_size) != (output_size, scene_pass_size)
+            (targets.scene_size, targets.output_size) != (scene_pass_size, output_size)
         }) {
             targets.destroy();
         }
         if self.vision_targets.is_none() {
             self.vision_targets = Some(self.vision.targets(
                 &self.device,
-                output_size,
                 scene_pass_size,
+                output_size,
             ));
         }
         let vision = self.vision_targets.as_ref().unwrap();
@@ -2822,37 +2798,23 @@ impl Renderer {
             b: 0.15,
             a: 1.0,
         });
-        if let Some(targets) = &self.upscale_targets {
-            self.encode_scene_pass(
-                &mut encoder,
-                &targets.scene_view,
-                &vision.scene_luminance_view,
-                clear,
-                valid_world.then_some(&field_grids),
-            );
-            self.upscaler
-                .encode(&mut encoder, targets, &vision.color_view, None);
-            self.vision
-                .upscale_luminance(&mut encoder, &self.vision_state, vision);
-        } else {
-            self.encode_scene_pass(
-                &mut encoder,
-                &vision.color_view,
-                &vision.luminance_view,
-                clear,
-                valid_world.then_some(&field_grids),
-            );
-        }
-        // Boats draw at backing resolution over the finished view, so a reduced
-        // scene scale never loses them. They hide behind the scene's surface
+        self.encode_scene_pass(
+            &mut encoder,
+            &vision.color_view,
+            &vision.luminance_view,
+            clear,
+            valid_world.then_some(&field_grids),
+        );
+        // Boats draw at backing resolution into their own picture, which the
+        // eye's pass lays over the scene, so a reduced scene scale never loses
+        // them. They hide behind the scene's surface
         // height at its resolution, so their occlusion edge moves by up to a
         // scene texel and still follows the land drawn there.
         self.boat_sprites.encode(
             &self.device,
             &self.queue,
             &mut encoder,
-            &vision.color_view,
-            Some(&vision.luminance_view),
+            None,
             output_size,
             &self.scene_bind_group,
             &self.surface_height.1,
@@ -2867,8 +2829,15 @@ impl Renderer {
             world_time_seconds,
         );
         if valid_world {
-            self.vision
-                .encode(&mut encoder, &self.vision_state, vision, &view, true, None);
+            self.vision.encode(
+                &mut encoder,
+                &self.vision_state,
+                vision,
+                self.boat_sprites.picture(),
+                &view,
+                true,
+                None,
+            );
         } else {
             encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Loading view"),
