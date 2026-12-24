@@ -3489,13 +3489,13 @@ fn cross_isobar_turning(latitude_rad: f32) -> (f32, f32, f32) {
     // this latitude for the Earth system each pressure band stands for under
     // the world's 1:625 reduction. The upper wind turns alike, though the
     // frictionless air aloft would be nearly geostrophic.
-    let coriolis_per_s = 2.0 * EARTH_ROTATION_RATE_RAD_S * latitude_rad.sin();
+    let coriolis_per_s = 2.0 * EARTH_ROTATION_RATE_RAD_S * libm::sinf(latitude_rad);
     let friction_per_s = BOUNDARY_LAYER_FRICTION_VELOCITY_M_S / BOUNDARY_LAYER_DEPTH_M;
     let turning_rate_per_s = libm::hypotf(coriolis_per_s, friction_per_s);
     (
         friction_per_s / turning_rate_per_s,
         coriolis_per_s / turning_rate_per_s,
-        friction_per_s * 2.0 * EARTH_ROTATION_RATE_RAD_S * latitude_rad.cos()
+        friction_per_s * 2.0 * EARTH_ROTATION_RATE_RAD_S * libm::cosf(latitude_rad)
             / (turning_rate_per_s * turning_rate_per_s),
     )
 }
