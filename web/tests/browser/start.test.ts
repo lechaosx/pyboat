@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { after, before, test, type TestContext } from "node:test";
 import { chromium, type Browser, type Page, type Route } from "playwright-core";
 import { createServer, type ViteDevServer } from "vite";
+import { trials, type Trial } from "../../src/trials.ts";
 
 let browser: Browser;
 let site: ViteDevServer;
@@ -827,4 +828,29 @@ test("the screen's own frame rate is offered where the screen is faster than 60 
     assert.equal(await page.locator("input[name=fps]:checked").inputValue(), search ? "0" : "60");
     await page.getByText(search ? "keeps the window’s size" : "lowers the resolution").waitFor();
   }
+});
+
+// Any trial will do, so this outlives each of them.
+const [anyTrial] = Object.entries<Trial>(trials);
+test("a trial from a link stays on the device until Settings turns it off", { skip: !anyTrial }, async (t) => {
+  const [key, { name }] = anyTrial!;
+  const page = await openPage(t);
+  const box = page.getByRole("checkbox", { name, exact: true });
+  const isOn = async () => {
+    await page.getByRole("button", { name: "Settings" }).click();
+    return box.isChecked();
+  };
+  assert.equal(await isOn(), false);
+  // The engine can't read this parameter once its colons are encoded.
+  const others = "?webtransportCertificateHash=d7:3a";
+  await page.goto(new URL(`/${others}&trial=${key}`, page.url()).href);
+  assert.equal(new URL(page.url()).search, others);
+  assert.equal(await isOn(), true);
+  await page.goto(new URL("/", page.url()).href);
+  assert.equal(await isOn(), true);
+  await box.uncheck();
+  await Promise.all([page.waitForEvent("load"), page.getByRole("button", { name: "Reload to apply" }).click()]);
+  assert.equal(await isOn(), false);
+  await page.reload();
+  assert.equal(await isOn(), false);
 });

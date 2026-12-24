@@ -3,6 +3,7 @@ import "./style.css";
 import { SailingAudio } from "./audio";
 import { reloadIfOutdated } from "./freshness";
 import { direct, GamepadPresses, press as pressFocused } from "./gamepad";
+import "./trial-choice";
 import engineUrl from "../../crates/browser/pkg-production/browser_bg.wasm?url";
 
 declare const ENGINE_BYTES: number;
