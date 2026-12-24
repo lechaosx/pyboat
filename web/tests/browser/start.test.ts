@@ -29,10 +29,10 @@ after(async () => {
   await site?.close();
 });
 
-async function loadPage(page: Page, timeout = 30_000): Promise<void> {
+async function loadPage(page: Page, timeout = 30_000, search = ""): Promise<void> {
   // Not every machine has the WebGPU that the page asks for first.
   await page.addInitScript(() => { Object.defineProperty(navigator, "gpu", { value: {} }); });
-  await page.goto(site.resolvedUrls!.local[0]!, { timeout });
+  await page.goto(site.resolvedUrls!.local[0]! + search, { timeout });
 }
 async function openPage(t: TestContext, beside?: Page, prepare?: () => void): Promise<Page> {
   const context = beside?.context() ?? await browser.newContext();
@@ -592,6 +592,7 @@ test("Set sail pressed while a salvage run loads doesn't join the match after it
   await answer(page, "ready");
   assert.deepEqual(await calls(page), ["salvage", "reconnect"]);
 });
+
 /** Lets a test see the page's sound outputs. */
 const listen = (): void => {
   window.sounds = [];
@@ -714,4 +715,83 @@ test("where a gamepad's button doesn't count as a press, the settings say why it
   await why.waitFor();
   await page.keyboard.press("Shift");
   await why.waitFor({ state: "hidden" });
+});
+
+test("the resolutions a player can choose all draw differently on their screen", async (t) => {
+  for (const [deviceScaleFactor, chosen, offered, checked] of [
+    [1, "window", ["auto", "half", "full"], "full"],
+    [1.5, "half", ["auto", "half", "window", "full"], "half"],
+    [2, "half", ["auto", "window", "full"], "window"],
+  ] as const) {
+    const context = await browser.newContext({ deviceScaleFactor });
+    t.after(() => context.close());
+    const page = await context.newPage();
+    await loadPage(page, undefined, `?resolution=${chosen}`);
+    await startEngine(page);
+    await answer(page, "ready");
+    await page.getByRole("button", { name: "Settings" }).click();
+    const resolutions = page.locator("input[name=resolution]");
+    const shown = await resolutions.evaluateAll((inputs) => (inputs as HTMLInputElement[]).filter((input) => input.checkVisibility()).map((input) => input.value));
+    assert.deepEqual(shown, offered);
+    await resolutions.first().focus();
+    const reached: string[] = [];
+    for (const _ of offered) {
+      reached.push(await page.evaluate(() => (document.activeElement as HTMLInputElement).value));
+      await press(page, "Right");
+    }
+    assert.deepEqual(reached, offered, "a gamepad's steps");
+    assert.equal(await page.locator("input[name=resolution]:checked").inputValue(), checked);
+  }
+});
+
+test("the preset may improve on the home screen but never once a player sails", async (t) => {
+  for (const start of ["Set sail", "Salvage run"]) {
+    const page = await openPage(t);
+    await startEngine(page);
+    await answer(page, "ready");
+    await page.waitForFunction(() => window.engine.raises > 0);
+    const raisesAfter = await page.getByRole("button", { name: start }).evaluate(async (button: HTMLElement) => {
+      button.click();
+      const before = window.engine.raises;
+      for (let frame = 0; frame < 3; frame += 1) await new Promise(requestAnimationFrame);
+      return window.engine.raises - before;
+    });
+    assert.equal(raisesAfter, 0, start);
+  }
+});
+
+test("a graphics choice that is already shown is kept once pressed", async (t) => {
+  const page = await openPage(t);
+  await startEngine(page);
+  await answer(page, "ready");
+  await page.getByRole("button", { name: "Settings" }).click();
+  const saved = () => page.evaluate(() => Object.values(localStorage).join());
+  assert.doesNotMatch(await saved(), /quality/);
+  await page.getByRole("radio", { name: "Balanced" }).click();
+  assert.match(await saved(), /quality=medium/);
+});
+
+test("the screen's own frame rate is offered where the screen is faster than 60 Hz", async (t) => {
+  for (const [refreshMs, search, offered] of [
+    [1000 / 60, "", ["30", "60"]],
+    [1000 / 60, "?fps=0", ["30", "60", "0"]],
+    [1000 / 144, "", ["30", "60", "0"]],
+  ] as const) {
+    const context = await browser.newContext();
+    t.after(() => context.close());
+    const page = await context.newPage();
+    await page.addInitScript((refreshMs) => {
+      let timeMs = 0;
+      window.requestAnimationFrame = (draw) => window.setTimeout(() => draw(timeMs += refreshMs), 1);
+    }, refreshMs);
+    await loadPage(page, undefined, search);
+    await startEngine(page);
+    await answer(page, "ready");
+    await page.waitForFunction(() => window.engine.raises > 60);
+    await page.getByRole("button", { name: "Settings" }).click();
+    const shown = await page.locator("input[name=fps]").evaluateAll((inputs) => (inputs as HTMLInputElement[]).filter((input) => input.checkVisibility()).map((input) => input.value));
+    assert.deepEqual(shown, offered, `${refreshMs} ms ${search}`);
+    assert.equal(await page.locator("input[name=fps]:checked").inputValue(), search ? "0" : "60");
+    await page.getByText(search ? "keeps the window’s size" : "lowers the resolution").waitFor();
+  }
 });

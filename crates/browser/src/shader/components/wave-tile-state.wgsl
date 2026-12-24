@@ -18,7 +18,8 @@ struct WaveTileLayer {
     // across the wind.
     tile: vec4<f32>,
     // The share of the slope the random tiling blends, then 1 on the layer
-    // whose single and blended reads the forced evaluation both takes.
+    // whose single and blended reads the forced evaluation both takes, then
+    // the share of its amplitude the layer is drawn at while a zoom fades it.
     blend: vec4<f32>,
 };
 

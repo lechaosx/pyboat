@@ -27,13 +27,17 @@ export class BrowserGame {
   run?: number[];
   start_salvage() { this.calls.push("salvage"); this.run = [300, 0, 0]; this.state = "loading"; }
   salvage_state() { return this.run; }
-  graphics_settings() { return "quality=medium&waves=medium&caustics=soft&renderScale=&pixelRatio=2&fps=60&autoResolution=0&effectiveRenderScale=1"; }
+  graphics_settings() { return `quality=medium&resolution=${new URLSearchParams(location.search).get("resolution") ?? "auto"}&fps=${new URLSearchParams(location.search).get("fps") ?? 60}`; }
+  drawn_resolution() { return [1280, 720]; }
   presented_frames() { return performance.now() / 17; }
   scale_bar_width_px() { return 96; }
   scale_bar_label() { return "4 m"; }
   rudder_angle_rad() { return 0; }
   set_player_input() {}
   set_graphics_settings() {}
+  /** How often the page let the engine start with a better preset. */
+  raises = 0;
+  raise_default_quality() { this.raises += 1; return false; }
   release_controls() {}
   frame() {}
   sound_scene() { return new Float32Array(51); }

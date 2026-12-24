@@ -457,32 +457,19 @@ legend, .sound-controls h3, #gamepad-settings h3 {
   color: var(--brass);
   font-size: 1rem;
   font-weight: 600;
+  padding: 0;
   margin-bottom: 1.1rem;
 }
 fieldset:disabled {
   opacity: .55;
 }
-#graphics-form select, #graphics-form input[type="number"] {
-  width: 100%;
-  background: #0a1824;
-  font-size: .9rem;
-}
-.setting-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 9.5rem);
-  gap: 1rem;
-  align-items: center;
-}
-#graphics-form label, .sound-controls label, #gamepad-settings label {
+#graphics-form label, .setting > span, .sound-controls label, #gamepad-settings label {
   font-size: .9rem;
   font-weight: 500;
 }
 #settings .hint {
   font-size: .78rem;
   line-height: 1.5;
-}
-.setting-row .hint {
-  margin-top: .3rem;
 }
 /* The settings' controls. Each is a native input, so mouse, thumb, keyboard and
    screen reader work without help.
@@ -562,7 +549,7 @@ fieldset:disabled {
   margin-left: 0;
   border-radius: .45rem 0 0 .45rem;
 }
-.choices label:last-of-type {
+.choices label:not(:has(~ :not([hidden]))) {
   border-radius: 0 .45rem .45rem 0;
 }
 .choices input {
@@ -669,43 +656,12 @@ fieldset:disabled {
   margin-top: .6rem;
   font-size: .9rem;
 }
-.setting-options {
-  border-block: 1px solid var(--line);
-}
-.setting-options summary {
-  padding: 1rem 0;
-  font-size: .85rem;
-  font-weight: 500;
-  cursor: pointer;
-  min-height: 2.8rem;
-}
-.setting-options summary::marker {
-  color: var(--brass);
-}
-.setting-fields {
-  display: grid;
-  gap: 1.3rem;
-  padding: .3rem 0 1.3rem;
-}
 small, .hint {
   color: var(--muted);
   font-size: .66rem;
   line-height: 1.5;
 }
-.checkbox {
-  display: flex;
-  gap: .8rem;
-  align-items: center;
-  min-height: 2.8rem;
-  cursor: pointer;
-}
-.checkbox input {
-  width: 1.15rem;
-  height: 1.15rem;
-  margin: 0;
-  flex: none;
-}
-:is(.checkbox, .switch) .hint {
+.switch .hint {
   display: block;
   margin-top: .25rem;
   font-weight: 400;

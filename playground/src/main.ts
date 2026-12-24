@@ -124,8 +124,7 @@ const defaults: State = {
   worldTimeScale: 1,
   worldTimeSeconds: 37,
   ...detailPresets.high,
-  renderScale: 1,
-  autoResolution: false,
+  resolution: "full",
   fps: 0,
   diagnostic: "scene",
   check: "none",
@@ -565,6 +564,7 @@ let renderDue = true;
 let lastCompletionAt = 0;
 let resolutionController: PlaygroundResolutionController | undefined;
 let automaticRenderScale: number | undefined;
+let benchRenderScale: number | undefined;
 let sceneSize: Uint32Array = new Uint32Array([1, 1]);
 function frameRateCap(): number | undefined {
   return state.fps > 0 ? state.fps : undefined;
@@ -1073,7 +1073,7 @@ function updateUniforms(
   sceneSize = playground_scene_render_size(
     previewCanvas.width,
     previewCanvas.height,
-    visionPipelines.has(renderResourcesForFrame().pipeline) ? automaticRenderScale ?? state.renderScale : 1,
+    visionPipelines.has(renderResourcesForFrame().pipeline) ? benchRenderScale ?? automaticRenderScale ?? (state.resolution === "half" ? 0.5 : 1) : 1,
   );
   const [worldTick, worldTickFraction] = splitTick(worldTimeSeconds);
   const seed = parsedSeed();
@@ -1287,8 +1287,8 @@ function advanceFrame(now: number): void {
   if (canvasHdr !== Boolean(renderResources.hdr)) {
     configureCanvas(Boolean(renderResources.hdr));
   }
-  if (state.autoResolution) {
-    resolutionController ??= new PlaygroundResolutionController(state.renderScale);
+  if (state.resolution === "auto" && state.fps > 0) {
+    resolutionController ??= new PlaygroundResolutionController();
   } else if (resolutionController) {
     resolutionController.free();
     resolutionController = undefined;
@@ -1600,18 +1600,10 @@ function renderFrame(): Promise<void> {
   return device.queue.onSubmittedWorkDone().then(() => {
     const completedAt = performance.now();
     // Work queued behind the previous frame starts when that frame completes.
-    // Browsers can report several completions in one task; the later ones then
-    // measure nothing and are skipped.
-    const queued = submittedAt < lastCompletionAt;
     const startedAt = Math.max(submittedAt, lastCompletionAt);
     lastCompletionAt = completedAt;
-    if (queued && completedAt - startedAt < 1) return;
     if (controller && controller === resolutionController) {
-      automaticRenderScale = controller.record_frame(
-        completedAt - startedAt,
-        frameRateCap(),
-        state.renderScale,
-      );
+      automaticRenderScale = controller.record_frame(completedAt - startedAt, state.fps);
     }
   });
 }
@@ -1936,9 +1928,9 @@ async function runBench(settings: NonNullable<typeof bench>): Promise<void> {
       cameraHeightM: production_camera_height_m(),
       fieldOfViewDegrees: droneFieldOfViewDegrees(scenario.viewHeightM, production_camera_height_m()),
       worldTimeSeconds: scenario.worldTimeSeconds,
-      renderScale: scenario.renderScale ?? 1,
       ...detailPresets[scenario.quality ?? "high"],
     });
+    benchRenderScale = scenario.renderScale ?? 1;
     await matchScenePipelinesToState();
     if (scenePipelinesVariant !== scenePipelineVariant()) {
       throw new Error(`${scenario.id}: ${variantCompilationStatus}`);

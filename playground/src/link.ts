@@ -9,12 +9,13 @@ export type Level = typeof levels[number];
 export const causticsLevels: readonly Caustics[] = ["off", "soft", "detailed"];
 export type Detail = { waves: Level; caustics: Caustics };
 
+export const resolutions = ["auto", "half", "full"] as const;
+
 export const checks = ["none", "grids", "coverage"] as const;
 
 /** How the picture is drawn, whatever it shows. */
 export type Look = Detail & {
-  renderScale: number;
-  autoResolution: boolean;
+  resolution: typeof resolutions[number];
   fps: number;
   diagnostic: DiagnosticSelection;
   check: typeof checks[number];
@@ -46,17 +47,16 @@ export function presetOf(detail: Detail, details: DetailPresets): Level | undefi
 }
 
 const lookNames: Record<Exclude<keyof Look, keyof Detail>, string> = {
-  renderScale: "resolution",
-  autoResolution: "lower resolution when slow",
-  fps: "frame limit",
+  resolution: "resolution",
+  fps: "frame rate",
   diagnostic: "map",
   check: "renderer check",
 };
 const detailNames: Record<keyof Detail, string> = { waves: "waves", caustics: "caustics" };
 
 export function lookOf(scene: Look): Look {
-  const { waves, caustics, renderScale, autoResolution, fps, diagnostic, check } = scene;
-  return { waves, caustics, renderScale, autoResolution, fps, diagnostic, check };
+  const { waves, caustics, resolution, fps, diagnostic, check } = scene;
+  return { waves, caustics, resolution, fps, diagnostic, check };
 }
 
 /** What two looks differ in, in the words of the controls. */
@@ -82,10 +82,9 @@ export function sceneQuery(scene: Scene, defaults: Scene, details: DetailPresets
   const quality = presetOf(scene, details);
   if (quality) query.set("quality", quality);
   else for (const key of ["waves", "caustics"] as const) query.set(key, scene[key]);
-  for (const key of ["clock", "renderScale", "fps", "diagnostic", "check"] as const) {
+  for (const key of ["clock", "resolution", "fps", "diagnostic", "check"] as const) {
     if (scene[key] !== defaults[key]) query.set(key, String(scene[key]));
   }
-  if (scene.autoResolution) query.set("autoResolution", "1");
   if (scene.boat) {
     query.set("boat", scene.boat.shape);
     query.set("sailor", sailorId(scene.boat.shape, scene.boat.sailor));
@@ -125,9 +124,8 @@ export function sceneFromQuery(search: string, defaults: Scene, details: DetailP
     clock: number("clock", defaults.clock, 0, 100_000),
     waves: choice("waves", levels, detail.waves),
     caustics: choice("caustics", causticsLevels, detail.caustics),
-    renderScale: number("renderScale", defaults.renderScale, 0.5, 1),
-    autoResolution: query.get("autoResolution") === "1",
-    fps: number("fps", defaults.fps, 0, 1000),
+    resolution: choice("resolution", resolutions, defaults.resolution),
+    fps: number("fps", defaults.fps, 0, 60),
     diagnostic: choice("diagnostic", Object.keys(mapShaders) as DiagnosticSelection[], defaults.diagnostic),
     check: choice("check", checks, defaults.check),
     ...(boat && { boat }),

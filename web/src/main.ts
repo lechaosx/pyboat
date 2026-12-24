@@ -31,10 +31,8 @@ const copyLinkButton = document.querySelector<HTMLButtonElement>("#copy-link")!;
 const fps = document.querySelector<HTMLElement>("#fps")!;
 const graphicsForm = document.querySelector<HTMLFormElement>("#graphics-form")!;
 const graphicsNote = document.querySelector<HTMLElement>("#graphics-note")!;
-const graphicsResolution = document.querySelector<HTMLElement>("#graphics-resolution")!;
-const graphicsCustom = document.querySelector<HTMLOptionElement>("#graphics-quality option[value=custom]")!;
-// The fine settings that the Visual detail preset sets.
-const graphicsDetail = ["waves", "caustics"];
+const graphicsDrawn = document.querySelector<HTMLOutputElement>("#graphics-drawn")!;
+const graphicsSettings = ["quality", "resolution", "fps"];
 const course = document.querySelector<HTMLElement>("#course")!;
 const watch = document.querySelector<HTMLElement>("#watch")!;
 const watched = document.querySelector<HTMLButtonElement>("#watched")!;
@@ -412,8 +410,10 @@ try {
   document.querySelector<HTMLFieldSetElement>("#graphics-controls")!.disabled = false;
   let previousTimeMs = performance.now();
   let lastPresentedFrames = game.presented_frames();
+  let quickFrames = 0;
   let fpsStart: { timeMs: number; frames: number } | undefined;
-  let nextGraphicsUpdateMs = 0;
+  let sailed = false;
+  let shownPixelRatio = 0;
   let currentState = "";
   atSea = () => currentState === "joining" || playing() || currentState === "salvaged";
   const playing = (): boolean => currentState === "playing" || currentState === "salvaging";
@@ -462,54 +462,39 @@ try {
 
   function updateGraphicsForm(): void {
     const values = new URLSearchParams(game.graphics_settings());
-    for (const control of graphicsForm.elements) {
-      if (!(control instanceof HTMLInputElement || control instanceof HTMLSelectElement)) continue;
-      const value = values.get(control.name);
-      if (value === null) continue;
-      if (control instanceof HTMLInputElement && control.type === "checkbox") control.checked = value === "1";
-      else {
-        if (control instanceof HTMLSelectElement && ![...control.options].some(option => option.value === value)) {
-          const label = control.name === "fps" ? `${value} FPS · custom` : `${Math.round(Number(value) * 100)}% · custom`;
-          control.add(new Option(label, value));
-        }
-        control.value = value;
-      }
-    }
-    graphicsCustom.hidden = values.get("quality") !== "custom";
-    updateGraphicsResolution(values);
-  }
-  function updateGraphicsResolution(values: URLSearchParams): void {
-    graphicsResolution.textContent = `Current scene resolution is ${Math.round(Number(values.get("effectiveRenderScale")) * 100)}% of output. Boats render at full output resolution.`;
+    shownPixelRatio = devicePixelRatio;
+    // Where two resolutions draw the same on this screen, one button stands for both.
+    const [twin, shown] = shownPixelRatio <= 1 ? ["window", "full"] : shownPixelRatio === 2 ? ["half", "window"] : [];
+    if (values.get("resolution") === twin) values.set("resolution", shown!);
+    for (const input of document.querySelectorAll<HTMLInputElement>("input[name=resolution]")) input.disabled = input.parentElement!.hidden = input.value === twin;
+    const screenRate = graphicsForm.querySelector<HTMLInputElement>("input[name=fps][value='0']")!;
+    document.querySelector("#graphics-automatic")!.textContent = values.get("fps") === "0" ? "keeps the window’s size at the screen’s frame rate" : "lowers the resolution to hold the frame rate";
+    screenRate.disabled = screenRate.parentElement!.hidden = quickFrames < 30 && values.get("fps") !== "0";
+    for (const name of graphicsSettings) (graphicsForm.elements.namedItem(name) as RadioNodeList).value = values.get(name)!;
   }
   function applyGraphics(): void {
     game.set_graphics_settings(savedGraphics.toString(), graphicsOverrides.toString());
     try {
       if (savedGraphics.size) localStorage.setItem(graphicsStorageKey, savedGraphics.toString());
       else localStorage.removeItem(graphicsStorageKey);
-      const overridden = [...graphicsForm.elements].some(control => (control instanceof HTMLInputElement || control instanceof HTMLSelectElement) && new URLSearchParams(location.search).has(control.name));
+      const overridden = graphicsSettings.some(name => new URLSearchParams(location.search).has(name));
       graphicsNote.textContent = `Saved on this device.${overridden ? " URL options apply again on reload." : ""}`;
     } catch { graphicsNote.textContent = "Applied for this visit. Device storage is unavailable."; }
     updateGraphicsForm();
   }
   updateGraphicsForm();
   graphicsForm.addEventListener("submit", event => event.preventDefault());
-  graphicsForm.addEventListener("change", event => {
-    const control = event.target;
-    if (!(control instanceof HTMLInputElement || control instanceof HTMLSelectElement) || !graphicsForm.reportValidity()) return;
-    const value = control instanceof HTMLInputElement ? control.type === "checkbox" ? (control.checked ? "1" : "0") : control.valueAsNumber.toString().replace("e+", "e") : control.value;
-    graphicsOverrides.delete(control.name);
-    // A preset replaces the fine settings; a fine setting replaces the preset
-    // with every fine setting as shown.
-    const replaced = control.name === "quality" ? graphicsDetail : graphicsDetail.includes(control.name) ? ["quality"] : [];
-    for (const name of replaced) { savedGraphics.delete(name); graphicsOverrides.delete(name); }
-    if (replaced.includes("quality")) {
-      for (const name of graphicsDetail) savedGraphics.set(name, (graphicsForm.elements.namedItem(name) as HTMLSelectElement).value);
-    }
-    if (value === "") savedGraphics.delete(control.name); else savedGraphics.set(control.name, value);
+  // A click also comes from the keyboard and a gamepad, and unlike a change from
+  // the choice already shown, which must then stay the player's own.
+  graphicsForm.addEventListener("click", ({ target }) => {
+    if (!(target instanceof HTMLInputElement)) return;
+    const { name, value } = target;
+    graphicsOverrides.delete(name);
+    savedGraphics.set(name, value);
     applyGraphics();
   });
   document.querySelector("#graphics-reset")!.addEventListener("click", () => {
-    for (const control of graphicsForm.elements) if (control instanceof HTMLInputElement || control instanceof HTMLSelectElement) graphicsOverrides.delete(control.name);
+    for (const name of graphicsSettings) graphicsOverrides.delete(name);
     savedGraphics = new URLSearchParams(); applyGraphics();
   });
 
@@ -641,6 +626,7 @@ try {
   function startSalvage(): void {
     clearInput();
     takeBackPress();
+    sailed = true;
     game.start_salvage(Math.random(), Number(new URLSearchParams(location.search).get("view")) || 40);
     updateSession();
   }
@@ -797,6 +783,12 @@ try {
     if (pageEnded) return;
     const elapsedSeconds = (timeMs - previousTimeMs) / 1000;
     previousTimeMs = timeMs;
+    // Quick frames in a row prove a display faster than 60 Hz. Slow ones prove
+    // nothing, because browsers call less often while the graphics chip is busy.
+    if (quickFrames < 30) {
+      quickFrames = elapsedSeconds < .014 ? quickFrames + 1 : 0;
+      if (quickFrames === 30) updateGraphicsForm();
+    }
     try {
       const [worldX, worldY] = worldSteering(inputEnabled() && stickActs() ? stick() : undefined, pointer?.vector ?? [0, 0]);
       const forward = keys.axis("KeyW", "KeyS"), turn = keys.axis("KeyA", "KeyD");
@@ -807,14 +799,17 @@ try {
       updateSession();
       if (currentState === "salvaging") showRun(game.salvage_state()!);
       if (currentState in troubles && timeMs >= retryAtMs) reconnect();
+      // Only before anyone sails, so the picture never changes under a player.
+      sailed ||= atSea();
+      if (!sailed && game.raise_default_quality(savedGraphics.toString(), graphicsOverrides.toString())) updateGraphicsForm();
       const connected = ["ready", "crowded", "playing", "dead", "joining", "leaving", "salvaging", "salvaged"].includes(currentState);
       if (sailWhenReady && document.hasFocus() && (currentState === "ready" || currentState === "dead") && !editingName()) submit();
       audio.setActive(connected);
       if (audio.due(timeMs)) audio.update(game.sound_scene(timeMs / 1000, audio.playbackEpoch));
       if (timeMs >= nextRosterMs) { updatePlayers(); nextRosterMs = timeMs + 250; }
-      if (!settings.hidden && timeMs >= nextGraphicsUpdateMs) {
-        updateGraphicsResolution(new URLSearchParams(game.graphics_settings()));
-        nextGraphicsUpdateMs = timeMs + 1000;
+      if (!settings.hidden) {
+        graphicsDrawn.textContent = game.drawn_resolution().join(" × ");
+        if (devicePixelRatio !== shownPixelRatio) updateGraphicsForm();
       }
       const frames = game.presented_frames();
       const drawn = frames > lastPresentedFrames;

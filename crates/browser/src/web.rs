@@ -40,17 +40,18 @@ use crate::{
     BakedSurfaceResize, BakedSurfaceTextures, BedLightInput, BedLightMap, BedLightPass, BoatScene,
     BoatSprites, ClothPresentation, DEFAULT_VIEW_HEIGHT_M, DroneCamera, ENVIRONMENT_FIELD_LAYERS,
     ENVIRONMENT_FIELD_SHADER, ENVIRONMENT_FIELD_TEXTURE_TEXELS, FieldGridHistory, FieldGridTuning,
-    FieldGrids, FramePacer, GraphicsSettings, LANDFORM_HORIZON_LAYER, LANDFORM_HORIZON_SHADER,
-    MAX_SERVER_MESSAGE_BYTES, MultiplayerClient, OCCLUDER_FIELD_LAYERS, OCCLUDER_FIELD_SHADER,
-    OCCLUDER_FIELD_TEXELS, OCCLUDER_FIELD_TEXTURE_LAYERS, OCEAN_WAVE_BAND_ROTATION_ROWS,
-    ResolutionController, SCENE_SHADER, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, SalvageRun,
-    ScenePicture, TerrainCache, TerrainCachePass, TerrainDepth, ViewCloudMotion, WAVE_GRID_LAYER,
-    WaveTiles, append_reliable_server_message_chunk, baked_surface_sizes,
-    bounded_canvas_dimensions, cloud_noise_time_uniforms, disconnect_and_clear_pending_snapshot,
-    field_grids, gameplay_view_height_m, noise_time_uniform, ocean_wave_uniforms,
-    queue_latest_snapshot, requeue_failed_viewport, sample_view_cloud_state, scale_bar,
-    scene_render_size, seasonal_phase_factors, surface_height_texture, view_width_m,
-    visual_pixel_footprint_m, wave_tile_uniforms, webtransport_server_url, zoom_view_height_m,
+    FieldGrids, FrameClock, FramePacer, GraphicsSettings, LANDFORM_HORIZON_LAYER,
+    LANDFORM_HORIZON_SHADER, MAX_SERVER_MESSAGE_BYTES, MultiplayerClient, OCCLUDER_FIELD_LAYERS,
+    OCCLUDER_FIELD_SHADER, OCCLUDER_FIELD_TEXELS, OCCLUDER_FIELD_TEXTURE_LAYERS,
+    OCEAN_WAVE_BAND_ROTATION_ROWS, Resolution, ResolutionController, SCENE_SHADER,
+    SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, SalvageRun, ScenePicture, TerrainCache,
+    TerrainCachePass, TerrainDepth, ViewCloudMotion, WAVE_GRID_LAYER, WaveTiles,
+    append_reliable_server_message_chunk, baked_surface_sizes, bounded_canvas_dimensions,
+    cloud_noise_time_uniforms, disconnect_and_clear_pending_snapshot, field_grids,
+    gameplay_view_height_m, noise_time_uniform, ocean_wave_uniforms, queue_latest_snapshot,
+    requeue_failed_viewport, sample_view_cloud_state, scale_bar, scene_render_size,
+    seasonal_phase_factors, surface_height_texture, view_width_m, visual_pixel_footprint_m,
+    wave_tile_uniforms, webtransport_server_url, zoom_view_height_m,
 };
 
 #[wasm_bindgen(
@@ -187,20 +188,18 @@ pub struct PlaygroundResolutionController {
 #[wasm_bindgen]
 impl PlaygroundResolutionController {
     #[wasm_bindgen(constructor)]
-    pub fn new(scale: f32) -> Self {
+    pub fn new() -> Self {
         Self {
-            controller: ResolutionController::new(scale),
+            controller: ResolutionController::new(1.0),
         }
     }
 
-    pub fn record_frame(
-        &mut self,
-        frame_ms: f64,
-        frame_rate_cap: Option<f64>,
-        maximum_scale: f32,
-    ) -> f32 {
-        self.controller
-            .record_frame(frame_ms, frame_rate_cap, maximum_scale)
+    pub fn record_frame(&mut self, frame_ms: f64, frame_rate: f64) -> f32 {
+        self.controller.record_frame(
+            frame_ms,
+            1000.0 / frame_rate,
+            [crate::MINIMUM_RENDER_SCALE, 1.0],
+        )
     }
 }
 
@@ -299,8 +298,8 @@ pub fn bed_light_map_shader_source() -> String {
 
 #[cfg(feature = "playground")]
 #[wasm_bindgen]
-/// The fine settings the graphics preset `quality` sets, as `waves` and
-/// `caustics` query parameters.
+/// What the graphics preset `quality` draws, as `waves` and `caustics` query
+/// parameters.
 pub fn graphics_preset_detail(quality: &str) -> Result<String, JsValue> {
     let detail = crate::GraphicsQuality::parse(quality)
         .ok_or_else(|| JsValue::from_str("unknown graphics quality"))?
@@ -1938,7 +1937,7 @@ fn halved_bake_memory(memory_bytes: u64) -> Option<u64> {
 
 #[derive(Default)]
 struct FrameTiming {
-    last_completion_ms: f64,
+    clock: FrameClock,
     frame_ms: Vec<f64>,
 }
 
@@ -2059,10 +2058,12 @@ impl Renderer {
         device.on_uncaptured_error(Arc::new(move |_| {
             uncaptured_error_callback.store(true, Ordering::Release);
         }));
+        let picture_scale = graphics.picture_scale(device_pixel_ratio());
+        let render_scale = picture_scale.render_scale;
         let (width, height) = canvas_dimensions(
             &canvas,
             device.limits().max_texture_dimension_2d,
-            graphics.maximum_pixel_ratio,
+            picture_scale.pixel_ratio,
         );
         canvas.set_width(width);
         canvas.set_height(height);
@@ -2195,10 +2196,7 @@ impl Renderer {
             let error_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
             let textures = BakedSurfaceTextures::new(
                 &device,
-                baked_surface_sizes(
-                    scene_render_size(width, height, graphics.render_scale),
-                    memory_bytes,
-                ),
+                baked_surface_sizes(finest_scene_size(width, height, graphics), memory_bytes),
             );
             if error_scope.pop().await.is_none() {
                 break textures;
@@ -2273,10 +2271,8 @@ impl Renderer {
         );
         let adapting_field =
             AdaptingField::new(&device, &bind_group_layout, crate::VISION_COLOR_FORMAT);
-        let terrain_depth = TerrainDepth::new(
-            &device,
-            scene_render_size(width, height, graphics.render_scale),
-        );
+        let terrain_depth =
+            TerrainDepth::new(&device, scene_render_size(width, height, render_scale));
         let terrain_depth_input =
             terrain_depth.input_bind_group(&device, &uniform_buffer, Some(&occluder_fields.view));
         let wave_tiles = WaveTiles::new(&device, &bind_group_layout);
@@ -2284,8 +2280,8 @@ impl Renderer {
         let bed_light_map = BedLightMap::new(
             &device,
             &bed_light,
-            scene_render_size(width, height, graphics.render_scale),
-            graphics.detail.caustics,
+            scene_render_size(width, height, render_scale),
+            graphics.quality.detail().caustics,
         );
         let vision = crate::VisionPass::new(&device, config.format);
         // Pictures decode on this thread, so they come after what the browser can
@@ -2376,10 +2372,10 @@ impl Renderer {
             lightning_storms: Default::default(),
             frame_pacer: FramePacer::default(),
             seconds_since_drawn: 0.0,
-            render_scale: graphics.render_scale,
+            render_scale,
             resolution: graphics
-                .automatic_resolution
-                .then(|| ResolutionController::new(graphics.render_scale)),
+                .adapts_resolution()
+                .then(|| ResolutionController::new(render_scale)),
             graphics,
             frame_timing: Arc::default(),
             presented_frames: 0,
@@ -2444,14 +2440,30 @@ impl Renderer {
         }
         self.vision_noise_phase =
             (self.vision_noise_phase + elapsed_seconds.max(0.0) * 8.0) % 4096.0;
-        if let Some(resolution) = &mut self.resolution {
-            for frame_ms in self.frame_timing.lock().unwrap().frame_ms.drain(..) {
-                self.render_scale = resolution.record_frame(
-                    frame_ms,
-                    self.graphics.frame_rate_cap,
-                    self.graphics.render_scale,
-                );
+        let picture_scale = self.graphics.picture_scale(device_pixel_ratio());
+        if self.graphics.resolution == Resolution::Automatic {
+            let light = game::celestial_lighting(world_celestial_conditions(
+                world_geometry,
+                world_time_seconds,
+                canonical_camera_m.into(),
+            ));
+            let mut scales = picture_scale.render_scales;
+            if crate::eye_misses_finer_than_half_scale(light.ambient_intensity, self.config.height)
+            {
+                scales = scales.map(|scale| scale.min(0.5));
             }
+            if let (Some(resolution), Some(frame_rate)) =
+                (&mut self.resolution, self.graphics.frame_rate_cap)
+            {
+                for frame_ms in self.frame_timing.lock().unwrap().frame_ms.drain(..) {
+                    self.render_scale =
+                        resolution.record_frame(frame_ms, 1000.0 / frame_rate, scales);
+                }
+            } else {
+                self.render_scale = scales[1];
+            }
+        } else {
+            self.render_scale = picture_scale.render_scale;
         }
         // Resizing clears the canvas, so it waits for a frame that draws.
         self.resize();
@@ -2540,7 +2552,7 @@ impl Renderer {
         let output_size = (self.config.width, self.config.height);
         let scene_size = scene_render_size(output_size.0, output_size.1, self.render_scale);
         let mut resized = self.terrain_depth.resize(&self.device, scene_size);
-        let caustics = self.graphics.detail.caustics;
+        let caustics = self.graphics.quality.detail().caustics;
         if (
             self.bed_light_map.scene_size(),
             self.bed_light_map.caustics(),
@@ -2589,7 +2601,7 @@ impl Renderer {
             [view_width_m, view_height_m],
             pixel_footprint_m,
             view_cloud_state.low_wind_velocity_m_s.into(),
-            self.graphics.detail.waves.wave_tile_layers(),
+            self.graphics.quality.wave_tile_layers(),
             &sea,
         );
         self.wave_tiles.write(&self.queue, &wave_tiles);
@@ -2855,17 +2867,9 @@ impl Renderer {
         let submitted_ms = now_ms();
         self.queue.on_submitted_work_done(move || {
             if let Some(frame_timing) = frame_timing {
-                let completed_ms = now_ms();
                 let mut frame_timing = frame_timing.lock().unwrap();
-                // Work queued behind the previous frame starts when that frame
-                // completes. Browsers can report several completions in one task;
-                // the later ones then measure nothing and are skipped.
-                let queued = submitted_ms < frame_timing.last_completion_ms;
-                let started_ms = submitted_ms.max(frame_timing.last_completion_ms);
-                if !(queued && completed_ms - started_ms < 1.0) {
-                    frame_timing.frame_ms.push(completed_ms - started_ms);
-                }
-                frame_timing.last_completion_ms = completed_ms;
+                let frame_ms = frame_timing.clock.frame_ms(submitted_ms, now_ms());
+                frame_timing.frame_ms.push(frame_ms);
             }
             drop(frame_permit);
         });
@@ -2935,26 +2939,14 @@ impl Renderer {
         pass.draw(vertices, rows);
     }
 
-    /// Follows the canvas's size and pixel ratio in the scene resolution, and
-    /// returns the output size they call for.
-    fn follow_output_size(&mut self) -> (u32, u32) {
+    fn resize(&mut self) {
         let (width, height) = canvas_dimensions(
             &self.canvas,
             self.device.limits().max_texture_dimension_2d,
-            self.graphics.maximum_pixel_ratio,
+            self.graphics
+                .picture_scale(device_pixel_ratio())
+                .pixel_ratio,
         );
-        let old_scale = self.graphics.render_scale;
-        self.graphics.follow_output_pixel_ratio(
-            f64::from(width) / f64::from(self.canvas.client_width().max(1)),
-        );
-        if self.graphics.render_scale != old_scale {
-            self.reset_resolution();
-        }
-        (width, height)
-    }
-
-    fn resize(&mut self) {
-        let (width, height) = self.follow_output_size();
         if self.config.width == width && self.config.height == height {
             return;
         }
@@ -2965,20 +2957,14 @@ impl Renderer {
         self.surface.configure(&self.device, &self.config);
     }
 
-    fn reset_resolution(&mut self) {
-        self.render_scale = self.graphics.render_scale;
-        self.resolution = self
-            .graphics
-            .automatic_resolution
-            .then(|| ResolutionController::new(self.graphics.render_scale));
-        self.frame_timing.lock().unwrap().frame_ms.clear();
-    }
-
     fn set_graphics(&mut self, graphics: GraphicsSettings) {
         self.graphics = graphics;
         self.frame_pacer = FramePacer::default();
-        self.reset_resolution();
-        self.follow_output_size();
+        self.render_scale = graphics.picture_scale(device_pixel_ratio()).render_scale;
+        self.resolution = graphics
+            .adapts_resolution()
+            .then(|| ResolutionController::new(self.render_scale));
+        self.frame_timing.lock().unwrap().frame_ms.clear();
     }
 
     /// Reallocates the bake once the canvas size it needs has settled; until
@@ -3002,11 +2988,7 @@ impl Renderer {
             return;
         };
         let wanted = baked_surface_sizes(
-            scene_render_size(
-                self.config.width,
-                self.config.height,
-                self.graphics.render_scale,
-            ),
+            finest_scene_size(self.config.width, self.config.height, self.graphics),
             memory_bytes,
         );
         let Some(sizes) = self.baked_surface_resize.follow(
@@ -3110,7 +3092,7 @@ pub struct BrowserGame {
     sending_datagrams: Rc<Cell<bool>>,
     sending_reliable: Rc<Cell<bool>>,
     renderer: Renderer,
-    touch_screen: bool,
+    device: crate::Device,
     reference_view_height_m: f32,
     presented_view_height_m: f32,
     /// The world's open-water map while it is being built.
@@ -3174,12 +3156,16 @@ impl BrowserGame {
         let touch_screen = window
             .match_media("(pointer: coarse)")?
             .is_some_and(|query| query.matches());
+        let device = if touch_screen {
+            crate::Device::Touch
+        } else {
+            crate::Device::Computer
+        };
         let search = window.location().search()?;
         let graphics = GraphicsSettings::from_sources(
             saved_graphics.as_deref().unwrap_or_default(),
             &search,
-            touch_screen,
-            window.device_pixel_ratio(),
+            device,
         );
         let navigator = js_sys::Reflect::get(&window, &JsValue::from_str("navigator"))?;
         let device_memory_gb =
@@ -3256,7 +3242,7 @@ impl BrowserGame {
             sending_datagrams,
             sending_reliable,
             renderer,
-            touch_screen,
+            device,
             reference_view_height_m: DEFAULT_VIEW_HEIGHT_M,
             presented_view_height_m: DEFAULT_VIEW_HEIGHT_M,
             open_water_build,
@@ -3492,34 +3478,47 @@ impl BrowserGame {
 
     pub fn graphics_settings(&self) -> String {
         let graphics = self.renderer.graphics;
-        let scale = if graphics.css_scene_scale.is_some() {
-            String::new()
-        } else {
-            graphics.render_scale.to_string()
-        };
-        let detail = graphics.detail;
         format!(
-            "quality={}&waves={}&caustics={}&renderScale={scale}&pixelRatio={}&fps={}&autoResolution={}&effectiveRenderScale={}",
-            detail
-                .preset()
-                .map_or("custom", crate::GraphicsQuality::name),
-            detail.waves.name(),
-            detail.caustics.name(),
-            graphics.maximum_pixel_ratio,
+            "quality={}&resolution={}&fps={}",
+            graphics.quality.name(),
+            graphics.resolution.name(),
             graphics.frame_rate_cap.unwrap_or(0.0),
-            u8::from(graphics.automatic_resolution),
-            self.renderer.render_scale,
         )
     }
 
+    /// The width and height in pixels the scene is drawn with now.
+    pub fn drawn_resolution(&self) -> Vec<u32> {
+        let renderer = &self.renderer;
+        let (width, height) = scene_render_size(
+            renderer.config.width,
+            renderer.config.height,
+            renderer.render_scale,
+        );
+        vec![width, height]
+    }
+
     pub fn set_graphics_settings(&mut self, saved: &str, overrides: &str) {
-        let ratio = web_sys::window().map_or(1.0, |window| window.device_pixel_ratio());
         self.renderer.set_graphics(GraphicsSettings::from_sources(
             saved,
             overrides,
-            self.touch_screen,
-            ratio,
+            self.device,
         ));
+    }
+
+    /// Starts players who chose no preset at the best one from now on, if this
+    /// computer has shown room for it, and returns whether it did.
+    pub fn raise_default_quality(&mut self, saved: &str, overrides: &str) -> bool {
+        let raised = self.device == crate::Device::Computer
+            && self
+                .renderer
+                .resolution
+                .as_ref()
+                .is_some_and(ResolutionController::best_quality_fits);
+        if raised {
+            self.device = crate::Device::FastComputer;
+            self.set_graphics_settings(saved, overrides);
+        }
+        raised
     }
 
     fn shutdown(&mut self) {
@@ -4133,19 +4132,26 @@ fn server_url() -> Result<String, JsValue> {
     .map_err(|error| JsValue::from_str(&error))
 }
 
+fn device_pixel_ratio() -> f64 {
+    web_sys::window().map_or(1.0, |window| window.device_pixel_ratio())
+}
+
+/// The largest scene automatic resolution can ask for. The kept surface is
+/// sized for it, so a change of resolution never reallocates it.
+fn finest_scene_size(width: u32, height: u32, graphics: GraphicsSettings) -> (u32, u32) {
+    let [_, finest] = graphics.picture_scale(device_pixel_ratio()).render_scales;
+    scene_render_size(width, height, finest)
+}
+
 fn canvas_dimensions(
     canvas: &HtmlCanvasElement,
     maximum_dimension: u32,
-    maximum_pixel_ratio: f64,
+    pixel_ratio: f64,
 ) -> (u32, u32) {
-    let scale = web_sys::window()
-        .map(|window| window.device_pixel_ratio())
-        .unwrap_or(1.0)
-        .min(maximum_pixel_ratio);
     bounded_canvas_dimensions(
         canvas.client_width(),
         canvas.client_height(),
-        scale,
+        pixel_ratio,
         maximum_dimension,
     )
 }

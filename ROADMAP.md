@@ -170,8 +170,9 @@ proved to be fun.
 - **Swell:** whether it can be drawn within budget. The full spectrum cost about
   2.8 ms for crests that show only from about 2 km. Two or three waves might
   cost 0.5–0.8 ms but look too regular; a coarse grid is the other candidate.
-- **Short waves on phones:** whether the lowest preset can afford a second
-  layer. Needs a phone benchmark.
+- **Short waves on phones:** Performance draws two layers of short waves.
+  Whether a phone holds 30 FPS with them and stays cool needs a benchmark on
+  one.
 - **One wave pattern per view:** only if waves run over budget. Wide views would
   lose local waves, and crests under other boats would stop matching the server.
 - **Current ripples:** whether currents ripple sand where they outrun the waves.
@@ -249,4 +250,3 @@ proved to be fun.
   (d7c4e1e).
 - **Clouds reflected in water, sky color by direction, and aerosol in layers:**
   invisible in the game's view.
-- **Floating kelp below the High preset** (f7ec968).

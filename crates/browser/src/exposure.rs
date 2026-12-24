@@ -121,6 +121,23 @@ pub fn exposure_target(illumination: f32) -> f32 {
     daylight_inverse(response) / background
 }
 
+/// As in adapting-field.wgsl.
+const VIEW_HEIGHT_DEGREES: f32 = 23.0;
+
+/// Whether the eye misses everything a scene leaves out that is drawn at half
+/// of `output_height_px`, while a clear sky lights level ground with
+/// `illumination`: vision.wgsl's acuity, taken for the brightest matt things in
+/// sight, foam and dry sand, which reflect about half of the light, resolves no
+/// cycle finer than two of its pixels.
+/// Compromise: lightning, and lanterns on the water around them, sharpen the
+/// eye where they shine, so the coarser scene can show there.
+pub fn eye_misses_finer_than_half_scale(illumination: f32, output_height_px: u32) -> bool {
+    let luminance = 2.5 * illumination * DAYLIGHT_BACKGROUND_CD_M2;
+    let cycles_per_degree = 17.25 * (1.4 * luminance.log10() + 0.35).atan() + 25.72;
+    let half_scale_pixels_per_degree = 0.5 * output_height_px as f32 / VIEW_HEIGHT_DEGREES;
+    2.0 * cycles_per_degree < half_scale_pixels_per_degree
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,6 +181,18 @@ mod tests {
             let gray = 0.2 * illumination * exposure_target(illumination);
             assert!((gray - expected).abs() < 1e-7, "{background}: {gray}");
         }
+    }
+
+    #[test]
+    fn half_the_resolution_is_enough_by_moonlight_but_not_by_day_or_twilight() {
+        let misses = |light: game::CelestialLighting| {
+            eye_misses_finer_than_half_scale(light.ambient_intensity, 1080)
+        };
+        assert!(!misses(equator_light(0.25, 0.5, 0.5)));
+        // Six degrees below the horizon, the end of civil twilight.
+        assert!(!misses(equator_light(0.0, 0.25 - 6.0 / 360.0, 0.0)));
+        assert!(misses(equator_light(0.25, 0.0, 0.5)));
+        assert!(misses(equator_light(0.25, 0.0, 0.0)));
     }
 
     #[test]

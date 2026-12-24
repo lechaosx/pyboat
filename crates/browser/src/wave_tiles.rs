@@ -35,6 +35,17 @@ const LOOP_SECONDS: u64 = 1000;
 /// A layer whose longer octave keeps less of its slope variance than this
 /// at the pixel's footprint is not drawn.
 const DRAWN_SHARE: f64 = 1.0e-3;
+/// The wavelength in the middle of the octaves a tier with few layers draws, as
+/// a share of the view's size, the square root of its area. The longer half are
+/// crests the eye follows, and the shorter half break the Sun's glint on them,
+/// which otherwise spreads into soft patches.
+const MIDDLE_WAVE_PER_VIEW: f64 = 0.035;
+/// How far, in layers, a zoom goes on while one layer fades out or in.
+///
+/// Compromise: meanwhile a tier of two layers draws little more than one, and the
+/// Sun's glint on it is softer. That saves drawing a third layer for a change
+/// that on a 16:9 screen a view of 15 m doesn't reach and one of 40 m barely.
+const LAYER_FADE: f64 = 0.15;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, Pod, Zeroable)]
@@ -261,25 +272,32 @@ pub fn wave_tile_uniforms(
         .take_while(|layer| shares[2 * layer][0] + shares[2 * layer][1] >= DRAWN_SHARE)
         .count();
     let tier_layers = WAVE_TILE_LAYERS.min(tier_layers);
-    // A tier that draws fewer layers than the footprint resolves draws the
-    // finest it resolves at least half of and the longer ones next to it, a
-    // compromise: the longer layers it skips blur the unresolved slopes where
-    // their waves would tilt the surface.
-    let layer_octaves = |layer: usize| {
-        shares[2 * layer]
-            .iter()
-            .chain(&shares[2 * layer + 1])
-            .sum::<f64>()
+    // A tier with few layers draws as many octaves above as below the middle
+    // one, a compromise: the others blur the unresolved slopes instead of
+    // tilting the surface. While a zoom moves it on by a layer, the longest
+    // fades out before the next finer fades in.
+    let view_size_m = (f64::from(view_m[0]) * f64::from(view_m[1])).sqrt();
+    let longest_m = MIDDLE_WAVE_PER_VIEW * view_size_m * 2.0_f64.powi(tier_layers as i32);
+    let start = (0.5 * (LONGEST_OCTAVE_M / longest_m).log2())
+        .clamp(0.0, (WAVE_TILE_LAYERS - tier_layers) as f64);
+    let first = start.round() as usize;
+    let past_first = start - start.round();
+    let fading_layer = if past_first < 0.0 {
+        first + tier_layers - 1
+    } else {
+        first
     };
-    let finest = (0..resolvable_layers)
-        .rev()
-        .find(|&layer| layer_octaves(layer) >= 1.0)
-        .unwrap_or(0);
-    let first = (finest + 1).saturating_sub(tier_layers);
-    let drawn_layers = first..resolvable_layers.min(first + tier_layers);
+    let layer_weight = |layer: usize| {
+        if layer == fading_layer {
+            ((0.5 - past_first.abs()) / LAYER_FADE).min(1.0)
+        } else {
+            1.0
+        }
+    };
+    let drawn_layers = first..resolvable_layers.min(first + tier_layers).max(first);
     let drawn_shares = |octave: usize| {
         if drawn_layers.contains(&(octave / 2)) {
-            shares[octave]
+            shares[octave].map(|share| share * layer_weight(octave / 2))
         } else {
             [0.0; 2]
         }
@@ -353,7 +371,7 @@ pub fn wave_tile_uniforms(
             blend: [
                 tiling(layer) as f32,
                 f32::from(u8::from(layer == forced_blend)),
-                0.0,
+                layer_weight(layer).sqrt() as f32,
                 0.0,
             ],
             tile: [
@@ -721,6 +739,41 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_zoom_brings_and_takes_each_layer_gradually() {
+        for tier_layers in 1..=WAVE_TILE_LAYERS {
+            let drawn_octaves = |height_m: f32| {
+                let uniforms = wave_tile_uniforms(
+                    WorldGeometry::default(),
+                    0x5eed,
+                    0,
+                    0.0,
+                    [0.0; 2],
+                    [height_m * 16.0 / 9.0, height_m],
+                    height_m / 1080.0,
+                    [6.0, 0.0],
+                    tier_layers,
+                    &open_sea(Vector::new(6.0, 0.0)),
+                );
+                assert!(uniforms.drawn_layers().len() <= tier_layers);
+                uniforms.layers.map(|layer| layer.tile[1] + layer.tile[3])
+            };
+            let mut previous = drawn_octaves(2.0);
+            let mut height_m = 2.0;
+            while height_m < 400.0 {
+                height_m *= 1.01;
+                let next = drawn_octaves(height_m);
+                for (before, after) in previous.iter().zip(&next) {
+                    assert!(
+                        (before - after).abs() < 0.15,
+                        "{tier_layers} layers at {height_m} m: {previous:?} to {next:?}"
+                    );
+                }
+                previous = next;
             }
         }
     }

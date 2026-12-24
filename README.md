@@ -65,18 +65,22 @@ Salvage run is a five-minute game for one player that needs no server: crates an
 barrels drift about, and a boat that passes within two metres of one hauls it
 aboard and grows heavier. The menu pauses it.
 
-Settings open before joining and from the menu during play. Presets set the visual
-detail, and each part of it can be changed on its own. Touch screens start with
-lower detail, a frame-rate cap and a resolution that adapts. Displays with HDR
+Settings open before joining and from the menu during play. The presets are
+Performance, meant for phones, Balanced for laptops and Quality for desktops.
+Touch screens start with Performance and computers with Balanced, or with Quality
+when the sea behind the home screen draws with much time to spare. A fast computer
+can miss that when it slows its graphics down to save power, and always does with
+a fixed resolution or the screen's own frame rate; Quality is then worth a try.
+Unless the player fixes the resolution, it adapts to hold 30 or 60 FPS, whichever
+is chosen; at the screen's own rate it keeps the window's size. Displays with HDR
 show brighter highlights where the browser supports it. A stick dead zone keeps a
 gamepad that rests off centre from steering. Sound starts with your first press
 and pauses while the window is inactive; some browsers don't count a gamepad's.
 
-The address can override settings at startup: `quality` (`low`, `medium`, `high`),
-`waves` (the same), `caustics` (`off`, `soft`, `detailed`), `renderScale` (share
-of the output resolution), `pixelRatio` (its cap), `fps` (cap, 0 for none) and
-`autoResolution` (1 lowers the resolution when frames run long). `view` sets how
-many metres of sea a salvage run shows from top to bottom on a 16:9 screen.
+The address can override settings at startup: `quality` (`low`, `medium` or
+`high`, for Performance, Balanced or Quality), `resolution` (`auto`, `half`,
+`window` or `full`) and `fps` (up to 60, 0 for the screen's own rate). `view` sets
+how many metres of sea a salvage run shows from top to bottom on a 16:9 screen.
 
 ## Working on the code
 

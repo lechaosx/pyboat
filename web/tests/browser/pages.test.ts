@@ -111,7 +111,7 @@ describe("the built pages", { concurrency: true }, () => {
       server.on("exit", (code) => reject(new Error(`The server stopped with code ${code}`)));
     });
     await openPage(
-      `/?renderScale=0.25&webtransportPort=${port}&webtransportCertificateHash=${hash}`,
+      `/?quality=low&resolution=half&webtransportPort=${port}&webtransportCertificateHash=${hash}`,
       async (page) => {
         await page.locator("#join").click();
         // The title stays until the player is at sea or something is wrong.

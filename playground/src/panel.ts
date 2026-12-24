@@ -105,11 +105,8 @@ export class Panel {
     this.buildLooks();
     this.select("#waves", () => state.waves, (value) => { state.waves = value; });
     this.select("#caustics", () => state.caustics, (value) => { state.caustics = value; });
-    this.numberSelect("#render-scale", "renderScale", (scale) => `${Math.round(scale * 100)}% of output`);
-    this.numberSelect("#fps", "fps", (fps) => `${fps} FPS`);
-    const autoResolution = element<HTMLInputElement>("#auto-resolution");
-    autoResolution.addEventListener("change", () => { state.autoResolution = autoResolution.checked; });
-    this.syncs.push(() => { autoResolution.checked = state.autoResolution; });
+    this.select("#resolution", () => state.resolution, (value) => { state.resolution = value; });
+    this.select("#fps", () => String(state.fps), (value) => { state.fps = Number(value); }, (value) => `${value} FPS`);
 
     this.input("#view-height", () => String(Number(droneViewHeightM(this.camera()).toPrecision(4))), (text) => {
       const { min, max } = droneViewHeightLimitsM;
@@ -224,16 +221,6 @@ export class Panel {
       if (![...select.options].some((option) => option.value === value)) select.append(new Option(describe(value), value));
       select.value = value;
     });
-  }
-
-  private numberSelect(selector: string, key: "renderScale" | "fps", describe: (value: number) => string): void {
-    const { state } = this.host;
-    this.select(
-      selector,
-      () => String(state[key]),
-      (value) => { state[key] = Number(value); },
-      (value) => describe(Number(value)),
-    );
   }
 
   private input(selector: string, get: () => string, set: (text: string) => void): void {
