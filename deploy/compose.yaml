@@ -19,7 +19,8 @@ services:
     pull_policy: never
     container_name: pyboat
     network_mode: host
-    restart: "no"
+    # Limited, so a server that cannot start does not keep the machine busy.
+    restart: on-failure:5
     read_only: true
     cap_drop:
       - ALL
