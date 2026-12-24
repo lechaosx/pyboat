@@ -278,25 +278,28 @@ fn displayed_luminance_rises_from_black_under_a_flash() {
     }
 }
 
-/// A deck filling the view darkens the light falling on it about sixfold, and
-/// the eye adapts to that light. The lab's cloud-shadow switch clears the
-/// deck's shadows from the field grids the eye adapts through, so a matte grey
-/// view with them remains darker than the view without them.
+/// A deck thick enough to rain, filling the view and the sky toward the Sun,
+/// darkens the light falling on the view, and the eye adapts to that light. The
+/// lab's cloud-shadow switch clears the deck's shadows from the field grids the
+/// eye adapts through, so a matte grey view with them remains darker than the
+/// view without them.
 #[test]
 fn a_view_under_a_deck_adapts_to_its_light_and_stays_darker() {
     let start = PlaceView {
         center_m: Vector::new(16_250.0, -1_700.0),
-        height_m: 480.0,
+        // A Sun 70 degrees up shines through the deck, 3.6 km up, at most 1.3 km
+        // aside.
+        height_m: 3_600.0,
         world_time_seconds: 63_037.0,
     };
     let deck = find_place(
         0x5eed,
         start,
-        &"sun=20.. upper-cloud=0.9.. upper-cloud-area=1"
+        &"sun=70.. rain=1.. upper-cloud=0.9.. upper-cloud-area=1"
             .parse()
             .unwrap(),
     )
-    .expect("the world should have a deck by day");
+    .expect("the world should have a raining deck at noon");
     let camera = deck.center_m.to_array().map(|metres| metres.to_string());
     let world_time = deck.world_time_seconds.to_string();
     let arguments = view(

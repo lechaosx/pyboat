@@ -12,7 +12,7 @@ use game::{
     celestial_disc_visibility_at_height, celestial_lighting, celestial_lighting_at_height,
     hull_wave_fit, moon_phase, ocean_wave_state, procedural_ground_elevation_m,
     procedural_terrain_elevation_m, procedural_water_depth_m, procedural_water_height_m,
-    procedural_world_environment, procedural_world_environment_interpolated,
+    procedural_weather, procedural_world_environment, procedural_world_environment_interpolated,
     world_celestial_conditions,
 };
 use rapier2d_f64::glamx::Vec2 as Vector;
@@ -4768,49 +4768,65 @@ fn deck_coverage_tracks_ambient_sky_fraction() {
     }
 }
 
+/// A moonless sunset over the sea, with an overcast where the Sun's light on the
+/// 4 km around the edge of night crosses the deck.
+fn overcast_sunset() -> (Vector, f64) {
+    let world = WorldGeometry::default();
+    (0..20_000)
+        .map(|index: u16| {
+            // Multiples of the golden ratio spread the places evenly over the
+            // lower latitudes, where the Sun sets steeply.
+            let across = f64::from(index) * 0.618_033_988_7;
+            let along = f64::from(index) / 20_000.0;
+            let position_m = Vector::new(
+                ((across.fract() - 0.5) * world.width_m()) as f32,
+                ((along * 89.0).fract() as f32 - 0.5) * 0.3 * world.height_m() as f32,
+            );
+            (position_m, u32::from(index % 360))
+        })
+        .find_map(|(position_m, day)| {
+            let seconds = evening_time_at_sun_z(world, position_m, day, 0.0);
+            let sky = celestial_lighting(world_celestial_conditions(world, seconds, position_m));
+            let tick = (seconds * TICKS_PER_SECOND as f64) as u64;
+            // The Moon's own cloud shadows would remain after sunset.
+            let suits = sky.moon_direction[2] < -0.1
+                // The parallel beams meet the deck, 3.6 km up, within 600 m of
+                // each other, 7.5 km toward the Sun on this small world.
+                && (0..=8).all(|step| {
+                    let toward_sun = Vector::new(sky.sun_direction[0], sky.sun_direction[1]);
+                    let point_m = position_m + (6_800.0 + 250.0 * step as f32) * toward_sun;
+                    procedural_weather(world, SEED, tick, point_m).upper_cloudiness > 0.99
+                })
+                && (-2..=2).all(|step| {
+                    let point_m = position_m + Vector::new(1_024.0 * step as f32, 0.0);
+                    procedural_terrain_elevation_m(world, SEED, point_m) < -5.0
+                });
+            suits.then_some((position_m, seconds))
+        })
+        .expect("the world should have an overcast sunset")
+}
+
 /// Under an overcast, the cloud's shadow fades with the direct sunlight it takes
 /// from the ground, down to nothing at the edge of night, without a step. The
 /// view spans the Sun's last 0.2 radians.
 #[test]
 fn cloud_shadows_fade_continuously_at_solar_horizon() {
-    let world = WorldGeometry::default();
-    let position_m = Vector::ZERO;
-    let sunsets = (0..80)
-        .map(|day| evening_time_at_sun_z(world, position_m, day, 0.0))
-        .filter(|&world_time_seconds| {
-            // The Moon's own cloud shadows would remain after sunset.
-            celestial_lighting(world_celestial_conditions(
-                world,
-                world_time_seconds,
-                position_m,
-            ))
-            .moon_direction[2]
-                < -0.1
-        })
-        .collect::<Vec<_>>();
+    let (position_m, world_time_seconds) = overcast_sunset();
     let largest = |shadow: &[f32]| shadow.iter().copied().fold(0.0, f32::max);
-    // The darkest shadow belongs to a sunset that is overcast all along the row.
-    let shadow = render_images_at_times(
-        world,
+    let shadow = render_diagnostic_image_with_view_at(
+        WorldGeometry::default(),
         position_m,
-        &sunsets,
+        world_time_seconds,
         16.0,
         "lighting_cloud_transmittance",
         256,
         1,
-        &[],
     )
+    .as_chunks::<4>()
+    .0
     .iter()
-    .map(|image| {
-        image
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|pixel| 1.0 - scalar_debug_amount(pixel))
-            .collect::<Vec<_>>()
-    })
-    .max_by(|left, right| largest(left).total_cmp(&largest(right)))
-    .unwrap();
+    .map(|pixel| 1.0 - scalar_debug_amount(pixel))
+    .collect::<Vec<_>>();
     let day = largest(&shadow);
     let night = *shadow.last().unwrap();
     let steps = shadow

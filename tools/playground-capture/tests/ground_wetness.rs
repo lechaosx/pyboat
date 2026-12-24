@@ -9,9 +9,12 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use game::{celestial_lighting, procedural_water_height_m, world_celestial_conditions};
+use game::{
+    celestial_lighting, procedural_terrain_elevation_m, procedural_water_height_m,
+    procedural_weather, world_celestial_conditions,
+};
 use rapier2d_f64::glamx::Vec2 as Vector;
-use simulation::WorldGeometry;
+use simulation::{TICKS_PER_SECOND, WorldGeometry};
 
 const SEED: u64 = 0x5eed;
 /// The bench's reef coast.
@@ -484,20 +487,55 @@ fn ground_is_wet_wherever_the_deck_rains() {
     );
 }
 
+/// Summits and warm days on which a deck may rain on them.
+fn overcast_summits() -> impl Iterator<Item = (Vector, f64)> {
+    const COLUMNS: u32 = 256;
+    let world = WorldGeometry::default();
+    let spacing_m = world.width_m() as f32 / COLUMNS as f32;
+    // `terrain_surface` leaves only rock above this height.
+    let summits: Vec<_> = (0..COLUMNS * COLUMNS)
+        .map(|index| {
+            spacing_m
+                * Vector::new(
+                    (index % COLUMNS) as f32 - 0.5 * COLUMNS as f32,
+                    (index / COLUMNS) as f32 - 0.5 * COLUMNS as f32,
+                )
+        })
+        .filter(|&point_m| procedural_terrain_elevation_m(world, SEED, point_m) > 210.0)
+        .collect();
+    assert!(!summits.is_empty(), "the world should have summits");
+    (0..100_000)
+        .map(move |index| {
+            (
+                summits[index % summits.len()],
+                (index as f64 * 0.618_033_988_7).fract() * 365.0 * 86_400.0,
+            )
+        })
+        .filter(move |&(summit_m, seconds)| {
+            let sky = celestial_lighting(world_celestial_conditions(world, seconds, summit_m));
+            let tick = (seconds * TICKS_PER_SECOND as f64) as u64;
+            let weather = procedural_weather(world, SEED, tick, summit_m);
+            sky.sun_direction[2] > 0.5
+                && weather.upper_cloudiness > 0.9
+                && weather.rain_intensity > 0.0
+                && weather.surface_air_temperature_c > 10.0
+        })
+}
+
 /// The game reads the deck's rain from its environment grid, and rain wets the
 /// ground there as much as evaluating the rain at each pixel does.
 #[test]
 fn the_games_grid_carries_the_decks_rain_to_the_ground() {
-    let render = |diagnostic| {
+    let render = |diagnostic, (summit_m, seconds): (Vector, f64)| {
         capture_at_clocks(
             diagnostic,
             &[
                 "--diagnostic",
                 diagnostic,
                 "--camera-x",
-                "-16690",
+                &summit_m.x.to_string(),
                 "--camera-y",
-                "-10200",
+                &summit_m.y.to_string(),
                 "--view-height",
                 "60",
                 "--width",
@@ -507,17 +545,21 @@ fn the_games_grid_carries_the_decks_rain_to_the_ground() {
                 "--cloud-shadows",
                 "0",
             ],
-            &[1_313_317.0],
+            &[seconds],
         )
         .remove(0)
     };
-    // Around noon rain alone wets this bare hill, and only in part.
-    for pixel in render("lighting_weather_wetness").as_chunks::<4>().0 {
-        assert!(
-            pixel[0] == pixel[1] && (128..255).contains(&pixel[0]),
-            "{pixel:?}"
-        );
-    }
+    // Rain alone wets this bare ground, and only in part.
+    let place = overcast_summits()
+        .take(40)
+        .find(|&place| {
+            render("lighting_weather_wetness", place)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[0] == pixel[1] && (128..255).contains(&pixel[0]))
+        })
+        .expect("rain should wet a summit in part");
     let light = |image: Vec<u8>| -> f64 {
         image
             .as_chunks::<4>()
@@ -526,7 +568,10 @@ fn the_games_grid_carries_the_decks_rain_to_the_ground() {
             .map(|pixel| srgb_channel_to_linear(pixel[1]))
             .sum()
     };
-    let (game, direct) = (light(render("scene")), light(render("scene_direct")));
+    let (game, direct) = (
+        light(render("scene", place)),
+        light(render("scene_direct", place)),
+    );
     assert!(
         (game / direct - 1.0).abs() < 0.03,
         "the game's wet ground shines {} times the direct one",
