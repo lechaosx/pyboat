@@ -121,8 +121,8 @@ type KeptMap = (WorldGeometry, u64, Arc<OnceLock<Arc<OpenWaterMap>>>);
 
 /// The latest worlds' maps. Threads that ask for one being built wait for it.
 static MAPS: RwLock<Vec<KeptMap>> = RwLock::new(Vec::new());
-/// A page plays one match, but tests sail a world to a thread. A map of the
-/// default world takes 16 MB.
+/// A page sails the match and a salvage run in turn, and tests sail a world to
+/// a thread. A map of the default world takes 16 MB.
 const KEPT_MAPS: usize = if cfg!(target_arch = "wasm32") { 2 } else { 16 };
 
 fn kept_map(world_geometry: WorldGeometry, match_seed: u64) -> Arc<OnceLock<Arc<OpenWaterMap>>> {
@@ -142,6 +142,13 @@ fn kept_map(world_geometry: WorldGeometry, match_seed: u64) -> Arc<OnceLock<Arc<
         let map = Arc::default();
         maps.push((world_geometry, match_seed, Arc::clone(&map)));
         map
+    })
+}
+
+/// Whether `open_water_map` has the world's map at once.
+pub fn open_water_map_is_kept(world_geometry: WorldGeometry, match_seed: u64) -> bool {
+    MAPS.read().unwrap().iter().any(|(geometry, seed, map)| {
+        (*geometry, *seed) == (world_geometry, match_seed) && map.get().is_some()
     })
 }
 
