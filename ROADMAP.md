@@ -71,6 +71,11 @@ Only the owner drops or reorders wanted items.
     when a player joins, with cumulus and the cloud deck drawn below it.
   - **Cirrus.**
 - **Aurora.** From above only its faint light shows.
+- **Sound**, procedural or semi-procedural, beautiful and realistic: sea,
+  sailing, wind, surf, storms, rain and creaking hulls. It changes with distance,
+  and thunder arrives late. An earlier version in
+  `crates/browser/src/sound.rs` is switched off. The place in the order is not
+  confirmed.
 - **Seagrass, more swaying plants, and algae above the tide.**
 
 ### Smaller
@@ -146,9 +151,6 @@ proved to be fun.
 - **Heavy seas:** whether steep or breaking waves swamp, damage, capsize or
   broach boats.
 - **Length of a day:** whether it lasts a real day in play.
-- **Sound:** whether and when it returns. It would carry sea, sailing, wind,
-  surf, storms, rain and creaking hulls, change with distance, and let thunder
-  arrive late. The code is in `crates/browser/src/sound.rs`.
 
 ### Foam and wakes
 
