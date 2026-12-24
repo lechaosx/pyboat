@@ -73,8 +73,15 @@ Gameplay starts when the owner is happy with graphics and physics.
 - **Birds and fish**, gulls first. Only visual, near the view, moving in swarms.
 - **Sea fog.** Weather may hide boats, but mostly as a symbol: fog covers boats
   like everything else and isn't tuned for hiding.
-- **Scud**, ragged low cloud below the camera, as beautiful as possible. It adds
-  depth and shows the wind. Low clouds give no ambient light yet.
+- **Clouds seen from above.** Every cloud lies at its real height, and those
+  below the camera are drawn. In play the camera is 1 km up, so the higher ones
+  show only as shadows and light, at no extra cost. In this order:
+  - **Scud**, ragged low cloud, as beautiful as possible, on a layer the other
+    clouds can reuse. It adds depth and shows the wind. Low clouds give no
+    ambient light yet.
+  - **A camera that climbs** in wide views and comes down through the clouds
+    when a player joins, with cumulus and the cloud deck drawn below it.
+  - **Cirrus.**
 - **Aurora.** From above only its faint light shows.
 - **Seagrass, more swaying plants, and algae above the tide.**
 
