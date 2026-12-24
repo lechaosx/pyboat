@@ -232,6 +232,37 @@ function stopIfCrashed(error: unknown): void {
 }
 window.addEventListener("error", event => stopIfCrashed(event.error));
 window.addEventListener("unhandledrejection", event => stopIfCrashed(event.reason));
+// The boat's places along the course, in shares of the course's size.
+const courseLine = document.querySelector<SVGPathElement>("#course-line")!;
+const places = Array.from({ length: 41 }, (_, place) => courseLine.getPointAtLength(courseLine.getTotalLength() * place / 40));
+const courseParts: [selector: string, frames: string[]][] = [
+  [".boat", places.map(({ x, y }, place) => {
+    const before = places[Math.max(0, place - 1)]!, after = places[Math.min(40, place + 1)]!;
+    return `translate(${x}cqw, ${y}cqh) rotate(atan2(${after.y - before.y}cqh, ${after.x - before.x}cqw))`;
+  })],
+  // Two opposite moves uncover the line behind the boat.
+  [".sailed", places.map(({ x }) => `translateX(${Math.min(0, x - 100)}cqw)`)],
+  [".sailed svg", places.map(({ x }) => `translateX(${Math.max(0, 100 - x)}cqw)`)],
+];
+let voyage: Animation[] = [];
+/**
+ * Sails the boat to a share of its course. The browser moves it by itself, so
+ * it doesn't stop while the page is busy.
+ */
+function sailCourse(share: number, durationMs: number, slowing = false): void {
+  const from = voyage[0]?.effect?.getComputedTiming().progress ?? .05;
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const way = Array.from({ length: 101 }, (_, step) => {
+    const time = (still ? Math.floor(step / 10) * 10 : step) / 100;
+    return share - (share - from) * (slowing ? Math.exp(-7 * time) : 1 - time);
+  });
+  for (const part of voyage) part.cancel();
+  voyage = courseParts.map(([selector, frames]) => course.querySelector(selector)!.animate(
+    { transform: frames },
+    { duration: still && !slowing ? 0 : durationMs, easing: `linear(${way.join()})`, fill: "forwards" },
+  ));
+}
+sailCourse(.05, 0);
 /**
  * Downloads the engine only to see how far it is. The import after it finds the
  * file in the browser's cache, under an address that lets the browser keep the
@@ -244,13 +275,16 @@ async function downloadEngine(): Promise<void> {
     for (let bytes = 0, chunk; !(chunk = await reader.read()).done;) {
       bytes += chunk.value.length;
       const share = Math.min(1, bytes / ENGINE_BYTES);
-      course.style.setProperty("--progress", String(share * .3));
+      sailCourse(.05 + share * .25, 250);
       course.ariaValueNow = String(Math.round(share * 100));
     }
   } catch { /* The import tries again and reports what is wrong. */ }
   clearTimeout(slow);
   status.textContent = "Drawing the sea…";
-  course.classList.add("drawing");
+  // Nobody can tell how long the browser builds the shaders: from a few seconds
+  // to most of a minute, nearly all of it for two of them. The boat only slows
+  // down.
+  sailCourse(.84, 40_000, true);
   course.ariaValueNow = null;
 }
 /**
@@ -408,6 +442,7 @@ try {
       if (trouble !== previousTrouble || trouble === "incompatible") updatePage();
     } else if (!connecting) {
       trouble = undefined;
+      if (!canvas.classList.contains("shown")) sailCourse(1, 900);
       canvas.classList.add("shown");
     }
     canvas.classList.toggle("still", trouble !== undefined);
