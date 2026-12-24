@@ -17,6 +17,8 @@ fn generate_environment_fields(
             textureStore(environment_field_output, invocation_id.xy, layer, layers[layer]);
         }
         let field = cloud_weather_field_from_environment_fields(position_m, sample);
+        let resolved_wind_m_s =
+            resolved_surface_wind_m_s_from_pressure(position_m, sample.atmosphere.pressure);
         textureStore(
             environment_field_output,
             invocation_id.xy,
@@ -28,11 +30,11 @@ fn generate_environment_fields(
                         max(scene.environment_field_grid_m.z, scene.environment_field_grid_m.w),
                     ),
                     field.weather,
-                    resolved_surface_wind_m_s_from_pressure(position_m, sample.atmosphere.pressure),
+                    resolved_wind_m_s,
                     upper_wind_m_s_from_atmosphere(position_m, field.atmosphere),
                 ),
                 sample.deck.z,
-                0.0,
+                land_wind_share(position_m, resolved_wind_m_s),
             ),
         );
         let sea = sea_drivers_from_pressure(position_m, sample.atmosphere.pressure);

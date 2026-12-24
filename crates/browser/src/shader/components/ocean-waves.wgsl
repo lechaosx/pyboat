@@ -886,7 +886,9 @@ fn visual_water_slopes_from_surface(
         atmosphere,
         tide,
     );
-    let sustained_speed_m_s = length(waves.surface_wind_m_s);
+    // Land upwind lays the short waves, which the wind raises within metres.
+    let land_share = land_wind_share(position_m, waves.surface_wind_m_s);
+    let sustained_speed_m_s = land_share * length(waves.surface_wind_m_s);
     // The wave sample leaves its forcing in `sampled_wave_forcing`.
     let decorative = decorative_water_normal_sample(
         position_m,
@@ -899,7 +901,7 @@ fn visual_water_slopes_from_surface(
         ),
     );
     let resolved_covariance = waves.slope_covariance + decorative.slope_covariance;
-    let wind_m_s = water_surface_wind_m_s(position_m, waves.surface_wind_m_s);
+    let wind_m_s = land_share * water_surface_wind_m_s(position_m, waves.surface_wind_m_s);
     let wind_speed_m_s = length(wind_m_s);
     let total = cox_munk_slope_variance(wind_speed_m_s);
     let upwind = select(

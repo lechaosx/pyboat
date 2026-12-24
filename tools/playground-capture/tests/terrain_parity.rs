@@ -840,6 +840,44 @@ fn rendered_resolved_wind_direction_matches_authoritative_rust() {
     assert!(tropical >= 4, "only {tropical} tropical positions compared");
 }
 
+/// The share of the wind land leaves over the water is the one that slows
+/// boats.
+#[test]
+fn rendered_land_wind_share_matches_authoritative_rust() {
+    let world = WorldGeometry::default();
+    let mut sheltered = 0;
+    for index in 0..48 {
+        let camera_m = Vector::new(
+            index as f32 * 1_300.0 - 30_000.0,
+            ((index * 7 % 48) as f32 / 48.0 - 0.5) * 44_000.0,
+        );
+        let pixels = render_diagnostic_image_with_view_at(
+            world,
+            camera_m,
+            0.0,
+            0.001,
+            "lighting_land_wind_share",
+            16,
+            1,
+        );
+        for (position_m, pixel) in wave_surface_points(camera_m, 16)
+            .into_iter()
+            .zip(pixels.chunks(4))
+        {
+            let environment = procedural_world_environment(world, SEED, 0, position_m);
+            let expected = environment.environment.true_wind_velocity_m_s.length()
+                / f64::from(environment.weather.wind_velocity_m_s.length());
+            let rendered = (f64::from(pixel[0]) * 256.0 + f64::from(pixel[1])) / 1.0e4;
+            assert!(
+                (rendered - expected).abs() < 0.01,
+                "at {position_m:?}: rendered {rendered}, Rust {expected}",
+            );
+            sheltered += usize::from(expected < 0.9);
+        }
+    }
+    assert!(sheltered >= 20, "only {sheltered} points behind land");
+}
+
 #[test]
 fn rendered_current_matches_authoritative_rust() {
     let world = WorldGeometry::default();

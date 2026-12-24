@@ -40,6 +40,11 @@ fn deck_rain_index(position_m: vec2<f32>, atmosphere: SurfaceAtmosphereSample) -
     return deck_rain_index_from_environment_fields(position_m);
 }
 
+// The share of the wind that land upwind leaves, from the same grid.
+fn land_wind_share(position_m: vec2<f32>, wind_m_s: vec2<f32>) -> f32 {
+    return land_wind_share_from_environment_fields(position_m);
+}
+
 // What raises the sea, from the same grid.
 fn sea_drivers(position_m: vec2<f32>) -> SeaDrivers {
     return sea_drivers_from_environment_fields(position_m);

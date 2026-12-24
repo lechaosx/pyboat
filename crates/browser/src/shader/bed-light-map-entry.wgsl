@@ -104,9 +104,12 @@ fn bed_light_reference_m(vertex: vec2<u32>) -> vec2<f32> {
 fn bed_light_frame_constants() {
     let camera_m = scene.camera_and_view_m.xy;
     surface_position_m = camera_m;
-    initialize_surface_tide_from_sample(environment_field_sample(camera_m).tide);
+    let environment = environment_field_sample(camera_m);
+    initialize_surface_tide_from_sample(environment.tide);
     initialize_celestial_lighting();
-    let speed_m_s = wave_tile_wind_speed_m_s();
+    // As the water above, whose short waves land upwind lays.
+    let wind_m_s = resolved_surface_wind_m_s_from_pressure(camera_m, environment.atmosphere.pressure);
+    let speed_m_s = land_wind_share(camera_m, wind_m_s) * wave_tile_wind_speed_m_s();
     let drivers = sea_drivers(camera_m);
     let sea = driven_wind_sea(drivers);
     var modes_variance = 0.0;

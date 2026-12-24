@@ -75,6 +75,22 @@ fn deck_rain_index(position_m: vec2<f32>, atmosphere: SurfaceAtmosphereSample) -
     ).z;
 }
 
+// The share of the wind that land upwind leaves over a point, as
+// `land_sheltered_wind` in crates/game/src/lib.rs shelters boats, but upwind
+// along the wind without its gusts.
+fn land_wind_share(position_m: vec2<f32>, wind_m_s: vec2<f32>) -> f32 {
+    let speed_m_s = length(wind_m_s);
+    if speed_m_s == 0.0 {
+        return 1.0;
+    }
+    var shelter = 0.0;
+    for (var distance_m = 16.0; distance_m <= 512.0; distance_m *= 2.0) {
+        let elevation_m = broad_landform_elevation_m(position_m - distance_m / speed_m_s * wind_m_s);
+        shelter = max(shelter, clamp(elevation_m / 1.5, 0.0, 1.0) / (1.0 + distance_m / 256.0));
+    }
+    return 1.0 - 0.7 * shelter;
+}
+
 // The shares `OpenWaterMap` in crates/game/src/open_water.rs stores, by column,
 // row and sector of travel: the wind sea's, then the swell's.
 @group(0) @binding(33)
