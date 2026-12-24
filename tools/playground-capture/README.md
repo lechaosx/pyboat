@@ -20,6 +20,19 @@ A fresh capture doesn't match a cloud view that has been running for a while,
 even at the same clock, because its clouds haven't drifted yet. `--cloud-motion`
 supplies the drift.
 
+## Filming
+
+```sh
+cargo run --release -p playground-capture -- --diagnostic scene_production \
+  --view-height 15 --boat 0,0,30 --boat-speed 3 --width 1920 --height 1080 \
+  --clip 10 --output >(ffmpeg -f rawvideo -pix_fmt rgba -s 1920x1080 \
+  -framerate 30 -i - -pix_fmt yuv420p /tmp/pyboat.mp4)
+```
+
+`--clip` writes the frames alone, uncompressed, for a program like ffmpeg. Its
+eye is adapted to every frame, and its boats hold their course through anything
+in their way.
+
 ## Finding a place
 
 ```sh
