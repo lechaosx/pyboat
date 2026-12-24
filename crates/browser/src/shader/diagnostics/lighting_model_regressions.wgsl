@@ -704,7 +704,7 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
         let elevation_m = elevations_m[column];
         let gradient = vec2<f32>(1.0, 0.0);
         let place_m = scene.camera_and_view_m.xy;
-        var color = terrain_rock_surface(place_m, gradient, gradient, elevation_m).color;
+        var color = terrain_rock_surface(place_m, gradient, gradient, elevation_m, country_rock(place_m, 0.6)).color;
         if input.position.y < 1.0 {
             surface_baking = true;
             color = terrain_surface(

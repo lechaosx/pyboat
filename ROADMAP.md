@@ -38,9 +38,11 @@ Only the owner drops or reorders wanted items.
 - **Waves on currents.** Waves steepen against a current, and a strong one stops
   them.
 - **A way to see currents.** The place in the order is not confirmed.
-- **Richer coasts.** Clearly different kinds of shore, each recognizable from
-  above, that blend naturally into their neighbours. Drowned valleys and coral
-  reefs exist; more kinds are missing. The place in the order is not confirmed.
+- **Richer coasts, the rest.** Clearly different kinds of shore, each
+  recognizable from above, that blend naturally into their neighbours. Five
+  rocks with their own stones, sand and belts of weed, drowned valleys and coral
+  reefs exist; more kinds are missing, such as silted bays. The place in the
+  order is not confirmed.
 - **Polar coast**, together with the sea ice: milky plumes of glacial flour, an
   ice foot and brash ice. Whether glaciers end in cliffs at the sea is open.
 - **Drawing the swell cheaply.** Noted, not scheduled. Boats already ride it.
@@ -178,10 +180,9 @@ proved to be fun.
 - **One wave pattern per view:** only if waves run over budget. Wide views would
   lose local waves, and crests under other boats would stop matching the server.
 - **Current ripples:** whether currents ripple sand where they outrun the waves.
-- **Sheltered rock:** whether its plants and lichen follow each coast's own
-  waves, now that land limits them.
 - **Sand color:** whether beds need shells and dark grains, which would still
-  show inside a boat's shadow.
+  show inside a boat's shadow. The sand's color already follows the coast's
+  rock, and shell and coral in warm water.
 
 ### Weather and light
 

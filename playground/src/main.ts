@@ -892,6 +892,16 @@ function environmentInput(pipeline: GPUComputePipeline): GPUBindGroup {
     ],
   });
 }
+function bakedSurfaceInput(pipeline: GPUComputePipeline): GPUBindGroup {
+  return device.createBindGroup({
+    layout: pipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: sceneBuffer } },
+      { binding: 4, resource: terrainCacheView },
+      { binding: 33, resource: openWater!.createView({ dimension: "2d-array" }) },
+    ],
+  });
+}
 
 type FieldPasses = {
   environmentPipeline: GPUComputePipeline;
@@ -1318,6 +1328,7 @@ function renderFrame(): Promise<void> {
   const worldEntered = enterWorld();
   if (worldEntered && sceneFields) {
     sceneFields.environmentSceneBindGroup = environmentInput(sceneFields.environmentPipeline);
+    bakedSurfacePass!.inputBindGroup = bakedSurfaceInput(bakedSurfacePass!.pipeline);
   }
   if (sizeTerrainDepth() || worldEntered) {
     if (installedScenePipelines && sceneFields) {
@@ -1838,13 +1849,7 @@ const fullSceneReady = new Promise<void>((resolve) => requestAnimationFrame(() =
     scenePipelinesVariant = variant;
     bakedSurfacePass = {
       pipeline: bakedSurfacePipeline,
-      inputBindGroup: device.createBindGroup({
-        layout: bakedSurfacePipeline.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: { buffer: sceneBuffer } },
-          { binding: 4, resource: terrainCacheView },
-        ],
-      }),
+      inputBindGroup: bakedSurfaceInput(bakedSurfacePipeline),
       playgroundBindGroup: device.createBindGroup({
         layout: bakedSurfacePipeline.getBindGroupLayout(1),
         entries: playgroundEntries,
