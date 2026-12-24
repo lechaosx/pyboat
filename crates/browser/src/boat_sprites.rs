@@ -93,8 +93,7 @@ impl Vertex {
 
 pub(crate) struct SpriteBatch {
     pub(crate) image: usize,
-    // Each sail batch contains one fixed cloth grid. Its fold-depth pass
-    // uses that grid alone so other sails cannot hide its folds.
+    // Each sail batch contains one fixed cloth grid.
     pub(crate) sail: bool,
     pub(crate) quads: bool,
     pub(crate) vertices: std::ops::Range<u32>,
@@ -803,10 +802,37 @@ impl BoatSprites {
         };
         let color_surfaces = surface_group(&targets.sail_depth);
         let fold_surfaces = surface_group(&targets.depth);
-        let mut first = true;
-        let mut batches = batches.iter().peekable();
-        while let Some(&batch) = batches.peek() {
-            if batch.sail {
+        let sail_rect = |batch: &SpriteBatch| {
+            let sail = batch.vertices.start as usize..batch.vertices.end as usize;
+            batch
+                .sail
+                .then(|| {
+                    occupied_rect(&vertices[sail], output_size, view_height_m, camera_height_m)
+                })
+                .flatten()
+        };
+        let mut drawn = 0;
+        while drawn < batches.len() {
+            // The fold depths hold one sail in a pixel, so sails share passes
+            // until one overlaps another. Mobile GPUs copy the whole target
+            // into and out of their tile memory for every further pass.
+            let mut sail_rects = Vec::new();
+            let count = batches[drawn..]
+                .iter()
+                .take_while(|batch| {
+                    let Some(rect) = sail_rect(batch) else {
+                        return true;
+                    };
+                    let alone = !sail_rects.iter().any(|&other| overlap(rect, other));
+                    sail_rects.push(rect);
+                    alone
+                })
+                .count();
+            let first = drawn == 0;
+            let group = &batches[drawn..drawn + count];
+            drawn += count;
+            let final_pass = drawn == batches.len();
+            if !sail_rects.is_empty() {
                 // Cloth hides its own rear folds even where its silhouette is
                 // filtered; those folds must not tint the cloth's front edge.
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -825,14 +851,15 @@ impl BoatSprites {
                     multiview_mask: None,
                 });
                 pass.set_bind_group(0, scene_bind_group, &[]);
-                pass.set_bind_group(1, &self.bind_groups[batch.image], &[]);
                 pass.set_bind_group(2, &fold_surfaces, &[]);
                 pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
                 pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.set_pipeline(&self.sail_depth_pipeline);
-                batch.draw(&mut pass);
+                for batch in group.iter().filter(|batch| batch.sail) {
+                    pass.set_bind_group(1, &self.bind_groups[batch.image], &[]);
+                    batch.draw(&mut pass);
+                }
             }
-            let final_pass = batches.clone().skip(1).all(|batch| !batch.sail);
             // Mobile GPUs copy stored samples out of their tile memory.
             let store = if final_pass {
                 wgpu::StoreOp::Discard
@@ -887,23 +914,18 @@ impl BoatSprites {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            first = false;
             pass.set_bind_group(0, scene_bind_group, &[]);
             pass.set_bind_group(2, &color_surfaces, &[]);
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
             pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-            if batch.sail {
-                let batch = batches.next().unwrap();
+            for batch in group {
+                pass.set_pipeline(if batch.sail {
+                    &self.sail_pipeline
+                } else {
+                    &self.sprite_pipeline
+                });
                 pass.set_bind_group(1, &self.bind_groups[batch.image], &[]);
-                pass.set_pipeline(&self.sail_pipeline);
                 batch.draw(&mut pass);
-            }
-            if batches.peek().is_some_and(|batch| !batch.sail) {
-                pass.set_pipeline(&self.sprite_pipeline);
-                while let Some(batch) = batches.next_if(|batch| !batch.sail) {
-                    pass.set_bind_group(1, &self.bind_groups[batch.image], &[]);
-                    batch.draw(&mut pass);
-                }
             }
         }
         self.compose(
@@ -1224,6 +1246,10 @@ fn occupied_rect(
             (high.y - low.y) as u32,
         ]
     })
+}
+
+fn overlap(a: [u32; 4], b: [u32; 4]) -> bool {
+    (0..2).all(|axis| a[axis] < b[axis] + b[axis + 2] && b[axis] < a[axis] + a[axis + 2])
 }
 
 fn vertex_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {

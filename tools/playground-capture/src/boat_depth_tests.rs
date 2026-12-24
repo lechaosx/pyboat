@@ -235,10 +235,20 @@ fn overlapping_boats_have_the_same_visible_surfaces_in_either_submission_order()
 }
 
 fn cloth_image(alpha: u8) -> Vec<u8> {
+    cloth_image_with(|_| alpha)
+}
+
+/// Cloth whose opacity follows the share of the way along the boom.
+fn cloth_image_with(alpha: impl Fn(f32) -> u8) -> Vec<u8> {
     let mut rgba = vec![0; 1024 * 1536 * 4];
     for y in 985..1405 {
         for x in 48..474 {
-            rgba[(y * 1024 + x) * 4..(y * 1024 + x) * 4 + 4].copy_from_slice(&[30, 220, 70, alpha]);
+            rgba[(y * 1024 + x) * 4..(y * 1024 + x) * 4 + 4].copy_from_slice(&[
+                30,
+                220,
+                70,
+                alpha((x - 48) as f32 / 426.0),
+            ]);
         }
     }
     let mut png = Vec::new();
@@ -594,4 +604,39 @@ fn filtered_cloth_shows_its_hull_backing_instead_of_the_sea() {
         }
     }
     assert!(checked > 100);
+}
+
+#[test]
+fn thin_cloth_shows_the_sail_below_it() {
+    let fixture = Fixture::new();
+    let blank = transparent_png();
+    let cloth = cloth_image_with(|along| if along < 0.5 { 64 } else { 255 });
+    let images = [&blank, cloth.as_slice(), &blank, &blank, &blank];
+    let mut above = scene(1, 0.0, false);
+    above.sail_luff_m = 5.0;
+    let mut below = scene(2, 0.0, false);
+    below.sail_luff_m = 0.5;
+    // The dense half of the lower sail lies below the thin half of the upper.
+    let half_boom_m = 0.5 * (below.sail_m[1] - below.sail_m[0]);
+    move_scene(&mut below, -half_boom_m);
+    let above_only = fixture.render(std::slice::from_ref(&above), images, "thin-above");
+    let below_only = fixture.render(std::slice::from_ref(&below), images, "dense-below");
+    let combined = fixture.render(&[above, below], images, "thin-over-dense");
+    let mut checked = 0;
+    for ((above, below), combined) in above_only
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(below_only.as_chunks::<4>().0)
+        .zip(combined.as_chunks::<4>().0)
+    {
+        if (1..255).contains(&above[3]) && below[3] == 255 {
+            assert_eq!(combined[3], 255, "the thin cloth hid the sail below it");
+            checked += 1;
+        }
+    }
+    assert!(
+        checked > 100,
+        "only {checked} pixels of thin cloth over a sail were exercised"
+    );
 }
