@@ -1233,6 +1233,53 @@ async fn a_player_whose_connection_drops_gets_their_boat_back() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn players_who_join_at_once_each_get_one_boat_clear_of_the_others() {
+    let server = start_server();
+    let mut clients = Vec::new();
+    for _ in 0..6 {
+        clients.push(connect_spectator(&server).await.0);
+    }
+    let join = encode_client_message(&ClientMessage::Join {
+        nickname: "Sailor".into(),
+        input_sequence: 1,
+    })
+    .unwrap();
+    for client in &clients {
+        send_reliable(&client.connection, &join).await;
+        send_reliable(&client.connection, &join).await;
+    }
+
+    let mut starts_m = Vec::<[f64; 2]>::new();
+    for client in &clients {
+        let boat = timeout(Duration::from_secs(2), async {
+            loop {
+                let (_, boats, _) = next_snapshot(client).await;
+                if let Some(boat) = boats
+                    .into_iter()
+                    .find(|boat| boat.acknowledged_input.is_some())
+                {
+                    break boat;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        for [x_m, y_m] in &starts_m {
+            let distance_m = (boat.x - x_m).hypot(boat.y - y_m);
+            // They start 8 m apart and drift in the waves until they are seen.
+            assert!(distance_m > 6.0, "{distance_m} m apart");
+        }
+        starts_m.push([boat.x, boat.y]);
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (newcomer, _) = connect_spectator(&server).await;
+    let ServerMessage::Snapshot { players, .. } = receive_snapshot(&newcomer).await else {
+        panic!("expected a snapshot");
+    };
+    assert_eq!(players.unwrap().len(), 6);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_visitor_to_a_full_match_watches_and_learns_when_a_boat_is_free() {
     let server = start_server();
     let mut players = Vec::new();
@@ -1310,6 +1357,16 @@ async fn a_player_returns_although_their_dead_connection_fills_the_last_place() 
     })
     .unwrap();
     send_reliable(&dead.connection, &join).await;
+    timeout(Duration::from_secs(2), async {
+        while !next_snapshot(&dead)
+            .await
+            .1
+            .iter()
+            .any(|boat| boat.acknowledged_input.is_some())
+        {}
+    })
+    .await
+    .unwrap();
     let mut spectators = Vec::new();
     for _ in 1..80 {
         spectators.push(connect_spectator(&server).await.0);
