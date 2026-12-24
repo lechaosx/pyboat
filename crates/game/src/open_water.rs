@@ -3,7 +3,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 use physics::glamx::Vec2 as Vector;
 use simulation::WorldGeometry;
 
-use super::broad_landform_elevation_m;
+use super::{broad_landform_elevation_m, coral_growth_at};
 
 /// The directions of travel the map holds, `TAU / 16` apart from east.
 const OPEN_WATER_SECTORS: usize = 16;
@@ -31,6 +31,13 @@ const SWELL_RECOVERY_M: f32 = 6_000.0;
 /// winds typically act in WAVEWATCH III's global fields. `open_water_m` in
 /// ocean-waves.wgsl mirrors it.
 const TRUE_DISTANCE_M: f64 = 400.0;
+/// The broad landform between these heights carries a reef that waves break on:
+/// there `coral_reef_flat` has built most of the way up to the surface.
+const REEF_LANDFORM_M: [f32; 2] = [-4.6, -3.2];
+/// The share of their energy waves keep across a reef: the crest alone takes
+/// 86% on average (Ferrario et al. 2014, Nat. Commun. 5, 3794). Compromise: the
+/// tide changes nothing, where real reefs let more through at high water.
+const REEF_TRANSMISSION: f32 = 0.14;
 
 /// How far waves came over open water to each place, by the direction they
 /// travel toward, which gives lees, bays and channels their smaller seas. It
@@ -38,13 +45,13 @@ const TRUE_DISTANCE_M: f64 = 400.0;
 ///
 /// The land of `broad_landform_elevation_m`, on cells of about 128 m, is swept
 /// once along each heading. From cell to cell the shares grow over the step, and
-/// the part of a cell that is land stops as much of them. Sweeping the distances
+/// the part of a cell that is land stops as much of them, as a reef does most. Sweeping the distances
 /// instead would let waves from the open sea through cells that are nearly land.
 ///
 /// Compromises: waves keep their heading, so they neither bend around headlands
 /// nor turn toward shallows; coves and islets under about 200 m across blur,
-/// which leaves higher waves in narrow coves; and reefs, tides and sea ice stop
-/// no waves.
+/// which leaves higher waves in narrow coves; and tides and sea ice stop no
+/// waves.
 pub struct OpenWaterMap {
     cells: [usize; 2],
     world_m: [f64; 2],
@@ -157,7 +164,32 @@ pub struct OpenWaterMapBuild {
     elevation_m: Vec<f32>,
     /// The share of the waves reaching each cell that land there stops.
     land: Vec<f32>,
+    reefs: Vec<ReefCell>,
     steps_taken: usize,
+}
+
+/// A cell whose ground reaches the heights a reef grows on.
+struct ReefCell {
+    cell: usize,
+    elevation_m: f32,
+    /// How much the broad landform rises to the next column and the next row.
+    rise_m: [f32; 2],
+    growth: f32,
+}
+
+impl ReefCell {
+    /// The share of their energy waves keep that cross the cell by `step`, in
+    /// columns and rows. A reef is a band of heights, of which each cell on
+    /// their way takes the part they climb there, so waves meet the whole reef
+    /// once however many cells it spans, and pass along it freely.
+    fn passing_share(&self, step: [f32; 2]) -> f32 {
+        let climb_m = (self.rise_m[0] * step[0] + self.rise_m[1] * step[1]).abs();
+        let [lowest_m, highest_m] = REEF_LANDFORM_M;
+        let crossed_m = (self.elevation_m + 0.5 * climb_m).min(highest_m)
+            - (self.elevation_m - 0.5 * climb_m).max(lowest_m);
+        let crossed = crossed_m.max(0.0) / (highest_m - lowest_m);
+        libm::powf(REEF_TRANSMISSION, crossed * self.growth)
+    }
 }
 
 impl OpenWaterMapBuild {
@@ -175,7 +207,8 @@ impl OpenWaterMapBuild {
                 shares: vec![[0; 2]; OPEN_WATER_SECTORS * count],
             },
             elevation_m: Vec::with_capacity(count),
-            land: Vec::new(),
+            land: Vec::with_capacity(count),
+            reefs: Vec::new(),
             steps_taken: 0,
         }
     }
@@ -189,7 +222,7 @@ impl OpenWaterMapBuild {
             self.sample_elevation(step);
         } else if step < rows + HEADINGS {
             if step == rows {
-                self.land = land_shares(self.map.cells, &self.elevation_m);
+                self.find_shores();
             }
             self.sweep_heading(step - rows);
         } else {
@@ -218,6 +251,43 @@ impl OpenWaterMapBuild {
         }));
     }
 
+    /// Finds the share of each cell that is land, by how far its coast lies from
+    /// its centre along the slope there, and the cells that may hold a reef.
+    fn find_shores(&mut self) {
+        let [columns, rows] = self.map.cells;
+        let [width_m, height_m] = self.map.world_m;
+        let at = |column: usize, row: usize| self.elevation_m[row * columns + column];
+        for row in 0..rows {
+            for column in 0..columns {
+                let rise_m = [
+                    0.5 * (at((column + 1) % columns, row)
+                        - at((column + columns - 1) % columns, row)),
+                    0.5 * (at(column, (row + 1).min(rows - 1)) - at(column, row.saturating_sub(1))),
+                ];
+                let fall_m = rise_m[0].abs() + rise_m[1].abs();
+                let elevation_m = at(column, row);
+                self.land
+                    .push((0.5 + elevation_m / fall_m.max(1.0e-3)).clamp(0.0, 1.0));
+                let [lowest_m, highest_m] = REEF_LANDFORM_M;
+                if elevation_m + 0.5 * fall_m > lowest_m && elevation_m - 0.5 * fall_m < highest_m {
+                    let position_m = Vector::new(
+                        ((column as f64 + 0.5) / columns as f64 * width_m) as f32,
+                        (((row as f64 + 0.5) / rows as f64 - 0.5) * height_m) as f32,
+                    );
+                    let growth = coral_growth_at(self.world_geometry, self.match_seed, position_m);
+                    if growth > 0.0 {
+                        self.reefs.push(ReefCell {
+                            cell: row * columns + column,
+                            elevation_m,
+                            rise_m,
+                            growth: growth as f32,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
     fn sweep_heading(&mut self, heading: usize) {
         let sector = heading / HEADINGS_PER_SECTOR;
         let within = (heading % HEADINGS_PER_SECTOR) as f64 + 0.5;
@@ -225,11 +295,20 @@ impl OpenWaterMapBuild {
         let heading_rad = sectors * std::f64::consts::TAU / OPEN_WATER_SECTORS as f64;
         let cells = self.map.cells;
         let first = sector * cells[0] * cells[1];
+        // From cell to cell the sweep moves one along its main axis.
+        let (north, east) = libm::sincos(heading_rad);
+        let cell_m = [0, 1].map(|axis| self.map.world_m[axis] / cells[axis] as f64);
+        let step = [east / cell_m[0], north / cell_m[1]];
+        let step = step.map(|along| (along / step[0].abs().max(step[1].abs())) as f32);
+        let mut stopped = self.land.clone();
+        for reef in &self.reefs {
+            stopped[reef.cell] = 1.0 - (1.0 - stopped[reef.cell]) * reef.passing_share(step);
+        }
         let shares = &mut self.map.shares[first..];
         sweep(
             cells,
             self.map.world_m,
-            &self.land,
+            &stopped,
             heading_rad,
             |cell, arriving| {
                 for (stored, share) in shares[cell].iter_mut().zip(arriving) {
@@ -275,23 +354,6 @@ fn stored_share(share: f32) -> u16 {
     (share * f32::from(u16::MAX) + 0.5) as u16
 }
 
-/// The share of each cell that is land, by how far its coast lies from its
-/// centre along the slope there.
-fn land_shares([columns, rows]: [usize; 2], elevation_m: &[f32]) -> Vec<f32> {
-    let at = |column: usize, row: usize| elevation_m[row * columns + column];
-    let mut land = Vec::with_capacity(columns * rows);
-    for row in 0..rows {
-        for column in 0..columns {
-            let across =
-                at((column + 1) % columns, row) - at((column + columns - 1) % columns, row);
-            let along = at(column, (row + 1).min(rows - 1)) - at(column, row.saturating_sub(1));
-            let fall_m = 0.5 * (across.abs() + along.abs());
-            land.push((0.5 + at(column, row) / fall_m.max(1.0e-3)).clamp(0.0, 1.0));
-        }
-    }
-    land
-}
-
 /// Calls `visit` with each cell and the shares of the wind sea and the swell
 /// that arrive at it travelling toward `heading_rad`: a line of cells across
 /// the heading at a time, downwind. Around the world the sweep goes twice, so
@@ -300,7 +362,7 @@ fn land_shares([columns, rows]: [usize; 2], elevation_m: &[f32]) -> Vec<f32> {
 fn sweep(
     [columns, rows]: [usize; 2],
     world_m: [f64; 2],
-    land: &[f32],
+    stopped: &[f32],
     heading_rad: f64,
     mut visit: impl FnMut(usize, [f32; 2]),
 ) {
@@ -356,7 +418,7 @@ fn sweep(
                 visit(cell, arriving);
             }
             for kind in 0..2 {
-                next[kind] = (1.0 - (1.0 - arriving[kind]) * left[kind]) * (1.0 - land[cell]);
+                next[kind] = (1.0 - (1.0 - arriving[kind]) * left[kind]) * (1.0 - stopped[cell]);
             }
         }
         std::mem::swap(&mut line, &mut next);

@@ -1,4 +1,4 @@
-use game::{broad_landform_elevation_m, open_water_map};
+use game::{broad_landform_elevation_m, open_water_map, procedural_terrain_elevation_m};
 use physics::glamx::Vec2 as Vector;
 use simulation::WorldGeometry;
 
@@ -48,7 +48,8 @@ fn marched_open_water_m(position_m: Vector, direction_rad: f64) -> f64 {
 
 /// The height share a 10 m/s wind's sea reaches over the map's open water is
 /// that over open water marched upwind across the landform the map samples:
-/// within 0.06 at the median of 48 places and 0.2 at nine in ten.
+/// within 0.06 at the median of 48 places poleward of the coral and 0.2 at nine
+/// in ten.
 #[test]
 fn the_map_finds_the_open_water_that_marching_upwind_finds() {
     let map = open_water_map(world(), SEED);
@@ -58,7 +59,10 @@ fn the_map_finds_the_open_water_that_marching_upwind_finds() {
             .significant_height_m()
             / sea.significant_height_m()
     };
-    let mut errors: Vec<f64> = water_points(48)
+    let coral_m = (world().height_m() * 33.0 / 180.0) as f32;
+    let mut errors: Vec<f64> = water_points(200)
+        .filter(|(position_m, _)| position_m.y.abs() > coral_m)
+        .take(48)
         .map(|(position_m, direction_rad)| {
             // As the map weights them: directions within 90° by cos² of their
             // angle, open distances saturating over 16 km, distances stretching
@@ -113,4 +117,42 @@ fn open_water_joins_around_the_world_and_around_the_compass() {
             }
         }
     }
+}
+
+/// Coral reefs break the swell running ashore: over lagoons, 0.43 to 0.57 of the
+/// energy outside the reef is left in twelve worlds, and 0.98 without reefs.
+#[test]
+fn reefs_calm_the_lagoons_behind_them() {
+    let (world, map) = (world(), open_water_map(world(), SEED));
+    let landform_m = |position_m: Vector| broad_landform_elevation_m(world, SEED, position_m);
+    let (mut lagoons, mut inside, mut outside) = (0, 0.0, 0.0);
+    for (position_m, _) in water_points(40_000) {
+        if !(-2.5..-1.0).contains(&landform_m(position_m)) {
+            continue;
+        }
+        let rise =
+            |step_m: Vector| landform_m(position_m + step_m) - landform_m(position_m - step_m);
+        let onshore = Vector::new(rise(20.0 * Vector::X), rise(20.0 * Vector::Y)).normalize();
+        let seaward = |distance_m: i32| position_m - distance_m as f32 * onshore;
+        let Some(open_m) = (1..60)
+            .map(|step| 10 * step)
+            .find(|&distance_m| landform_m(seaward(distance_m)) < -8.0)
+        else {
+            continue;
+        };
+        let reef = (0..open_m / 5)
+            .any(|step| procedural_terrain_elevation_m(world, SEED, seaward(5 * step)) > -1.0);
+        if !reef || procedural_terrain_elevation_m(world, SEED, position_m) > -1.5 {
+            continue;
+        }
+        let toward_rad = f64::from(onshore.y.atan2(onshore.x));
+        lagoons += 1;
+        inside += map.swell_share(position_m, toward_rad);
+        outside += map.swell_share(seaward(open_m), toward_rad);
+    }
+    assert!(lagoons >= 20, "{lagoons} lagoon places");
+    assert!(
+        inside < 0.7 * outside,
+        "{inside} inside, {outside} outside, over {lagoons} places"
+    );
 }
