@@ -7,6 +7,8 @@ const VIEW_M: f32 = 9.0;
 // A day on which no deck overcasts the origin, so the light keeps the
 // sprites' colours bright.
 const WORLD_TIME_SECONDS: f64 = 12.0 * 86_400.0 + 0.3;
+// A night with a nearly full Moon high in a sky as clear.
+const MOONLIT_TIME_SECONDS: f64 = 462_600.3;
 
 struct Fixture {
     device: wgpu::Device,
@@ -15,6 +17,8 @@ struct Fixture {
     scene: wgpu::BindGroup,
     size: (u32, u32),
     view_m: f32,
+    world_time_seconds: f64,
+    light_every_pixel: bool,
 }
 
 impl Fixture {
@@ -23,6 +27,12 @@ impl Fixture {
     }
 
     fn at(size: (u32, u32), view_m: f32) -> Self {
+        Self::lit(size, view_m, WORLD_TIME_SECONDS, 1.0)
+    }
+
+    /// The view at `world_time_seconds`, seen by an eye adapted to `eye_light`
+    /// in scene light.
+    fn lit(size: (u32, u32), view_m: f32, world_time_seconds: f64, eye_light: f32) -> Self {
         let (_, device, queue) =
             pollster::block_on(hardware_device(wgpu::Features::empty())).unwrap();
         let uniform_layout = uniform_layout(&device, "boat fixture uniforms");
@@ -43,13 +53,13 @@ impl Fixture {
             width: size.0,
             height: size.1,
             view_height_m: view_m,
-            world_time_seconds: WORLD_TIME_SECONDS,
+            world_time_seconds,
             ..default_options()
         };
         let weather = game::procedural_weather(
             WorldGeometry::default(),
             options.seed,
-            (WORLD_TIME_SECONDS * TICKS_PER_SECOND as f64) as u64,
+            (world_time_seconds * TICKS_PER_SECOND as f64) as u64,
             Vector::ZERO,
         );
         assert!(
@@ -89,7 +99,7 @@ impl Fixture {
         );
         let uniform_group = bind_group(&device, &uniform_layout, &buffer, "boat fixture uniforms");
         let mut encoder = device.create_command_encoder(&Default::default());
-        adaptation_field.encode_uniform(&mut encoder, 1.0, [1.0; 3]);
+        adaptation_field.encode_uniform(&mut encoder, eye_light, [1.0; 3]);
         fields.encode(
             &mut encoder,
             &uniform_group,
@@ -109,6 +119,8 @@ impl Fixture {
             scene,
             size,
             view_m,
+            world_time_seconds,
+            light_every_pixel: false,
         }
     }
 
@@ -121,6 +133,7 @@ impl Fixture {
             &self.layout,
             wgpu::TextureFormat::Rgba8UnormSrgb,
             images,
+            self.light_every_pixel,
         )
         .unwrap();
         let output = capture_texture(&self.device, size.0, size.1);
@@ -176,7 +189,7 @@ impl Fixture {
             view_m,
             DroneCamera::PRODUCTION_HEIGHT_M,
             view_m / size.1 as f32,
-            WORLD_TIME_SECONDS,
+            self.world_time_seconds,
         );
         let rgba = read_texture(&self.device, &self.queue, encoder, &output).unwrap();
         if let Ok(dir) = env::var("PYBOAT_BOAT_DEPTH_ARTIFACTS") {
@@ -232,6 +245,31 @@ fn overlapping_boats_have_the_same_visible_surfaces_in_either_submission_order()
         .filter(|(a, b)| a != b)
         .count();
     assert_eq!(changed, 0, "submission order changes {changed} pixels");
+}
+
+#[test]
+fn light_at_a_boats_corners_matches_the_light_in_every_pixel() {
+    // Each eye is adapted to its light, or the moonlit boat would be black.
+    for (name, time_seconds, eye_light) in [
+        ("sunlit", WORLD_TIME_SECONDS, 1.0),
+        ("moonlit", MOONLIT_TIME_SECONDS, 4e-7),
+    ] {
+        let mut fixture = Fixture::lit(SIZE, VIEW_M, time_seconds, eye_light);
+        let boats = [scene(1, 0.4, false)];
+        let corners = fixture.render(&boats, browser::BOAT_IMAGES, &format!("{name}-corners"));
+        fixture.light_every_pixel = true;
+        let pixels = fixture.render(&boats, browser::BOAT_IMAGES, &format!("{name}-pixels"));
+        let largest = corners
+            .iter()
+            .zip(&pixels)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        assert!(
+            largest <= 2,
+            "the light at the corners changes a {name} pixel by {largest} levels"
+        );
+    }
 }
 
 fn cloth_image(alpha: u8) -> Vec<u8> {

@@ -3131,6 +3131,7 @@ fn render_world(
                     wgpu::TextureFormat::Rgba8UnormSrgb
                 },
                 images,
+                false,
             )?),
         };
         let pairs: Vec<_> = options

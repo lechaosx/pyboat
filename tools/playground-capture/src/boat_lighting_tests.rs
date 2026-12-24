@@ -165,7 +165,7 @@ pub(super) fn sprite_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         },
         wgpu::BindGroupLayoutEntry {
             binding: 1,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float { filterable: false },
                 view_dimension: wgpu::TextureViewDimension::D2Array,
@@ -209,6 +209,7 @@ fn mast_casts_a_shadow_beyond_the_caster_far_plane() {
         &layout,
         wgpu::TextureFormat::Rgba8UnormSrgb,
         [&blank, &blank, browser::BOAT_IMAGES[2], &blank, &blank],
+        false,
     )
     .unwrap();
     let scene = boat(Vector::new(-14900.0, -5330.0));
@@ -301,6 +302,7 @@ fn mast_casts_a_shadow_beyond_the_caster_far_plane() {
         &layout,
         wgpu::TextureFormat::Rgba8UnormSrgb,
         [&blank, browser::BOAT_IMAGES[1], &blank, &blank, &blank],
+        false,
     )
     .unwrap();
     let mut encoder = device.create_command_encoder(&Default::default());
@@ -351,6 +353,7 @@ fn probe_sun_coverage(read: &str, smeared: bool, points: &[[f32; 4]]) -> (Vec<f3
         &sprite_layout(&device),
         wgpu::TextureFormat::Rgba8UnormSrgb,
         [browser::BOAT_IMAGES[0], &blank, &blank, &blank, &blank],
+        false,
     )
     .unwrap();
     let world = WorldGeometry::default();

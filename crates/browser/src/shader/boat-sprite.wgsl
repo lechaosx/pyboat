@@ -26,12 +26,19 @@ struct BoatSpriteOutput {
     @location(1) coverage: f32,
     // Position in CSS pixels from the top left, independent of render resolution.
     @location(2) @interpolate(linear) css_position_px: vec2<f32>,
-    // The sea-level offset from the view centre seen through the fragment.
-    @location(3) @interpolate(linear) view_offset_m: vec2<f32>,
-    @location(4) @interpolate(linear) projected_sheer_m: f32,
-    @location(5) world_position_m: vec3<f32>,
+    // The sea-level offset from the view centre seen through the fragment, then
+    // the projected sheer.
+    @location(3) @interpolate(linear) view_offset_and_sheer_m: vec3<f32>,
+    @location(4) world_position_m: vec3<f32>,
     // The share of a foundering wreck still drawn; above one afloat.
-    @location(6) @interpolate(flat) remaining: f32,
+    @location(5) @interpolate(flat) remaining: f32,
+    // `BoatLight`, which changes too little over a boat to be worked out in
+    // every pixel, so its corners do it. The shadows stay with the pixels.
+    @location(6) sun: vec4<f32>,
+    @location(7) moon: vec4<f32>,
+    @location(8) sky_light: vec4<f32>,
+    @location(9) sun_light: vec4<f32>,
+    @location(10) moon_light: vec4<f32>,
 };
 
 // Projection and lighting retain the full view's coordinates when the boat
@@ -55,8 +62,10 @@ fn vertex_boat_sprite(input: BoatVertexInput) -> BoatSpriteOutput {
     output.color = input.color;
     let hull = input.color.z >= 0.0;
     output.coverage = select(input.coverage_or_projected_sheer_m, 1.0, hull);
-    output.projected_sheer_m = select(0.0, input.coverage_or_projected_sheer_m, hull);
-    output.view_offset_m = point.xy / scale;
+    output.view_offset_and_sheer_m = vec3<f32>(
+        point.xy / scale,
+        select(0.0, input.coverage_or_projected_sheer_m, hull),
+    );
     let css_view_height_px = scene.css_view_height_px;
     output.css_position_px = (vec2<f32>(0.5, -0.5) * clip_xy / scale + 0.5) * vec2<f32>(
         css_view_height_px * scene.camera_and_view_m.z / scene.camera_and_view_m.w,
@@ -64,6 +73,12 @@ fn vertex_boat_sprite(input: BoatVertexInput) -> BoatSpriteOutput {
     );
     output.world_position_m = point;
     output.remaining = input.foundering.y;
+    let light = boat_light(point);
+    output.sun = light.sun;
+    output.moon = light.moon;
+    output.sky_light = light.sky_light;
+    output.sun_light = light.sun_light;
+    output.moon_light = light.moon_light;
     return output;
 }
 
@@ -72,12 +87,13 @@ fn vertex_boat_sprite(input: BoatVertexInput) -> BoatSpriteOutput {
 // through it by the depth this returns, where positive. The occlusion edge
 // has the scene's resolution.
 fn depth_below_surface_m(input: BoatSpriteOutput) -> f32 {
-    let view = vec2<f32>(0.5) + vec2<f32>(1.0, -1.0) * input.view_offset_m / scene.camera_and_view_m.zw;
+    let view = vec2<f32>(0.5) + vec2<f32>(1.0, -1.0) * input.view_offset_and_sheer_m.xy / scene.camera_and_view_m.zw;
     let size = vec2<i32>(textureDimensions(surface_height));
     let texel = clamp(vec2<i32>(floor(view * vec2<f32>(size))), vec2<i32>(0), size - 1);
     var height_m = input.world_position_m.z;
     if input.color.z >= 0.0 {
-        height_m = input.projected_sheer_m / (1.0 + input.projected_sheer_m / scene.drone_camera.x);
+        let projected_sheer_m = input.view_offset_and_sheer_m.z;
+        height_m = projected_sheer_m / (1.0 + projected_sheer_m / scene.drone_camera.x);
     }
     return textureLoad(surface_height, texel, 0).r - height_m;
 }
@@ -93,35 +109,80 @@ fn wreck_light_through_water(depth_m: f32) -> vec3<f32> {
     return exp(-per_m * depth_m * (1.0 / WATER_DIFFUSE_COSINE + 1.0));
 }
 
-// The light on a surface at `position_m` from the view centre that faces
-// `normal`, where the birds leave `bird_shadow` of the Sun's beam.
-fn boat_illumination(position_m: vec3<f32>, normal: vec3<f32>, bird_shadow: f32) -> vec3<f32> {
-    boat_shadow_receiver_normal = normal;
+// Whether each pixel of a boat works out its own light instead of taking its
+// corners'.
+override LIGHT_EVERY_PIXEL: bool = false;
+
+// The light at a place without the shadows.
+struct BoatLight {
+    // The Sun's direction and `sun_amount`, then the Moon's.
+    sun: vec4<f32>,
+    moon: vec4<f32>,
+    // The diffuse light from all around, then `moon_cloud_shadow_weight`.
+    sky_light: vec4<f32>,
+    // Each beam's light on a surface facing it, then the share the clouds pass
+    // on average over the region.
+    sun_light: vec4<f32>,
+    moon_light: vec4<f32>,
+};
+
+// The light at `position_m` from the view centre.
+fn boat_light(position_m: vec3<f32>) -> BoatLight {
     surface_position_m = canonical_world_position(scene.camera_and_view_m.xy + position_m.xy);
-    surface_view_offset_m = position_m.xy;
-    visual_pixel_footprint_m = scene.world_phases_and_pixel_footprint_m.w;
     tuning = production_tuning();
-    landscape_visibility = vec4<f32>(1.0);
     let fields = environment_field_sample(surface_position_m);
     surface_cloud_weather = cloud_weather_field_from_environment_fields(surface_position_m, fields).weather;
-    initialize_surface_tide_from_sample(fields.tide);
     initialize_celestial_lighting();
     local_aerosol_optical_depth = local_aerosol_optical_depth_at(surface_cloud_weather);
     regional_aerosol_optical_depth = regional_aerosol_optical_depth_at(surface_cloud_weather.regional);
     let receiver = celestial_receiver_light_at_height(position_m.z);
     let light = surface_light_at(regional_canopy_conditions(surface_cloud_weather), receiver);
     let split = light.ambient.split;
-    let sky = vec3<f32>(0.5 + 0.5 * normal.z);
-    let response = SurfaceLightResponse(sky, sky, sky,
-        vec3<f32>(split.normal.x * max(dot(normal, receiver.sun_direction), 0.0)),
-        vec3<f32>(split.normal.y * max(dot(normal, receiver.moon_direction), 0.0)));
-    let receiver_m = vec3<f32>(camera_relative_position_m(receiver.position_m), receiver.height_m);
-    let boat_shadow = vec2<f32>(
-        boat_shadow_transmittance(receiver_m, 0u) * bird_shadow,
-        boat_shadow_transmittance(receiver_m, 1u),
+    let bounce = sampled_ground_bounce_conditions(surface_position_m);
+    let beam_transmittance = bounce.cumulus_beam_transmittance * light.ambient.beam_transmittance;
+    let diffuse = surface_diffuse_light(light, beam_transmittance, bounce, vec4<f32>(1.0));
+    return BoatLight(
+        vec4<f32>(receiver.sun_direction, receiver.sun_amount),
+        vec4<f32>(receiver.moon_direction, receiver.moon_amount),
+        vec4<f32>(diffuse.clear_sky + diffuse.canopy + diffuse.bounce, moon_cloud_shadow_weight(receiver, light.ambient)),
+        vec4<f32>(split.normal.x * light.sun_color, beam_transmittance.x),
+        vec4<f32>(split.normal.y * light.moon_color, beam_transmittance.y),
     );
-    return fragment_surface_light(receiver, landform_shadow_transmittance(receiver), boat_shadow, response,
-        light, sampled_ground_bounce_conditions(surface_position_m), vec4<f32>(1.0), 1.0)
+}
+
+// The light on a surface at `position_m` from the view centre that faces
+// `normal`, in the `light` there, where the birds leave `bird_shadow` of the
+// Sun's beam.
+fn boat_illumination(position_m: vec3<f32>, light: BoatLight, normal: vec3<f32>, bird_shadow: f32) -> vec3<f32> {
+    boat_shadow_receiver_normal = normal;
+    surface_position_m = canonical_world_position(scene.camera_and_view_m.xy + position_m.xy);
+    surface_view_offset_m = position_m.xy;
+    visual_pixel_footprint_m = scene.world_phases_and_pixel_footprint_m.w;
+    tuning = production_tuning();
+    landscape_visibility = vec4<f32>(1.0);
+    let receiver = CelestialReceiverLight(
+        surface_position_m,
+        position_m.z,
+        earth_horizon_z_at_height(position_m.z),
+        light.sun.xyz,
+        light.moon.xyz,
+        // An eclipse is already in `light`.
+        0.0,
+        light.sun.w,
+        light.moon.w,
+    );
+    let receiver_m = vec3<f32>(camera_relative_position_m(receiver.position_m), receiver.height_m);
+    let shadow = landform_shadow_transmittance(receiver)
+        * vec2<f32>(
+            boat_shadow_transmittance(receiver_m, 0u) * bird_shadow,
+            boat_shadow_transmittance(receiver_m, 1u),
+        )
+        * surface_cloud_shadows(
+            receiver, vec2<f32>(light.sun_light.w, light.moon_light.w), light.sky_light.w, 1.0,
+        );
+    return (0.5 + 0.5 * normal.z) * light.sky_light.xyz
+        + shadow.x * max(dot(normal, receiver.sun_direction), 0.0) * light.sun_light.xyz
+        + shadow.y * max(dot(normal, receiver.moon_direction), 0.0) * light.moon_light.xyz
         + lightning_matte_light(receiver, normal) + lantern_matte_light(receiver, normal);
 }
 
@@ -208,8 +269,10 @@ fn shade_boat_sprite(
     if flame {
         stimulus = LANTERN_COLOR * (-input.color.z - 3.0);
     } else {
+        var light = BoatLight(input.sun, input.moon, input.sky_light, input.sun_light, input.moon_light);
+        if LIGHT_EVERY_PIXEL { light = boat_light(input.world_position_m); }
         stimulus = color * boat_illumination(
-            input.world_position_m, normal, bird_shadow_transmittance(input.world_position_m),
+            input.world_position_m, light, normal, bird_shadow_transmittance(input.world_position_m),
         );
     }
     var opacity = 1.0;
