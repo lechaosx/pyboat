@@ -8,7 +8,7 @@ pub use simulation::WorldGeometry;
 // the world `game` generates from a match seed, because clients predict and
 // render that world from the seed in Welcome. Predicted boat geometry must also
 // agree between clients and servers.
-pub const PROTOCOL_VERSION: u8 = 29;
+pub const PROTOCOL_VERSION: u8 = 30;
 const LEAVE_BOAT_SUPPORTED: u8 = 1;
 
 /// Precedes, in the address a page connects to, its secret key in hexadecimal.

@@ -34,6 +34,6 @@ opt-level = 1
 opt-level = 1
 
 # Every world a server or page enters needs its open-water map, which takes
-# unoptimized code ten seconds.
+# unoptimized code seconds.
 [profile.dev.package.game]
 opt-level = 2
