@@ -1,15 +1,16 @@
 import workletUrl from './audio-worklet.js?worker&url';
-import type { SoundState } from './audio-dsp.js';
+import recordingsUrl from '../sounds/sea.opus?url';
+import indexUrl from '../sounds/sea.json?url';
+import type { Grains, SoundState } from './audio-dsp.js';
 
 const storageKey = 'sound-settings';
-const soundAvailable = false;
 
 export function decodeSoundScene(data: Float32Array): SoundState {
   const state: SoundState = { wind: data[0] ?? 0, waves: data[1] ?? 0, rain: data[2] ?? 0, water: data[3] ?? 0, boats: [], shores: [] };
   for (let i = 0; i < 4; i++) {
-    const start = 8 + i * 9;
-    if (data[start]) state.boats.push({ id: data[start]!, x: data[start + 1]!, y: data[start + 2]!, speed: data[start + 3]!, angular: data[start + 4]!, load: data[start + 5]!, flutter: data[start + 6]!, heave: data[start + 7]!, water: data[start + 8]! });
-    const shore = 44 + i * 3;
+    const start = 8 + i * 7;
+    if (data[start]) state.boats.push({ id: data[start]!, x: data[start + 1]!, y: data[start + 2]!, speed: data[start + 3]!, load: data[start + 4]!, heave: data[start + 5]!, water: data[start + 6]! });
+    const shore = 36 + i * 3;
     if (data[shore + 2]) state.shores.push({ x: data[shore]!, y: data[shore + 1]!, strength: data[shore + 2]! });
   }
   return state;
@@ -29,19 +30,21 @@ export class SailingAudio {
   private volume = 0.6;
   private muted = false;
   private enabled = false;
-  private pauseTimer: number | undefined;
-  private readonly status = document.createElement('p');
-  private readonly enable = document.createElement('button');
+  private loading = false;
+  private settling: number | undefined;
+  private readonly trouble: HTMLElement;
   readonly element = document.createElement('section');
   constructor() {
-    this.element.className = 'panel-section sound-controls';
-    this.element.innerHTML = '<h3>Sound</h3>';
-    this.status.setAttribute('role', 'status');
-    if (!soundAvailable) {
-      this.status.textContent = 'Sound is currently unavailable.';
-      this.element.append(this.status);
-      return;
-    }
+    this.element.className = 'sound-controls';
+    this.element.innerHTML = `<h3>Sound</h3>
+      <div class="setting">
+        <label for="sound-volume">Volume</label><output for="sound-volume"></output>
+        <input id="sound-volume" class="slider" type="range" min="0" max="1" step="0.05" />
+      </div>
+      <label class="switch"><input id="sound-mute" type="checkbox" /><span>Mute</span></label>
+      <p class="hint" role="status" hidden></p>`;
+    const volume = this.element.querySelector<HTMLInputElement>('#sound-volume')!, mute = this.element.querySelector<HTMLInputElement>('#sound-mute')!;
+    this.trouble = this.element.querySelector('p')!;
     try {
       const saved: unknown = JSON.parse(localStorage.getItem(storageKey) ?? '{}');
       if (saved && typeof saved === 'object') {
@@ -49,78 +52,112 @@ export class SailingAudio {
         if ('muted' in saved && typeof saved.muted === 'boolean') this.muted = saved.muted;
       }
     } catch { /* Device storage is optional. */ }
-    this.enable.type = 'button'; this.enable.textContent = 'Enable sound';
-    this.enable.addEventListener('click', () => { void this.start(); });
-    const volumeLabel = document.createElement('label'); volumeLabel.textContent = 'Volume';
-    const volume = document.createElement('input'); volume.type = 'range'; volume.min = '0'; volume.max = '1'; volume.step = '0.01'; volume.value = String(this.volume); volume.setAttribute('aria-label', 'Sound volume');
-    volume.addEventListener('input', () => { this.volume = Number(volume.value); this.save(); this.applyGain(); void this.start(); });
-    volumeLabel.append(volume);
-    const muteLabel = document.createElement('label'); const mute = document.createElement('input'); mute.type = 'checkbox'; mute.checked = this.muted;
-    mute.addEventListener('change', () => { this.muted = mute.checked; this.save(); this.applyGain(); if (!this.muted) void this.start(); });
-    muteLabel.append(mute, ' Mute');
-    this.status.textContent = 'Sound is on. Interact with the menu to begin.';
-    this.element.append(this.enable, volumeLabel, muteLabel, this.status);
+    const showVolume = (): void => { volume.ariaValueText = this.element.querySelector('output')!.textContent = `${Math.round(this.volume * 100)}%`; };
+    volume.value = String(this.volume); mute.checked = this.muted; showVolume();
+    volume.addEventListener('input', () => { this.volume = Number(volume.value); showVolume(); this.changed(); });
+    mute.addEventListener('change', () => { this.muted = mute.checked; this.changed(); });
     window.addEventListener('blur', () => this.syncPlayback());
     window.addEventListener('focus', () => this.syncPlayback());
     document.addEventListener('visibilitychange', () => this.syncPlayback());
-    window.addEventListener('pagehide', event => { this.wasRunning = false; this.processor?.port.postMessage({ resetEvents: true }); if (event.persisted) void this.context?.suspend(); else void this.context?.close(); });
-    window.addEventListener('pageshow', () => this.syncPlayback());
   }
-  private save(): void { try { localStorage.setItem(storageKey, JSON.stringify({ volume: this.volume, muted: this.muted })); } catch { /* Changes still apply this visit. */ } }
-  private applyGain(): void {
-    if (!this.master || !this.context) return;
-    this.master.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.context.currentTime, 0.03);
-    window.clearTimeout(this.pauseTimer);
-    if (this.muted || this.volume === 0) { this.processor?.port.postMessage({ resetEvents: true }); this.wasRunning = false; this.pauseTimer = window.setTimeout(() => this.syncPlayback(), 180); }
-    else this.syncPlayback();
+  private changed(): void {
+    try { localStorage.setItem(storageKey, JSON.stringify({ volume: this.volume, muted: this.muted })); } catch { /* Changes still apply this visit. */ }
+    this.syncPlayback(); void this.start();
   }
+  /** Browsers allow sound only from a press, so every press calls this until it has worked. */
   async start(): Promise<void> {
-    if (!soundAvailable) return;
-    if (this.starting) return this.starting;
+    if (this.starting || this.muted) return this.starting;
     if (this.enabled) { this.syncPlayback(); return; }
-    if (this.muted) return;
     this.starting = this.initialize();
     await this.starting; this.starting = undefined;
   }
   private async initialize(): Promise<void> {
     try {
-      const context = new AudioContext({ latencyHint: 'interactive' }); this.context = context;
-      // Resume inside the initiating gesture, before fetching the worklet.
-      const resume = context.resume();
-      await context.audioWorklet.addModule(workletUrl); await resume;
+      // A sea can lag a little, and a longer buffer keeps slow phones from stuttering. The recordings are
+      // cut at 48 kHz.
+      const context = new AudioContext({ latencyHint: 'playback', sampleRate: 48000 }); this.context = context;
+      context.addEventListener('statechange', () => { if (context.state === 'running') this.tell(''); });
+      // Inside the press, so before anything is awaited. It never settles where the browser doesn't
+      // count the press, and a later one tries again.
+      context.resume().catch(() => {});
+      await context.audioWorklet.addModule(workletUrl);
       this.processor = new AudioWorkletNode(context, 'sailing-sea', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
       this.master = context.createGain(); this.master.gain.value = 0;
       this.processor.connect(this.master); this.master.connect(context.destination);
-      this.enabled = true;
-      this.applyGain(); this.syncPlayback(); this.enable.hidden = true;
-      this.status.textContent = 'Sound enabled. Pauses when this window is inactive.';
+      this.enabled = true; this.tell('');
+      this.syncPlayback();
     } catch (error) {
       await this.context?.close().catch(() => {}); this.context = undefined;
-      this.status.textContent = `Sound could not start. You can retry: ${String(error)}`;
+      this.tell(`Sound could not start. The next press tries again. ${String(error)}`);
     }
+  }
+  private tell(trouble: string): void {
+    this.trouble.textContent = trouble; this.trouble.hidden = !trouble;
   }
   setActive(active: boolean): void {
     if (this.active === active) return;
     this.active = active; this.syncPlayback();
   }
+  /** Water, rain and surf. They wait until the game can be played, and the rest sounds without them. */
+  private async loadRecordings(context: AudioContext, processor: AudioWorkletNode): Promise<void> {
+    this.loading = true;
+    try {
+      const download = async (url: string): Promise<Response> => {
+        const response = await fetch(url, { priority: 'low' });
+        if (!response.ok) throw new Error(`${response.status} for ${url}`);
+        return response;
+      };
+      const [sound, grains] = await Promise.all([
+        download(recordingsUrl).then(response => response.arrayBuffer()),
+        download(indexUrl).then(response => response.json() as Promise<Record<string, Grains>>),
+      ]).catch((error: unknown) => {
+        // Not sooner, or every key held down would ask a troubled server again.
+        window.setTimeout(() => { this.loading = false; this.syncPlayback(); }, 30_000);
+        throw error;
+      });
+      // A browser that can't decode them now never will, so nothing below tries again.
+      const decoded = await context.decodeAudioData(sound);
+      // Copied a little per frame: all 20 MB at once would hold up the picture.
+      const samples = new Float32Array(decoded.length), share = 1 << 18;
+      for (let at = 0; at < samples.length; at += share) {
+        await new Promise(requestAnimationFrame);
+        decoded.copyFromChannel(samples.subarray(at, at + share), 0, at);
+      }
+      processor.port.postMessage({ recordings: { samples, index: grains } }, [samples.buffer]);
+    } catch (error) { console.warn('The recorded sounds are missing.', error); }
+  }
+  private audible(): boolean {
+    return this.active && !this.muted && this.volume > 0 && !document.hidden && document.hasFocus();
+  }
   private syncPlayback(): void {
-    if (!this.context || !this.enabled) return;
-    if (this.active && !this.muted && this.volume > 0 && !document.hidden && document.hasFocus()) void this.context.resume().catch(() => { this.enable.hidden = false; });
-    else { this.processor?.port.postMessage({ resetEvents: true }); void this.context.suspend().catch(() => {}); this.wasRunning = false; }
+    const { context, master, processor } = this;
+    if (!context || !master || !processor || !this.enabled) return;
+    window.clearTimeout(this.settling);
+    const audible = this.audible();
+    if (audible && !this.loading) void this.loadRecordings(context, processor);
+    // Swells up, so that the first press startles nobody, and goes out without a click.
+    master.gain.setTargetAtTime(audible ? this.volume : 0, context.currentTime, audible && !this.wasRunning ? 0.6 : 0.03);
+    if (audible) {
+      context.resume().catch(() => {});
+      // Not every browser counts a gamepad's button as a press.
+      this.settling = window.setTimeout(() => { if (context.state !== 'running') this.tell('Your browser plays sound only after a click, a tap or a key press.'); }, 500);
+      return;
+    }
+    this.wasRunning = false;
+    this.settling = window.setTimeout(() => { this.tell(''); processor.port.postMessage({ resetEvents: true }); void context.suspend(); }, 180);
   }
   due(now: number): boolean {
-    if (!soundAvailable || !this.enabled || this.muted || this.volume === 0 || !this.active || document.hidden || !document.hasFocus() || this.context?.state !== 'running' || now < this.nextUpdate) return false;
+    if (!this.enabled || !this.audible() || this.context?.state !== 'running' || now < this.nextUpdate) return false;
     if (!this.wasRunning) { this.playbackEpoch++; this.wasRunning = true; }
     this.elapsedSeconds = this.lastUpdate === undefined ? 0.05 : (now - this.lastUpdate) / 1000;
     this.lastUpdate = now; this.nextUpdate = now + 50; return true;
   }
   update(scene: Float32Array): void {
-    if (!soundAvailable) return;
     const thunder = [];
-    let offset = 59;
-    for (let n = 0; n < (scene[57] ?? 0); n++, offset += 4) thunder.push({ x: scene[offset]!, y: scene[offset+1]!, strength: scene[offset+2]!, distance: scene[offset+3]! });
+    let offset = 51;
+    for (let n = 0; n < (scene[49] ?? 0); n++, offset += 4) thunder.push({ x: scene[offset]!, y: scene[offset+1]!, strength: scene[offset+2]!, distance: scene[offset+3]! });
     const impacts = [];
-    for (let n = 0; n < (scene[58] ?? 0); n++, offset += 3) impacts.push({ x: scene[offset]!, y: scene[offset+1]!, strength: scene[offset+2]! });
-    this.processor?.port.postMessage({ state: decodeSoundScene(scene), elapsedSeconds: this.elapsedSeconds, resetEvents: Boolean(scene[56]), thunder, impacts });
+    for (let n = 0; n < (scene[50] ?? 0); n++, offset += 3) impacts.push({ x: scene[offset]!, y: scene[offset+1]!, strength: scene[offset+2]! });
+    this.processor?.port.postMessage({ state: decodeSoundScene(scene), elapsedSeconds: this.elapsedSeconds, resetThunder: Boolean(scene[48]), thunder, impacts });
   }
 }

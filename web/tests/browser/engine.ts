@@ -36,5 +36,6 @@ export class BrowserGame {
   set_graphics_settings() {}
   release_controls() {}
   frame() {}
+  sound_scene() { return new Float32Array(51); }
   dispose() {}
 }

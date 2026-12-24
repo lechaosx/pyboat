@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { after, before, test, type TestContext } from "node:test";
-import { chromium, type Browser, type Page } from "playwright-core";
+import { chromium, type Browser, type Page, type Route } from "playwright-core";
 import { createServer, type ViteDevServer } from "vite";
 
 let browser: Browser;
@@ -591,4 +591,127 @@ test("Set sail pressed while a salvage run loads doesn't join the match after it
   await page.getByRole("button", { name: "Leave the run" }).click();
   await answer(page, "ready");
   assert.deepEqual(await calls(page), ["salvage", "reconnect"]);
+});
+/** Lets a test see the page's sound outputs. */
+const listen = (): void => {
+  window.sounds = [];
+  window.AudioContext = class extends AudioContext {
+    constructor(options: AudioContextOptions) { super(options); window.sounds.push(this); }
+  };
+};
+const sounds = (page: Page): Promise<string[]> => page.evaluate(() => window.sounds.map((sound) => sound.state));
+const soundBecomes = (page: Page, state: string) => page.waitForFunction((state) => window.sounds[0]?.state === state, state);
+
+test("sound begins with the first press, and Mute silences it for good", async (t) => {
+  const page = await openPage(t, undefined, listen);
+  await startEngine(page);
+  await answer(page, "ready");
+  assert.deepEqual(await sounds(page), []);
+  await page.getByRole("button", { name: "Settings" }).click();
+  await soundBecomes(page, "running");
+  await page.getByRole("checkbox", { name: "Mute" }).check();
+  await soundBecomes(page, "suspended");
+  await page.reload();
+  await startEngine(page);
+  await answer(page, "ready");
+  await page.getByRole("button", { name: "Settings" }).click();
+  assert.ok(await page.getByRole("checkbox", { name: "Mute" }).isChecked());
+  assert.deepEqual(await sounds(page), []);
+  await page.getByRole("checkbox", { name: "Mute" }).uncheck();
+  await soundBecomes(page, "running");
+});
+
+test("a finger that only steers after a Set sail tapped too early hears the sea", async (t) => {
+  const context = await browser.newContext({ hasTouch: true });
+  t.after(() => context.close());
+  const page = await context.newPage();
+  await page.addInitScript(listen);
+  const { promise: tapped, resolve: runScript } = Promise.withResolvers<void>();
+  await page.route("**/src/main.ts", async (route) => { await tapped; await route.continue(); });
+  const loaded = loadPage(page);
+  await page.locator("#join").tap();
+  runScript();
+  await loaded;
+  await startEngine(page);
+  await answer(page, "ready");
+  await page.waitForFunction(() => window.engine.state === "joining");
+  await answer(page, "playing");
+  const finger = await context.newCDPSession(page);
+  await finger.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 300, y: 300 }] });
+  await finger.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 360, y: 240 }] });
+  await finger.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await soundBecomes(page, "running");
+});
+
+/** Sails with a first download of the recordings that ends like this. */
+async function sailWithout(t: TestContext, ending: (route: Route) => Promise<void>) {
+  const page = await openPage(t, undefined, () => {
+    const wait = window.setTimeout;
+    window.longWaits = [];
+    window.setTimeout = ((done: () => void, ms?: number) => ms! >= 10_000 ? window.longWaits.push(done) : wait(done, ms)) as typeof setTimeout;
+  });
+  await page.addInitScript(listen);
+  await page.reload();
+  let downloads = 0;
+  await page.route("**/sounds/sea.opus*", (route) => (downloads += 1) === 1 ? ending(route) : route.continue());
+  await startEngine(page);
+  await answer(page, "playing");
+  const missing = page.waitForEvent("console", (message) => message.text().includes("recorded sounds are missing"));
+  await page.keyboard.press("w");
+  await missing;
+  const pressKeys = async () => { for (let presses = 0; presses < 5; presses += 1) await page.keyboard.press("w"); };
+  await pressKeys();
+  assert.equal(downloads, 1);
+  return {
+    page,
+    downloads: () => downloads,
+    waitLong: async () => {
+      await page.evaluate(() => { for (const done of window.longWaits.splice(0)) done(); });
+      await pressKeys();
+    },
+  };
+}
+
+test("recordings that fail to load are asked for again, but not with every press", async (t) => {
+  const { page, downloads, waitLong } = await sailWithout(t, (route) => route.abort());
+  await Promise.all([page.waitForResponse("**/sounds/sea.opus*", { timeout: 5_000 }), waitLong()]);
+  await waitLong();
+  assert.equal(downloads(), 2);
+});
+
+test("recordings the browser can't decode are not downloaded again, and the other sounds go on", async (t) => {
+  const { page, downloads, waitLong } = await sailWithout(t, (route) => route.fulfill({ body: "not a sound it knows" }));
+  await waitLong();
+  await page.waitForTimeout(500);
+  assert.equal(downloads(), 1);
+  assert.deepEqual(await sounds(page), ["running"]);
+});
+
+test("where a gamepad's button doesn't count as a press, the settings say why it is silent", async (t) => {
+  // Playwright's own scripts count as presses, so the page's sound waits for a real key here.
+  const page = await openPage(t, undefined, () => {
+    let pressed = false;
+    window.addEventListener("keydown", (event) => { pressed ||= event.isTrusted; }, true);
+    window.AudioContext = class extends AudioContext {
+      constructor(options: AudioContextOptions) { super(options); void this.suspend(); }
+      override resume(): Promise<void> { return pressed ? super.resume() : new Promise(() => {}); }
+    };
+  });
+  await startEngine(page);
+  await answer(page, "ready");
+  await pressUntilOn(page, "graphics-open");
+  await press(page, "A");
+  const why = page.locator("#sound-settings").getByText("only after a click");
+  await why.waitFor();
+  await pressUntilOn(page, "sound-volume");
+  await press(page, "Right");
+  assert.equal(await page.locator("#sound-volume").inputValue(), "0.65");
+  await pressUntilOn(page, "sound-mute");
+  await press(page, "A");
+  assert.ok(await page.locator("#sound-mute").isChecked());
+  await why.waitFor({ state: "hidden" });
+  await press(page, "A");
+  await why.waitFor();
+  await page.keyboard.press("Shift");
+  await why.waitFor({ state: "hidden" });
 });

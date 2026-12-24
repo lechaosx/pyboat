@@ -119,6 +119,33 @@ impl SalvageRun {
             .collect()
     }
 
+    /// What the player's boat hears, for the audio thread.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn sound_scene(
+        &self,
+        sampler: &mut crate::sound::SoundSampler,
+        now_seconds: f64,
+        playback_epoch: u32,
+    ) -> Vec<f32> {
+        let (tick, fraction) = self.render_clock();
+        let boats: Vec<_> = (1..)
+            .zip((0..self.run.boats().len()).map(|index| self.motion(index)))
+            .collect();
+        sampler.sample(
+            self.run.world(),
+            self.run.start().match_seed,
+            tick,
+            fraction,
+            now_seconds,
+            playback_epoch,
+            true,
+            self.motion(0).position_m,
+            &boats,
+            &[],
+            Some("salvage run"),
+        )
+    }
+
     /// A boat's motion between the simulation's ticks.
     fn motion(&self, boat: usize) -> BoatMotion {
         let mut motion = self.run.motion(boat);

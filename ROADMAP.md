@@ -73,9 +73,10 @@ Only the owner drops or reorders wanted items.
 - **Aurora.** From above only its faint light shows.
 - **Sound**, procedural or semi-procedural, beautiful and realistic: sea,
   sailing, wind, surf, storms, rain and creaking hulls. It changes with distance,
-  and thunder arrives late. An earlier version in
-  `crates/browser/src/sound.rs` is switched off. The place in the order is not
-  confirmed.
+  and thunder arrives late. The first step plays water, sail, wind, rain, simple
+  surf, creaks, thunder and ramming. Next come leaves, gulls and crickets, then
+  surf and bow slaps from the drawn waves, then other boats' sails, grounding,
+  ice and the salvage run's cargo. Levels and phone cost are open.
 - **Seagrass, more swaying plants, and algae above the tide.**
 
 ### Smaller

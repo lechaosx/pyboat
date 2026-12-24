@@ -102,12 +102,13 @@ function updatePage(): void {
 }
 updatePage();
 
-function firstInteraction(event: Event): void {
-  if (event.target instanceof Node && audio.element.contains(event.target)) return;
+function firstInteraction(): void {
   void audio.start();
 }
-window.addEventListener("click", firstInteraction);
-window.addEventListener("keydown", firstInteraction);
+// A drag to steer ends without a click, and Safari counts a gamepad's press only
+// while it reports the gamepad.
+const interactions = ["click", "keydown", "pointerup", "gamepadconnected"];
+for (const interaction of interactions) window.addEventListener(interaction, firstInteraction);
 window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
 function firstGamepad(): Gamepad | null {
   if (!document.hasFocus() || document.hidden) return null;
@@ -440,8 +441,7 @@ try {
   function endSession(): void {
     if (pageEnded) return;
     pageEnded = true; clearInput(); audio.setActive(false); game.dispose();
-    window.removeEventListener("click", firstInteraction);
-    window.removeEventListener("keydown", firstInteraction);
+    for (const interaction of interactions) window.removeEventListener(interaction, firstInteraction);
   }
   window.addEventListener("pagehide", endSession, { once: true });
   if (import.meta.hot) import.meta.hot.dispose(endSession);
