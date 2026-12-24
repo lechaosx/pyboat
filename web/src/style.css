@@ -77,6 +77,26 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
   outline: 2px solid var(--brass);
   outline-offset: 3px;
 }
+/* Browsers show the focus only after a key. */
+[data-input="gamepad"] :is(a, button, input, select, summary):focus {
+  outline: 2px solid var(--brass);
+  outline-offset: 3px;
+}
+[data-input="gamepad"] [data-pad]::after {
+  content: attr(data-pad);
+  display: inline-block;
+  min-width: 1.5em;
+  margin-left: .5em;
+  padding: .1em .35em;
+  border: 1px solid;
+  border-radius: 1em;
+  font: 600 .8rem/1.3 system-ui, sans-serif;
+  text-align: center;
+}
+/* A presses only what has the focus. */
+:is(#join:not(:focus), #captain:not(:focus-within))::after {
+  display: none !important;
+}
 input[type="checkbox"], input[type="range"] {
   accent-color: var(--brass);
 }
@@ -257,8 +277,11 @@ button.primary.waiting, button.primary.waiting:hover {
 .watch > button:hover {
   background: #ffffff1f;
 }
+.watch > [data-pad] {
+  display: flex;
+  align-items: center;
+}
 .watch svg {
-  display: block;
   width: .7rem;
 }
 #watched {
@@ -630,6 +653,10 @@ fieldset:disabled {
 .stick-test .steers .dot {
   fill: var(--brass);
   stroke: #fff2d4;
+}
+/* Leaves room for the picture beneath the slider when a gamepad moves to it. */
+#stick-dead-zone {
+  scroll-margin-bottom: 14rem;
 }
 #stick-state {
   font-size: .9rem;

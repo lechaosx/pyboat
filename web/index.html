@@ -38,7 +38,7 @@
           <p id="status" role="status">Drawing the sea…</p>
           <!-- A press before the page's script runs is remembered instead of loading the page again. -->
           <form id="join-form" onsubmit="this.dataset.pressed = ''; return false">
-            <button id="join" class="primary" type="submit">Set sail</button>
+            <button id="join" data-pad="A" class="primary" type="submit">Set sail</button>
             <label id="captain">as <input id="nickname" name="nickname" type="text" maxlength="24" autocomplete="nickname" spellcheck="false" aria-label="Your captain’s name" /></label>
             <button id="leave" class="quiet" type="button" hidden>Leave boat</button>
             <button id="copy-link" class="quiet" type="button" hidden>Copy link for a friend</button>
@@ -50,14 +50,14 @@
           <details id="error-details" hidden><summary>Technical details</summary><p id="error-message"></p></details>
         </section>
         <section id="watch" class="watch" aria-label="Boats at sea" hidden>
-          <button id="watch-previous" type="button" aria-label="Previous boat"><svg viewBox="0 0 10 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 1 2 8l6 7" /></svg></button>
+          <button id="watch-previous" data-pad="LB" type="button" aria-label="Previous boat"><svg viewBox="0 0 10 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 1 2 8l6 7" /></svg></button>
           <button id="watched" type="button" popovertarget="captains"></button>
-          <button id="watch-next" type="button" aria-label="Next boat"><svg viewBox="0 0 10 16" fill="none" stroke="currentColor" stroke-width="2"><path d="m2 1 6 7-6 7" /></svg></button>
+          <button id="watch-next" data-pad="RB" type="button" aria-label="Next boat"><svg viewBox="0 0 10 16" fill="none" stroke="currentColor" stroke-width="2"><path d="m2 1 6 7-6 7" /></svg></button>
           <div id="captains" class="captains" popover></div>
         </section>
         <button id="graphics-open" class="quiet corner" type="button" aria-controls="settings">Settings</button>
       </div>
-      <button id="menu-open" class="quiet corner" type="button" aria-controls="welcome" hidden>Menu</button>
+      <button id="menu-open" data-pad="☰" class="quiet corner" type="button" aria-controls="welcome" hidden>Menu</button>
       <div id="run" class="run" hidden>
         <div class="hold" role="meter" aria-label="Cargo aboard" aria-valuemin="0"><span id="run-cargo"></span></div>
         <div class="run-labels"><span id="run-time" role="timer"></span><span id="run-kilos"></span></div>
@@ -68,7 +68,7 @@
         <div data-input="gamepad"><svg viewBox="0 0 58 58" fill="none" stroke="currentColor" aria-hidden="true"><circle cx="29" cy="29" r="22" opacity=".7" /><circle cx="35" cy="23" r="12" fill="#d5b47b" stroke="none" /></svg><span>Push the left stick where you want to go.</span></div>
       </div>
       <section id="settings" class="settings" aria-labelledby="settings-title" hidden>
-        <header><h2 id="settings-title">Settings</h2><button id="graphics-close" type="button" class="quiet">Done</button></header>
+        <header><h2 id="settings-title">Settings</h2><button id="graphics-close" data-pad="B" type="button" class="quiet">Done</button></header>
         <form id="graphics-form">
           <fieldset id="graphics-controls" disabled>
             <legend>Graphics</legend>

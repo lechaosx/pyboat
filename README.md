@@ -51,6 +51,7 @@ and hosting.
 | `W` / `S`, `A` / `D` | Power forward or in reverse, turn |
 | Gamepad left stick | Sail in the direction you push |
 | Touch or left mouse drag | The same; the wheel shows the rudder |
+| Gamepad stick or arrows, A, B, menu button | Move through the menus, press, go back, open the menu |
 
 Keep the generated name or choose your own, then Set sail. Until then you can
 watch any player. Escape or Menu opens the menu during play, where you can leave
