@@ -3775,6 +3775,9 @@ fn baked_land_ice_share_under_snow_ignores_vegetation_colours_at_coarse_spacing(
 
 #[test]
 fn the_lab_default_scene_renders_like_the_game() {
+    // The game interpolates light that the lab works out in every pixel, which
+    // moves few pixels by more than a level. A setting that shows in a view
+    // moves many.
     // A rocky shore at boat zoom, and an island interior under cumulus.
     for (camera_m, view_height_m, world_time_seconds) in [
         ((-8_420.0, 60.0), 240.0, 37.0),
@@ -3799,10 +3802,11 @@ fn the_lab_default_scene_renders_like_the_game() {
         };
         let lab = render("lab-default", "scene");
         let game = render("game", "scene_production");
-        let largest = pixel_differences(&lab, &game).into_iter().max().unwrap();
+        let differences = pixel_differences(&lab, &game);
+        let visible = differences.iter().filter(|&&levels| levels > 1).count();
         assert!(
-            largest <= 1,
-            "at {camera_m:?} the lab's default scene differs from the game's by {largest} levels",
+            visible * 500 < differences.len(),
+            "at {camera_m:?} {visible} pixels of the lab's default scene differ from the game's",
         );
     }
 }

@@ -22,6 +22,10 @@ struct VertexOutput {
 // side, so that waves, glint and ground finer than that count by their average.
 @vertex
 fn vertex(input: VertexInput, @builtin(instance_index) instance: u32) -> VertexOutput {
+    return view_vertex(input, instance);
+}
+
+fn view_vertex(input: VertexInput, instance: u32) -> VertexOutput {
     var output: VertexOutput;
     output.position = vec4<f32>(input.position, 0.0, 1.0);
     output.color = input.color;

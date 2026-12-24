@@ -92,6 +92,14 @@ fn water_material_color_visibility() -> vec3<f32> {
     return vec3<f32>(playground.water_material_color_visibility.xyz);
 }
 
+fn scene_surface_light(
+    is_land: bool,
+    canopy: RegionalCanopyConditions,
+    receiver: CelestialReceiverLight,
+) -> SurfaceLight {
+    return surface_light_at(canopy, receiver);
+}
+
 // Material colours hidden in the lab show black, so hiding any clears the air.
 fn air_visibility() -> f32 {
     return f32(

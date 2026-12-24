@@ -107,15 +107,16 @@ fn boat_illumination(input: BoatSpriteOutput, normal: vec3<f32>) -> vec3<f32> {
     local_aerosol_optical_depth = local_aerosol_optical_depth_at(surface_cloud_weather);
     regional_aerosol_optical_depth = regional_aerosol_optical_depth_at(surface_cloud_weather.regional);
     let receiver = celestial_receiver_light_at_height(input.world_position_m.z);
-    let ambient = calculate_atmospheric_ambient_light(regional_canopy_conditions(surface_cloud_weather), receiver);
+    let light = surface_light_at(regional_canopy_conditions(surface_cloud_weather), receiver);
+    let split = light.ambient.split;
     let sky = vec3<f32>(0.5 + 0.5 * normal.z);
     let response = SurfaceLightResponse(sky, sky, sky,
-        vec3<f32>(ambient.split.normal.x * max(dot(normal, receiver.sun_direction), 0.0)),
-        vec3<f32>(ambient.split.normal.y * max(dot(normal, receiver.moon_direction), 0.0)));
+        vec3<f32>(split.normal.x * max(dot(normal, receiver.sun_direction), 0.0)),
+        vec3<f32>(split.normal.y * max(dot(normal, receiver.moon_direction), 0.0)));
     let receiver_m = vec3<f32>(camera_relative_position_m(receiver.position_m), receiver.height_m);
     let boat_shadow = vec2<f32>(boat_shadow_transmittance(receiver_m, 0u), boat_shadow_transmittance(receiver_m, 1u));
     return fragment_surface_light(receiver, landform_shadow_transmittance(receiver), boat_shadow, response,
-        ambient, sampled_ground_bounce_conditions(surface_position_m), vec4<f32>(1.0), 1.0)
+        light, sampled_ground_bounce_conditions(surface_position_m), vec4<f32>(1.0), 1.0)
         + lightning_matte_light(receiver, normal) + lantern_matte_light(receiver, normal);
 }
 

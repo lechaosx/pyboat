@@ -11,6 +11,25 @@ struct SurfaceLightResponse {
     moon: vec3<f32>,
 };
 
+// The light on a surface: `ambient`, then the colours of the Sun's and the
+// Moon's beams.
+struct SurfaceLight {
+    ambient: AtmosphericAmbientLight,
+    sun_color: vec3<f32>,
+    moon_color: vec3<f32>,
+};
+
+fn surface_light_at(
+    canopy: RegionalCanopyConditions,
+    receiver: CelestialReceiverLight,
+) -> SurfaceLight {
+    return SurfaceLight(
+        calculate_atmospheric_ambient_light(canopy, receiver),
+        sun_direct_light_color(receiver),
+        moon_direct_light_color(receiver),
+    );
+}
+
 // The light a surface returns by its `response`, of whose Sun and Moon
 // beams the boats leave `boat_shadow`. `contribution` and
 // `cloud_shadow_visibility` gate light contributions and cloud shadows out
@@ -20,11 +39,12 @@ fn fragment_surface_light(
     terrain_shadow_transmittance: vec2<f32>,
     boat_shadow: vec2<f32>,
     response: SurfaceLightResponse,
-    ambient_light: AtmosphericAmbientLight,
+    light: SurfaceLight,
     bounce_conditions: GroundBounceConditions,
     contribution: vec4<f32>,
     cloud_shadow_visibility: f32,
 ) -> vec3<f32> {
+    let ambient_light = light.ambient;
     let beam_transmittance = bounce_conditions.cumulus_beam_transmittance
         * ambient_light.beam_transmittance;
     let cloud_transmittance = mix(
@@ -53,8 +73,8 @@ fn fragment_surface_light(
     let clear_sky = split.diffuse_share * contribution.z * ambient_light.clear_sky;
     let canopy = contribution.w * (ambient_light.canopy + ambient_light.canopy_scattered);
     let ambient = clear_sky + canopy;
-    let sun_color = sun_direct_light_color(direct_light);
-    let moon_color = moon_direct_light_color(direct_light);
+    let sun_color = light.sun_color;
+    let moon_color = light.moon_color;
     let first_pass_light = ambient
         + contribution.x * beam_transmittance.x * split.direct.x * sun_color
         + contribution.y * beam_transmittance.y * split.direct.y * moon_color;
@@ -888,10 +908,8 @@ fn lit_scene_surface(
         boat_shadow_transmittance(receiver_m, 0u),
         boat_shadow_transmittance(receiver_m, 1u),
     );
-    let ambient_light = calculate_atmospheric_ambient_light(
-        ambient_sky,
-        surface_direct_light,
-    );
+    let light = scene_surface_light(is_land, ambient_sky, surface_direct_light);
+    let ambient_light = light.ambient;
     let split = ambient_light.split;
     // Land returns the light on it by its albedo and wetness; water returns its
     // reflectance of each light, its albedo the bed's. The light reaching
@@ -1099,7 +1117,7 @@ fn lit_scene_surface(
         terrain_shadow_transmittance,
         boat_shadow,
         response,
-        ambient_light,
+        light,
         sampled_ground_bounce_conditions(position_m),
         contribution,
         cloud_shadow_visibility,

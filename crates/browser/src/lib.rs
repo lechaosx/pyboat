@@ -47,7 +47,7 @@ pub use exposure::{
 pub use field_grids::{
     ENVIRONMENT_FIELD_LAYERS, ENVIRONMENT_FIELD_TEXTURE_TEXELS, FieldGrid, FieldGridHistory,
     FieldGridTuning, FieldGrids, LANDFORM_HORIZON_LAYER, OCCLUDER_FIELD_LAYERS,
-    OCCLUDER_FIELD_TEXELS, OCCLUDER_FIELD_TEXTURE_LAYERS, WAVE_GRID_LAYER,
+    OCCLUDER_FIELD_TEXELS, OCCLUDER_FIELD_TEXTURE_LAYERS, ScenePicture, WAVE_GRID_LAYER,
     clear_sky_diffuse_fraction, field_grids, moon_clear_sky_share,
 };
 pub use graphics::{
@@ -2004,6 +2004,7 @@ mod tests {
             entry_points,
             [
                 (naga::ShaderStage::Vertex, "vertex"),
+                (naga::ShaderStage::Vertex, "vertex_scene"),
                 (naga::ShaderStage::Fragment, "fragment_vision"),
                 (naga::ShaderStage::Fragment, "fragment"),
                 (naga::ShaderStage::Fragment, "fragment_illumination"),
