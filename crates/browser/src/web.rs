@@ -1714,6 +1714,102 @@ impl Drop for PageGpuSession {
     }
 }
 
+/// A canvas with the graphics device that draws into it.
+struct OpenCanvas {
+    page_gpu_session: PageGpuSession,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    terminal_error: Arc<AtomicBool>,
+}
+
+async fn open_canvas(
+    canvas: &HtmlCanvasElement,
+    pixel_ratio: f64,
+    high_dynamic_range: bool,
+) -> Result<OpenCanvas, JsValue> {
+    let terminal_error = Arc::new(AtomicBool::new(false));
+    let page_gpu_session = PageGpuSession::new(&terminal_error)?;
+    let mut instance_descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    instance_descriptor.backends = wgpu::Backends::BROWSER_WEBGPU;
+    let instance = wgpu::Instance::new(instance_descriptor);
+    let surface = instance
+        .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
+        .map_err(js_error)?;
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            compatible_surface: Some(&surface),
+            ..Default::default()
+        })
+        .await
+        // The page looks for "no graphics adapter" to explain the failure.
+        .map_err(|error| js_error(format!("no graphics adapter: {error}")))?;
+    let (device, queue) = adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some("WebGPU device"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::default(),
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            trace: wgpu::Trace::Off,
+        })
+        .await
+        .map_err(js_error)?;
+    page_gpu_session.device.replace(Some(device.clone()));
+    if terminal_error.load(Ordering::Acquire) {
+        return Err(JsValue::from_str(
+            "WebGPU became unavailable during startup",
+        ));
+    }
+    let device_lost_callback = Arc::clone(&terminal_error);
+    device.set_device_lost_callback(move |_, _| {
+        device_lost_callback.store(true, Ordering::Release);
+    });
+    let uncaptured_error_callback = Arc::clone(&terminal_error);
+    device.on_uncaptured_error(Arc::new(move |_| {
+        uncaptured_error_callback.store(true, Ordering::Release);
+    }));
+    let (width, height) = canvas_dimensions(
+        canvas,
+        device.limits().max_texture_dimension_2d,
+        pixel_ratio,
+    );
+    canvas.set_width(width);
+    canvas.set_height(height);
+    let mut config = surface
+        .get_default_config(&adapter, width, height)
+        .ok_or_else(|| JsValue::from_str("WebGPU surface has no supported configuration"))?;
+    let capabilities = surface.get_capabilities(&adapter);
+    let hdr_display = surface
+        .display_hdr_info(&adapter)
+        .coarse
+        .is_some_and(|info| info.high_dynamic_range == Some(true));
+    if high_dynamic_range
+        && hdr_display
+        && capabilities
+            .color_spaces(wgpu::TextureFormat::Rgba16Float)
+            .contains(wgpu::SurfaceColorSpaces::EXTENDED_SRGB)
+    {
+        let sdr_config = config.clone();
+        config.format = wgpu::TextureFormat::Rgba16Float;
+        config.color_space = wgpu::SurfaceColorSpace::ExtendedSrgb;
+        surface.configure(&device, &config);
+        if !canvas_has_hdr_output(canvas) {
+            config = sdr_config;
+        }
+    }
+    surface.configure(&device, &config);
+    Ok(OpenCanvas {
+        page_gpu_session,
+        device,
+        queue,
+        surface,
+        config,
+        terminal_error,
+    })
+}
+
 struct Renderer {
     _page_gpu_session: PageGpuSession,
     canvas: HtmlCanvasElement,
@@ -2017,78 +2113,17 @@ impl Renderer {
         graphics: GraphicsSettings,
         bake_memory_bytes: u64,
     ) -> Result<Self, JsValue> {
-        let terminal_error = Arc::new(AtomicBool::new(false));
-        let page_gpu_session = PageGpuSession::new(&terminal_error)?;
-        let mut instance_descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        instance_descriptor.backends = wgpu::Backends::BROWSER_WEBGPU;
-        let instance = wgpu::Instance::new(instance_descriptor);
-        let surface = instance
-            .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
-            .map_err(js_error)?;
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                compatible_surface: Some(&surface),
-                ..Default::default()
-            })
-            .await
-            // The page looks for "no graphics adapter" to explain the failure.
-            .map_err(|error| js_error(format!("no graphics adapter: {error}")))?;
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("WebGPU device"),
-                required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::default(),
-                experimental_features: wgpu::ExperimentalFeatures::disabled(),
-                memory_hints: wgpu::MemoryHints::MemoryUsage,
-                trace: wgpu::Trace::Off,
-            })
-            .await
-            .map_err(js_error)?;
-        page_gpu_session.device.replace(Some(device.clone()));
-        if terminal_error.load(Ordering::Acquire) {
-            return Err(JsValue::from_str(
-                "WebGPU became unavailable during startup",
-            ));
-        }
-        let device_lost_callback = Arc::clone(&terminal_error);
-        device.set_device_lost_callback(move |_, _| {
-            device_lost_callback.store(true, Ordering::Release);
-        });
-        let uncaptured_error_callback = Arc::clone(&terminal_error);
-        device.on_uncaptured_error(Arc::new(move |_| {
-            uncaptured_error_callback.store(true, Ordering::Release);
-        }));
         let picture_scale = graphics.picture_scale(device_pixel_ratio());
         let render_scale = picture_scale.render_scale;
-        let (width, height) = canvas_dimensions(
-            &canvas,
-            device.limits().max_texture_dimension_2d,
-            picture_scale.pixel_ratio,
-        );
-        canvas.set_width(width);
-        canvas.set_height(height);
-        let mut config = surface
-            .get_default_config(&adapter, width, height)
-            .ok_or_else(|| JsValue::from_str("WebGPU surface has no supported configuration"))?;
-        let capabilities = surface.get_capabilities(&adapter);
-        let hdr_display = surface
-            .display_hdr_info(&adapter)
-            .coarse
-            .is_some_and(|info| info.high_dynamic_range == Some(true));
-        if hdr_display
-            && capabilities
-                .color_spaces(wgpu::TextureFormat::Rgba16Float)
-                .contains(wgpu::SurfaceColorSpaces::EXTENDED_SRGB)
-        {
-            let sdr_config = config.clone();
-            config.format = wgpu::TextureFormat::Rgba16Float;
-            config.color_space = wgpu::SurfaceColorSpace::ExtendedSrgb;
-            surface.configure(&device, &config);
-            if !canvas_has_hdr_output(&canvas) {
-                config = sdr_config;
-            }
-        }
-        surface.configure(&device, &config);
+        let OpenCanvas {
+            page_gpu_session,
+            device,
+            queue,
+            surface,
+            config,
+            terminal_error,
+        } = open_canvas(&canvas, picture_scale.pixel_ratio, true).await?;
+        let (width, height) = (config.width, config.height);
 
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Scene uniforms layout"),
@@ -3057,6 +3092,114 @@ impl Renderer {
     }
 }
 
+#[path = "simple_trial_web.rs"]
+mod simple_trial;
+
+/// A way of drawing the game into the page's canvas: the scene's or that of the
+/// simple trial.
+trait Picture {
+    fn canvas(&self) -> &HtmlCanvasElement;
+    fn is_available(&self) -> bool;
+    fn begin_frame(&mut self, elapsed_seconds: f64) -> Option<FramePermit>;
+    #[allow(clippy::too_many_arguments)]
+    fn render(
+        &mut self,
+        frame_permit: FramePermit,
+        scenes: &[BoatScene],
+        match_seed: Option<u64>,
+        world_geometry: WorldGeometry,
+        render_clock: Option<(u64, f32)>,
+        camera_m: Vector,
+        view_height_m: f32,
+    ) -> Result<(), JsValue>;
+    fn presented_frames(&self) -> u64;
+    fn graphics(&self) -> GraphicsSettings;
+    fn set_graphics(&mut self, graphics: GraphicsSettings);
+    /// The width and height in pixels that boats sail in now.
+    fn drawn_resolution(&self) -> (u32, u32);
+    /// `ResolutionController::best_quality_fits`.
+    fn best_quality_fits(&self) -> bool;
+    /// Lets the time since the last frame pass without a trace in the picture.
+    fn skip_time(&mut self);
+    fn set_flotsam(&mut self, flotsam: Vec<crate::Flotsam>);
+    fn stop(&mut self);
+
+    fn aspect_ratio(&self) -> f32 {
+        let canvas = self.canvas();
+        canvas.client_width().max(1) as f32 / canvas.client_height().max(1) as f32
+    }
+}
+
+impl Picture for Renderer {
+    fn canvas(&self) -> &HtmlCanvasElement {
+        &self.canvas
+    }
+
+    fn is_available(&self) -> bool {
+        self.is_available()
+    }
+
+    fn begin_frame(&mut self, elapsed_seconds: f64) -> Option<FramePermit> {
+        self.begin_frame(elapsed_seconds)
+    }
+
+    fn render(
+        &mut self,
+        frame_permit: FramePermit,
+        scenes: &[BoatScene],
+        match_seed: Option<u64>,
+        world_geometry: WorldGeometry,
+        render_clock: Option<(u64, f32)>,
+        camera_m: Vector,
+        view_height_m: f32,
+    ) -> Result<(), JsValue> {
+        self.render(
+            frame_permit,
+            scenes,
+            match_seed,
+            world_geometry,
+            render_clock,
+            camera_m,
+            view_height_m,
+        )
+    }
+
+    fn presented_frames(&self) -> u64 {
+        self.presented_frames
+    }
+
+    fn graphics(&self) -> GraphicsSettings {
+        self.graphics
+    }
+
+    fn set_graphics(&mut self, graphics: GraphicsSettings) {
+        self.set_graphics(graphics);
+    }
+
+    fn drawn_resolution(&self) -> (u32, u32) {
+        scene_render_size(self.config.width, self.config.height, self.render_scale)
+    }
+
+    fn best_quality_fits(&self) -> bool {
+        self.resolution
+            .as_ref()
+            .is_some_and(ResolutionController::best_quality_fits)
+    }
+
+    fn skip_time(&mut self) {
+        self.seconds_since_drawn = 0.0;
+    }
+
+    fn set_flotsam(&mut self, flotsam: Vec<crate::Flotsam>) {
+        self.boat_sprites.flotsam = flotsam;
+    }
+
+    fn stop(&mut self) {
+        self.terminal_error.store(true, Ordering::Release);
+        self.device.destroy();
+    }
+}
+
 /// Builds the world's open-water map for one slice, and tells whether the map
 /// is there.
 fn advance_open_water(
@@ -3091,7 +3234,7 @@ pub struct BrowserGame {
     pending_viewport: Rc<RefCell<Option<Vec<u8>>>>,
     sending_datagrams: Rc<Cell<bool>>,
     sending_reliable: Rc<Cell<bool>>,
-    renderer: Renderer,
+    renderer: Box<dyn Picture>,
     device: crate::Device,
     reference_view_height_m: f32,
     presented_view_height_m: f32,
@@ -3154,6 +3297,7 @@ impl BrowserGame {
         canvas: HtmlCanvasElement,
         saved_graphics: Option<String>,
         boat_key: String,
+        simple_trial: bool,
     ) -> Result<BrowserGame, JsValue> {
         console_error_panic_hook::set_once();
         let window =
@@ -3212,12 +3356,18 @@ impl BrowserGame {
             std::future::pending::<()>().await;
         };
         let build_renderer = async {
-            let renderer = Renderer::new(
-                canvas,
-                graphics,
-                crate::baked_surface_memory_bytes(touch_screen, device_memory_gb),
-            )
-            .await?;
+            let renderer: Box<dyn Picture> = if simple_trial {
+                Box::new(simple_trial::SimpleTrialRenderer::new(canvas, graphics).await?)
+            } else {
+                Box::new(
+                    Renderer::new(
+                        canvas,
+                        graphics,
+                        crate::baked_surface_memory_bytes(touch_screen, device_memory_gb),
+                    )
+                    .await?,
+                )
+            };
             if !renderer.is_available() {
                 return Err(JsValue::from_str(
                     "WebGPU became unavailable during startup",
@@ -3448,7 +3598,7 @@ impl BrowserGame {
         if client.tick().is_none() {
             return Ok(());
         }
-        let before = self.renderer.presented_frames;
+        let before = self.renderer.presented_frames();
         self.renderer.render(
             frame_permit,
             &client.scenes_at(camera_m),
@@ -3458,7 +3608,7 @@ impl BrowserGame {
             camera_m,
             height_m,
         )?;
-        if self.renderer.presented_frames > before {
+        if self.renderer.presented_frames() > before {
             self.world_presented = true;
         }
         Ok(())
@@ -3469,7 +3619,7 @@ impl BrowserGame {
         // A waiting run is drawn as before, for a page that changes size or
         // settings, but no time passes in it.
         let elapsed_seconds = if waits {
-            self.renderer.seconds_since_drawn = 0.0;
+            self.renderer.skip_time();
             0.0
         } else {
             elapsed_seconds
@@ -3485,8 +3635,8 @@ impl BrowserGame {
         let Some(frame_permit) = frame_permit else {
             return Ok(());
         };
-        let before = self.renderer.presented_frames;
-        self.renderer.boat_sprites.flotsam = salvage.flotsam();
+        let before = self.renderer.presented_frames();
+        self.renderer.set_flotsam(salvage.flotsam());
         self.renderer.render(
             frame_permit,
             &salvage.scenes_at(camera_m),
@@ -3496,7 +3646,7 @@ impl BrowserGame {
             camera_m,
             self.presented_view_height_m,
         )?;
-        self.world_presented |= self.renderer.presented_frames > before;
+        self.world_presented |= self.renderer.presented_frames() > before;
         Ok(())
     }
 
@@ -3563,7 +3713,7 @@ impl BrowserGame {
     }
 
     pub fn graphics_settings(&self) -> String {
-        let graphics = self.renderer.graphics;
+        let graphics = self.renderer.graphics();
         format!(
             "quality={}&resolution={}&fps={}",
             graphics.quality.name(),
@@ -3574,12 +3724,7 @@ impl BrowserGame {
 
     /// The width and height in pixels the scene is drawn with now.
     pub fn drawn_resolution(&self) -> Vec<u32> {
-        let renderer = &self.renderer;
-        let (width, height) = scene_render_size(
-            renderer.config.width,
-            renderer.config.height,
-            renderer.render_scale,
-        );
+        let (width, height) = self.renderer.drawn_resolution();
         vec![width, height]
     }
 
@@ -3594,12 +3739,7 @@ impl BrowserGame {
     /// Starts players who chose no preset at the best one from now on, if this
     /// computer has shown room for it, and returns whether it did.
     pub fn raise_default_quality(&mut self, saved: &str, overrides: &str) -> bool {
-        let raised = self.device == crate::Device::Computer
-            && self
-                .renderer
-                .resolution
-                .as_ref()
-                .is_some_and(ResolutionController::best_quality_fits);
+        let raised = self.device == crate::Device::Computer && self.renderer.best_quality_fits();
         if raised {
             self.device = crate::Device::FastComputer;
             self.set_graphics_settings(saved, overrides);
@@ -3622,15 +3762,14 @@ impl BrowserGame {
 
     pub fn dispose(&mut self) {
         self.shutdown();
-        self.renderer.terminal_error.store(true, Ordering::Release);
-        self.renderer.device.destroy();
+        self.renderer.stop();
     }
 
     pub fn reconnect(&mut self) -> Result<(), JsValue> {
         self.shutdown();
         self.salvage = None;
         self.salvage_wanted = None;
-        self.renderer.boat_sprites.flotsam.clear();
+        self.renderer.set_flotsam(Vec::new());
         self.reference_view_height_m = DEFAULT_VIEW_HEIGHT_M;
         self.client = Rc::new(RefCell::new(MultiplayerClient::new()));
         self.pending_snapshot = Rc::new(RefCell::new(None));
@@ -3789,7 +3928,7 @@ impl BrowserGame {
     }
 
     pub fn presented_frames(&self) -> f64 {
-        self.renderer.presented_frames as f64
+        self.renderer.presented_frames() as f64
     }
 
     pub fn zoom(&mut self, wheel_delta_y: f32) {
@@ -3804,7 +3943,7 @@ impl BrowserGame {
     pub fn scale_bar_width_px(&self) -> f32 {
         scale_bar(
             self.presented_view_height_m,
-            self.renderer.canvas.client_height() as f32,
+            self.renderer.canvas().client_height() as f32,
         )
         .width_px
     }
@@ -3812,7 +3951,7 @@ impl BrowserGame {
     pub fn scale_bar_label(&self) -> String {
         scale_bar(
             self.presented_view_height_m,
-            self.renderer.canvas.client_height() as f32,
+            self.renderer.canvas().client_height() as f32,
         )
         .label
     }

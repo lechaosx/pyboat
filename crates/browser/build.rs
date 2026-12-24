@@ -412,6 +412,16 @@ fn main() {
         );
     }
     write_diagnostic_lookup();
+    write_shader(
+        &read_component("src/shader/simple-trial.wgsl"),
+        &[
+            "vertex_surface",
+            "fragment_surface",
+            "vertex_shape",
+            "fragment_shape",
+        ],
+        "simple-trial.wgsl",
+    );
 }
 
 fn read_components(paths: &[&str]) -> String {

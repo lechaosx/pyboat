@@ -16,6 +16,8 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 bytemuck = { version = "1.25", features = ["derive"] }
 png = "0.18"
+# Only for the simple trial.
+half = { version = "2.7", features = ["bytemuck"] }
 game = { path = "../game" }
 protocol = { path = "../protocol" }
 simulation = { path = "../simulation" }
