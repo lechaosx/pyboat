@@ -466,7 +466,7 @@ button.primary.waiting, button.primary.waiting:hover {
   display: grid;
   gap: 1.3rem;
 }
-legend, .sound-controls h3, #gamepad-settings h3 {
+legend, .sound-controls h3, #gamepad-settings h3, #trial-settings h3 {
   color: var(--brass);
   font-size: 1rem;
   font-weight: 600;
@@ -476,7 +476,7 @@ legend, .sound-controls h3, #gamepad-settings h3 {
 fieldset:disabled {
   opacity: .55;
 }
-#graphics-form label, .setting > span, .sound-controls label, #gamepad-settings label {
+#graphics-form label, .setting > span, .sound-controls label, #gamepad-settings label, #trial-settings label {
   font-size: .9rem;
   font-weight: 500;
 }
@@ -692,13 +692,20 @@ small, .hint {
   font-size: .8rem;
   white-space: nowrap;
 }
-#gamepad-settings {
+#gamepad-settings, #trial-settings {
   border-top: 1px solid var(--line);
   margin-top: 1.5rem;
   padding-top: 1.1rem;
 }
-#gamepad-settings h3 {
+#gamepad-settings h3, #trial-settings h3 {
   margin-top: 0;
+}
+#trial-settings label, #trial-reload {
+  margin-top: 1rem;
+}
+/* Long words would push the switch off a narrow phone with enlarged text. */
+#trial-settings label {
+  overflow-wrap: anywhere;
 }
 .sound-controls {
   border-bottom: 1px solid var(--line);

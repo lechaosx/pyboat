@@ -87,6 +87,10 @@ The address can override settings at startup: `quality` (`low`, `medium` or
 `window` or `full`) and `fps` (up to 60, 0 for the screen's own rate). `view` sets
 how many metres of sea a salvage run shows from top to bottom on a 16:9 screen.
 
+[Trials](web/src/trials.ts) are unfinished features to switch on in the settings.
+`?trial=` with their keys, separated by commas, sets the same choice from the
+address, and without a key turns them all off.
+
 ## Working on the code
 
 [AGENTS.md](AGENTS.md) says how to check and document a change,

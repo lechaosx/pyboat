@@ -19,6 +19,10 @@ edit any of the three pages or rely on its exact wording.
   the same approach, or say why it doesn't fit in a comment beside your code and
   in your report.
 - When a simulation feature can be shown, build a visible slice of it first.
+- Publish an unfinished feature as a [trial](web/src/trials.ts), off unless
+  chosen, if the world, physics, messages and other players' shader programs stay
+  the same. Anything else waits on a short branch. A trial ends as part of the
+  game or is deleted with its code.
 - Node stays on the latest LTS line, in `package.json`, `flake.nix` and
   `.github/workflows/frontend.yml` alike.
 
