@@ -65,6 +65,7 @@ function rows(target: HTMLElement, values: Array<[string, string]>): void {
 
 /** The page's controls: they change `host.state` and follow what else changes it. */
 export class Panel {
+  readonly comparison: Comparison;
   private readonly host: PanelHost;
   private readonly syncs: Array<() => void> = [];
   private readonly clock = element("#clock");
@@ -84,6 +85,7 @@ export class Panel {
     this.epochDays = host.phases(0).day;
     const { state, boat } = host;
     element("#sail").replaceWith(boat.element);
+    this.comparison = new Comparison(boat, state);
     this.buildScenes();
     this.buildTime();
 
@@ -415,20 +417,18 @@ export class Panel {
 
   private buildLayout(): void {
     const panel = element("#panel");
-    const comparison = new Comparison(this.host.boat);
+    const { comparison } = this;
     this.syncs.push(() => comparison.follow());
     // The keyboard's focus would fall back to the page with the button it was on.
     const opener = element("#compare-open");
     opener.addEventListener("click", () => {
       openTab(undefined);
-      comparison.open();
-      if (!usingPointer && !opener.checkVisibility()) element("#compare-a").focus();
+      comparison.open("sail");
+      if (!usingPointer) element("#compare-a").focus();
     });
-    element("#compare-close").addEventListener("click", () => {
+    comparison.closed = () => {
       if (!usingPointer) [opener, sailTab].find((button) => button.checkVisibility())?.focus();
-    });
-    const asked = new URLSearchParams(location.search).get("compare");
-    if (asked === "replay" || asked === "forces") comparison.open(asked);
+    };
     const tabs = [...document.querySelectorAll<HTMLButtonElement>("#tabs button")];
     const sailTab = tabs.find(({ value }) => value === "sail")!;
     const openTab = (name: string | undefined) => {
@@ -439,7 +439,6 @@ export class Panel {
     for (const tab of tabs) {
       tab.setAttribute("aria-pressed", "false");
       tab.addEventListener("click", () => {
-        comparison.close();
         openTab(panel.dataset["tab"] === tab.value ? undefined : tab.value);
       });
     }

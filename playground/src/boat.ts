@@ -27,6 +27,10 @@ export function isTyping(target: EventTarget | null): boolean {
 
 export class DrivingBoat {
   driver: PlaygroundBoatDriver | undefined;
+  /** A second boat on the same input, while two ways of steering are compared. */
+  rival: PlaygroundBoatDriver | undefined;
+  /** What sailed before the comparison and goes on after it. */
+  private kept: Pick<DrivingBoat, "driver" | "following" | "paused"> & { world: BoatWorld | undefined; start: DrivingBoat["start"]; course: string } | undefined;
   readonly element = document.createElement("section");
   readonly message: HTMLElement;
   /** Whether the picture stays with the boat. */
@@ -177,6 +181,41 @@ export class DrivingBoat {
     this.spawn(this.getWorld(), this.getCenter(), start.course);
     return this.driver ? undefined : this.message.textContent;
   }
+  /**
+   * Sails two boats from the same start, steered by the first and by the second
+   * way. They start where the present boat is, which waits for `endPair`.
+   */
+  sailPair(ways: readonly [Settings, Settings], course: number): string | undefined {
+    if (!this.kept) {
+      const { driver, following, paused, world, start } = this;
+      this.kept = { driver, following, paused, world, start, course: this.heading.value };
+      const boat = driver?.state();
+      const center: [number, number] = boat ? [boat[0]!, boat[1]!] : this.getCenter();
+      this.driver = undefined;
+      this.start = { world: this.getWorld(), center, heading: course };
+    }
+    const { world, center } = this.start!;
+    this.rival?.free();
+    this.rival = undefined;
+    this.spawn(world, center, course, ways[0]);
+    if (!this.driver) return this.message.textContent;
+    this.rival = new PlaygroundBoatDriver(world.width, world.height, world.seed, world.tick, ...center, course, serialize(this.hull, ways[1]));
+    return undefined;
+  }
+  /** Puts back the boat from before `sailPair`. */
+  endPair(): void {
+    if (!this.kept) return;
+    this.driver?.free(); this.rival?.free();
+    this.rival = undefined;
+    const { course, ...kept } = this.kept;
+    Object.assign(this, kept);
+    this.kept = undefined;
+    this.heading.value = course;
+    if (!this.driver) this.readout.textContent = "";
+    this.message.textContent = "";
+    this.clearInput();
+    this.syncActions();
+  }
   leave(): void {
     if (!this.driver) return;
     this.driver.free(); this.driver = undefined; this.clearInput();
@@ -214,9 +253,9 @@ export class DrivingBoat {
       fillAxis(select, field, settings, next => controller_error(serialize(this.hull, next)));
     }
   }
-  private spawn(world: BoatWorld, center: [number, number], heading: number): void {
+  private spawn(world: BoatWorld, center: [number, number], heading: number, settings = this.settings): void {
     try {
-      const driver = new PlaygroundBoatDriver(world.width, world.height, world.seed, world.tick, ...center, heading, serialize(this.hull, this.settings));
+      const driver = new PlaygroundBoatDriver(world.width, world.height, world.seed, world.tick, ...center, heading, serialize(this.hull, settings));
       this.driver?.free(); this.driver = driver;
       this.start = { world, center, heading };
       this.heading.value = String(heading);
@@ -231,7 +270,7 @@ export class DrivingBoat {
     if (!this.driver) return;
     const world = this.getWorld();
     if (!this.world || world.width !== this.world.width || world.height !== this.world.height || world.seed !== this.world.seed || world.tick !== this.world.tick) {
-      this.driver.rebase(world.width, world.height, world.seed, world.tick);
+      for (const driver of [this.driver, this.rival]) driver?.rebase(world.width, world.height, world.seed, world.tick);
       this.world = world;
       // Starting again begins at the time and in the world now chosen.
       if (this.start) this.start.world = world;
@@ -242,7 +281,8 @@ export class DrivingBoat {
     const pads = document.hasFocus() && document.visibilityState === "visible" ? navigator.getGamepads?.() : []; const pad = Array.from(pads ?? []).find((pad) => pad && pad.connected && pad.axes.length >= 2);
     const x = (this.pointer?.dx ?? 0) + (pad?.axes[0] ?? 0);
     const y = (this.pointer?.dy ?? 0) - (pad?.axes[1] ?? 0);
-    this.driver.step(Number(this.keys.has("KeyW")) - Number(this.keys.has("KeyS")), Number(this.keys.has("KeyA")) - Number(this.keys.has("KeyD")), x, y);
+    const forward = Number(this.keys.has("KeyW")) - Number(this.keys.has("KeyS")), turn = Number(this.keys.has("KeyA")) - Number(this.keys.has("KeyD"));
+    for (const driver of [this.driver, this.rival]) driver?.step(forward, turn, x, y);
     if (this.world) this.world = { ...this.world, tick: this.world.tick + 1n };
   }
   state(): Float64Array | undefined {
