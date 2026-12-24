@@ -24,6 +24,8 @@ import {
   playground_find_place,
   playground_landform_horizon_shader_source,
   playground_occluder_field_shader_source,
+  playground_open_water_shares,
+  playground_open_water_size,
   playground_scene_render_size,
   playground_scene_shader_source,
   playground_scene_uniform_bytes,
@@ -473,6 +475,7 @@ const sceneLayout = device.createBindGroupLayout({ entries: [
   { binding: 30, visibility: 2, buffer: { type: "read-only-storage" } },
   { binding: 31, visibility: 2, texture: {} },
   { binding: 32, visibility: 2, sampler: {} },
+  arrayTexture(33, "uint"),
 ] });
 const playgroundLayout = device.createBindGroupLayout({ entries: [
   { binding: 0, visibility: 2, buffer: { type: "uniform" } },
@@ -885,6 +888,36 @@ function sizeTerrainDepth(): boolean {
   return true;
 }
 
+// How far waves came over open water in the world shown.
+let openWater: GPUTexture | undefined;
+let openWaterWorld = "";
+// Returns whether another world was entered, so the map's readers need new
+// bind groups.
+function enterWorld(): boolean {
+  const world = [worldSizeM, worldSizeM, parsedSeed()] as const;
+  if (openWaterWorld === world.join()) return false;
+  openWaterWorld = world.join();
+  openWater?.destroy();
+  const [width, height, layers] = playground_open_water_size(...world) as unknown as [number, number, number];
+  openWater = device.createTexture({ size: [width, height, layers], format: "rg16uint", usage: 0x04 | 0x02 });
+  device.queue.writeTexture(
+    { texture: openWater },
+    playground_open_water_shares(...world),
+    { bytesPerRow: 4 * width, rowsPerImage: height },
+    [width, height, layers],
+  );
+  return true;
+}
+function environmentInput(pipeline: GPUComputePipeline): GPUBindGroup {
+  return device.createBindGroup({
+    layout: pipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: sceneBuffer } },
+      { binding: 33, resource: openWater!.createView({ dimension: "2d-array" }) },
+    ],
+  });
+}
+
 type FieldPasses = {
   environmentPipeline: GPUComputePipeline;
   environmentSceneBindGroup: GPUBindGroup;
@@ -978,6 +1011,7 @@ function sceneEntries(): GPUBindGroupEntry[] {
     ...boatPass!.shadowEntries(),
     ...waveTiles.sceneEntries,
     ...bedLight.sceneEntries(),
+    { binding: 33, resource: openWater!.createView({ dimension: "2d-array" }) },
   ];
 }
 
@@ -1305,7 +1339,11 @@ function drawScene(pass: GPURenderPassEncoder, pipeline: GPURenderPipeline, pict
 }
 
 function renderFrame(): Promise<void> {
-  if (sizeTerrainDepth()) {
+  const worldEntered = enterWorld();
+  if (worldEntered && sceneFields) {
+    sceneFields.environmentSceneBindGroup = environmentInput(sceneFields.environmentPipeline);
+  }
+  if (sizeTerrainDepth() || worldEntered) {
     if (installedScenePipelines && sceneFields) {
       installScenePipelines(installedScenePipelines, sceneFields);
     }
@@ -1797,10 +1835,7 @@ const fullSceneReady = new Promise<void>((resolve) => requestAnimationFrame(() =
       : [{ binding: 0, resource: { buffer: playgroundBuffer } }];
     const fields: FieldPasses = {
       environmentPipeline,
-      environmentSceneBindGroup: device.createBindGroup({
-        layout: environmentPipeline.getBindGroupLayout(0),
-        entries: [{ binding: 0, resource: { buffer: sceneBuffer } }],
-      }),
+      environmentSceneBindGroup: environmentInput(environmentPipeline),
       environmentOutputBindGroup: device.createBindGroup({
         layout: environmentPipeline.getBindGroupLayout(1),
         entries: [{ binding: 0, resource: environmentFieldView }],

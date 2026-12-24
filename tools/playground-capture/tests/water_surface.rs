@@ -1073,8 +1073,8 @@ fn boat_zoom_with_every_short_wave_layer_keeps_cox_and_munks_mean_glint() {
 
 /// The water's slopes at a point are the same seen from either side of the
 /// world's longitude seam: on an 8 km world, views 10 m apart across the
-/// seam agree where they overlap as closely as views 10 m apart elsewhere,
-/// whose centres differ alike.
+/// seam agree where they overlap as closely as views 10 m apart on either side
+/// of it, whose centres differ alike.
 #[test]
 fn water_slopes_join_across_the_longitude_seam() {
     let (width, height) = (960, 540);
@@ -1113,10 +1113,13 @@ fn water_slopes_join_across_the_longitude_seam() {
             })
         }))
     };
-    let across = overlap_difference(&normals(3_995.0), &normals(-3_995.0));
-    let within = overlap_difference(&normals(1_995.0), &normals(2_005.0));
+    let [west, east] = [normals(3_995.0), normals(-3_995.0)];
+    let across = overlap_difference(&west, &east);
+    let beside = 0.5
+        * (overlap_difference(&normals(3_985.0), &west)
+            + overlap_difference(&east, &normals(-3_985.0)));
     assert!(
-        across <= 1.5 * within + 0.5,
-        "mean channel difference {across} across the seam, {within} elsewhere",
+        across <= 1.5 * beside + 0.5,
+        "mean channel difference {across} across the seam, {beside} beside it",
     );
 }

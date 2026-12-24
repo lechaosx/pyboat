@@ -723,19 +723,28 @@ fn rendered_waves_match_authoritative_rust() {
 }
 
 /// The swell the renderer's consumers read, run-up and the lab maps, is the
-/// authoritative background swell: at points across latitudes from pole to
-/// pole, at a whole and a fractional clock, its significant height and peak
-/// period agree with Rust's within 0.1% and its direction within 0.002 rad.
+/// authoritative one: at water across latitudes from pole to pole, in the open
+/// and behind land, at a whole and a fractional clock, its significant height
+/// and peak period agree with Rust's within 0.1% and its direction within
+/// 0.002 rad.
 #[test]
 fn rendered_background_swell_matches_authoritative_rust() {
     let world = WorldGeometry::default();
-    let mut compared = 0;
+    let (mut compared, mut sheltered) = (0, 0);
     for time_s in [37.0, 561_600.25] {
         let tick_position = time_s * TICKS_PER_SECOND as f64;
         let tick = tick_position.floor() as u64;
         let fraction = (tick_position - tick as f64) as f32;
-        for latitude in [-85.0_f32, -50.0, -20.0, -0.4, 0.3, 15.0, 45.0, 75.0] {
-            let camera_m = Vector::new(-9_000.0, latitude / 180.0 * world.height_m() as f32);
+        for (index, latitude) in [-85.0_f32, -50.0, -20.0, -0.4, 0.3, 15.0, 45.0, 75.0]
+            .into_iter()
+            .cycle()
+            .take(24)
+            .enumerate()
+        {
+            let camera_m = Vector::new(
+                index as f32 * 2_600.0 - 30_000.0,
+                latitude / 180.0 * world.height_m() as f32,
+            );
             let pixels = render_diagnostic_image_with_view_at(
                 world,
                 camera_m,
@@ -753,7 +762,15 @@ fn rendered_background_swell_matches_authoritative_rust() {
                 .into_iter()
                 .zip(values.chunks(4))
             {
-                let swell = background_swell(world, SEED, tick, fraction, position_m);
+                let forcing = procedural_world_environment_interpolated(
+                    world, SEED, tick, fraction, position_m,
+                )
+                .wave_forcing;
+                if forcing.water_depth_m <= 0.0 {
+                    continue;
+                }
+                let swell = forcing.swell;
+                let open = background_swell(world, SEED, tick, fraction, position_m);
                 let period_s = std::f64::consts::TAU / (9.81 * swell.peak_wavenumber_per_m).sqrt();
                 let height_m = point[0] / 1000.0;
                 let rendered_period_s = point[1] / 1000.0;
@@ -771,10 +788,15 @@ fn rendered_background_swell_matches_authoritative_rust() {
                     "at {position_m:?}, {time_s} s: rendered Hs {height_m} m, Tp {rendered_period_s} s, direction {rendered_direction} rad; Rust {swell:?}, Tp {period_s} s",
                 );
                 compared += 1;
+                sheltered +=
+                    usize::from(swell.significant_height_m < 0.7 * open.significant_height_m);
             }
         }
     }
-    assert_eq!(compared, 128);
+    assert!(
+        compared >= 200 && sheltered >= 20,
+        "{compared} points at sea, {sheltered} behind land",
+    );
 }
 
 #[test]

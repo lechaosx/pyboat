@@ -35,15 +35,12 @@ fn generate_environment_fields(
                 0.0,
             ),
         );
+        let sea = sea_drivers_from_pressure(position_m, sample.atmosphere.pressure);
         textureStore(
             environment_field_output,
             invocation_id.xy,
             SEA_FIELD,
-            vec4<f32>(
-                sea_wind_m_s_from_pressure(position_m, sample.atmosphere.pressure),
-                0.0,
-                0.0,
-            ),
+            vec4<f32>(sea.wind_m_s, sea.open_water_share, sea.swell_share),
         );
     }
     if all(invocation_id.xy < scene.cloud_weather_texels.xy) {

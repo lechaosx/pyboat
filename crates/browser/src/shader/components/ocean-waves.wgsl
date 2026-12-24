@@ -3,6 +3,8 @@ struct OceanForcingSample {
     // The wind that raises the sea, slower than the surface wind.
     sea_wind_m_s: vec2<f32>,
     sea: WindSea,
+    // The share of its energy the background swell keeps.
+    swell_share: f32,
 }
 
 fn ocean_forcing_from_surface(
@@ -12,11 +14,12 @@ fn ocean_forcing_from_surface(
     surface_tide: SurfaceTideSample,
 ) -> OceanForcingSample {
     let tide_height_m = ocean_tide_height_sample(atmosphere, surface_tide).value;
-    let wind_m_s = sea_wind_m_s(position_m);
+    let drivers = sea_drivers(position_m);
     return OceanForcingSample(
         max(tide_height_m - terrain_elevation_m, 0.0),
-        wind_m_s,
-        wind_sea(length(wind_m_s)),
+        drivers.wind_m_s,
+        driven_wind_sea(drivers),
+        drivers.swell_share,
     );
 }
 
@@ -49,6 +52,34 @@ fn wind_sea(surface_speed_m_s: f32) -> WindSea {
     );
 }
 
+// The open water that `WindSea::after_open_water` in crates/game/src/ocean.rs
+// lets a sea grow over, from the share `OpenWaterMap` stores, on the distances
+// `TRUE_DISTANCE_M` in crates/game/src/open_water.rs stretches.
+const WIND_SEA_DISTANCE_SCALE_M: f32 = 16000.0;
+const TRUE_DISTANCE_M: f32 = 400.0;
+
+fn open_water_m(share: f32) -> f32 {
+    let distance_m = -WIND_SEA_DISTANCE_SCALE_M * log(1.0 - share);
+    return distance_m * (1.0 + distance_m / TRUE_DISTANCE_M);
+}
+
+// The wind sea of `drivers`, grown over their open water as
+// `WindSea::after_open_water` in crates/game/src/ocean.rs grows it.
+fn driven_wind_sea(drivers: SeaDrivers) -> WindSea {
+    let speed_m_s = length(drivers.wind_m_s);
+    let sea = wind_sea(speed_m_s);
+    // A metre at least keeps the powers finite, where no waves stand anyway.
+    let fetch = 9.81 * max(open_water_m(drivers.open_water_share), 1.0)
+        / max(speed_m_s * speed_m_s, 1.0e-6);
+    let energy = pow(tanh(min(3.13e-3 * pow(fetch, 0.57), 10.0)), 1.74);
+    let frequency = pow(tanh(min(5.215e-4 * pow(fetch, 0.73), 10.0)), -0.37);
+    return WindSea(
+        frequency * frequency * sea.peak_wavenumber_per_m,
+        energy * sea.variance_m2,
+        sea.peak_spread,
+    );
+}
+
 // The wind sea's significant wave height over water `depth_m` deep.
 fn wind_sea_height_m(sea: WindSea, depth_m: f32) -> f32 {
     return depth_limited_height_m(4.0 * sqrt(sea.variance_m2), depth_m);
@@ -64,8 +95,8 @@ fn depth_limited_height_m(height_m: f32, depth_m: f32) -> f32 {
     return limit_m * (1.0 - decay) / (1.0 + decay);
 }
 
-// The background swell, as `background_swell` in crates/game/src/ocean.rs
-// gives it: its variance, peak wavenumber, and the direction it travels
+// The open sea's background swell, as `background_swell` in
+// crates/game/src/ocean.rs gives it: its variance, peak wavenumber, and the direction it travels
 // toward, anticlockwise from east.
 struct BackgroundSwell {
     variance_m2: f32,
@@ -121,6 +152,13 @@ fn background_swell(position_m: vec2<f32>) -> BackgroundSwell {
         peak_frequency * peak_frequency / 9.81,
         atan2(equatorward * sin(local), cos(local)) + radians(second.w) * clock.w,
     );
+}
+
+// The background swell that open water of `swell_share` leaves at a point.
+fn sheltered_swell(position_m: vec2<f32>, swell_share: f32) -> BackgroundSwell {
+    var swell = background_swell(position_m);
+    swell.variance_m2 *= swell_share;
+    return swell;
 }
 
 // The swell climate's mean at `latitude_degrees`: the knots' height and
@@ -533,11 +571,11 @@ fn wave_climate_mean_sea() -> WindSea {
 // The share of time the waves at a bed `depth_m` below mean sea level move
 // sand, then fine sediment: the share of the wind climate's winds whose wind
 // sea moves each past its threshold orbital speed, at depths 2^(i/8 - 2) m,
-// from 0.25 to 256 m. Compromises: one climate stands for every place, as the
-// waves have no fetch; swell is left out, as if beds were sheltered from it;
-// and the tide does not change the depth. Its test,
-// `the_seabed_mobility_table_follows_the_wave_climate`, prints it afresh from
-// the functions above.
+// from 0.25 to 256 m. Compromises: the open sea's climate stands for every
+// place, so beds in lees and bays look as stirred as open ones; swell is left
+// out, as if beds were sheltered from it; and the tide does not change the
+// depth. Its test, `the_seabed_mobility_table_follows_the_wave_climate`, prints
+// it afresh from the functions above.
 const SEABED_MOBILITY = array<vec2<f32>, 81>(
     vec2<f32>(0.95532, 0.96875), vec2<f32>(0.95361, 0.96777), vec2<f32>(0.95190, 0.96655),
     vec2<f32>(0.95019, 0.96509), vec2<f32>(0.94824, 0.96387), vec2<f32>(0.94629, 0.96240),

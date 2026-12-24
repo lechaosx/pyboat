@@ -1022,6 +1022,8 @@ where
     F: Future<Output = Result<(), E>>,
     E: Error + Send + Sync + 'static,
 {
+    // Built before the first step and the first player, whom it would stall.
+    game::open_water_map(world_geometry, match_seed);
     let (events, mut incoming_events) = mpsc::channel(MAX_PENDING_CONNECTION_EVENTS);
     let mut connections: HashMap<String, SessionState> = HashMap::new();
     // Every connection holds a clone of its address's place until it ends.

@@ -23,10 +23,10 @@ use browser::{
 use super::{
     CaptureFieldBindings, CaptureFields, Options, PlaygroundUniforms, Vertex, bind_group,
     capture_baked_surface_frame, capture_boat_scene, capture_camera, capture_field_grids,
-    capture_terrain_cache_frame, capture_texture, capture_wave_tile_uniforms, default_options,
-    fullscreen_vertices, hardware_device, parse_seed, read_texture, scene_uniforms, uniform_layout,
-    validate_capture_dimensions, validate_capture_spatial_inputs, validate_time_seconds,
-    vision_output_view, write_png,
+    capture_open_water, capture_terrain_cache_frame, capture_texture, capture_wave_tile_uniforms,
+    default_options, fullscreen_vertices, hardware_device, parse_seed, read_texture,
+    scene_uniforms, uniform_layout, validate_capture_dimensions, validate_capture_spatial_inputs,
+    validate_time_seconds, vision_output_view, write_png,
 };
 
 const SCENARIOS: &str = include_str!("../../../playground/src/bench-scenarios.json");
@@ -389,6 +389,7 @@ impl BenchReport {
         })
     }
 }
+type WorldInputs = (u64, f32, f32);
 
 struct ModeRenderer {
     device: wgpu::Device,
@@ -403,6 +404,8 @@ struct ModeRenderer {
     /// The scenario the cache and surface were last filled for; another one
     /// starts from empty ones, like a teleport.
     surfaces: RefCell<(String, TerrainCache, BakedSurface)>,
+    /// The last world's seed, sides and open water.
+    open_water: RefCell<Option<(WorldInputs, wgpu::TextureView)>>,
     /// Refills the active cache level and bakes one frame budget of the read
     /// surface level every frame.
     refill: bool,
@@ -538,9 +541,27 @@ impl ModeRenderer {
                 TerrainCache::default(),
                 BakedSurface::new(fields[0].0),
             )),
+            open_water: RefCell::new(None),
             fields,
             refill: evaluate_all_branches,
         })
+    }
+
+    fn open_water(
+        &self,
+        queue: &wgpu::Queue,
+        options: &Options,
+    ) -> Result<wgpu::TextureView, String> {
+        let world = (options.seed, options.world_width_m, options.world_height_m);
+        let mut kept = self.open_water.borrow_mut();
+        if let Some((kept_world, view)) = &*kept
+            && *kept_world == world
+        {
+            return Ok(view.clone());
+        }
+        let view = capture_open_water(&self.device, queue, options)?;
+        *kept = Some((world, view.clone()));
+        Ok(view)
     }
 
     fn fields(&self, sizes: BakedSurfaceSizes) -> &CaptureFields {
@@ -1150,6 +1171,7 @@ pub async fn run(options: &BenchOptions) -> Result<(), String> {
                 contents: bytemuck::bytes_of(&uniforms),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
+            let open_water = renderers[0].open_water(&queue, &scenario_options)?;
             let terrain_depth = TerrainDepth::new(&device, scene_size);
             let bed_light = BedLightMap::new(
                 &device,
@@ -1191,6 +1213,7 @@ pub async fn run(options: &BenchOptions) -> Result<(), String> {
                     renderer.fields(baked_surface_sizes).bindings(
                         &device,
                         &buffer,
+                        &open_water,
                         &renderer.adapting_field,
                         &terrain_depth,
                         &bed_light,
@@ -1615,6 +1638,7 @@ fn time_cold_start(
         let fields = renderer.fields(bindings.baked_surface_sizes).bindings(
             device,
             &buffer,
+            &renderer.open_water(queue, bindings.options)?,
             &renderer.adapting_field,
             bindings.terrain_depth,
             bindings.bed_light,
@@ -1717,6 +1741,7 @@ fn time_sequence(
         let fields = renderer.fields(surface_sizes).bindings(
             device,
             &buffer,
+            &renderer.open_water(queue, &view_options)?,
             &renderer.adapting_field,
             &terrain_depth,
             &bed_light,

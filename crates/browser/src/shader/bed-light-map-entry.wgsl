@@ -107,8 +107,8 @@ fn bed_light_frame_constants() {
     initialize_surface_tide_from_sample(environment_field_sample(camera_m).tide);
     initialize_celestial_lighting();
     let speed_m_s = wave_tile_wind_speed_m_s();
-    let sea_speed_m_s = length(sea_wind_m_s(camera_m));
-    let sea = wind_sea(sea_speed_m_s);
+    let drivers = sea_drivers(camera_m);
+    let sea = driven_wind_sea(drivers);
     var modes_variance = 0.0;
     if wave_grid_bands() > 0 {
         let modes = wave_grid_sums(vec2<f32>(0.0)).slope_covariance;
@@ -117,7 +117,7 @@ fn bed_light_frame_constants() {
     let short_waves = short_wave_slope_variances(
         speed_m_s,
         wave_peak_wavelength_m(sea),
-        short_wave_slope_budget(speed_m_s, sea_speed_m_s, modes_variance),
+        short_wave_slope_budget(speed_m_s, length(drivers.wind_m_s), modes_variance),
     );
     bed_light_frame_out = BedLightFrame(
         vec4<f32>(sun_light_direction, tide_height_m()),

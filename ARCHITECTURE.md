@@ -27,8 +27,9 @@ Start: [simulation](crates/simulation/src/lib.rs) for physics,
 Terrain, weather, sea and light can be computed for any place and moment
 without knowing what came before, so server and clients agree without sending
 the world. What would need a history, such as ground drying after a tide, is
-worked out from the current moment. Only boats and damage are simulated and
-sent.
+worked out from the current moment. The map of open water is worked out from
+the seed once, before a match's first step. Only boats and damage are simulated
+and sent.
 
 ### Causes first, weather second
 

@@ -231,8 +231,9 @@ pub fn wave_tile_uniforms(
     };
     // The spectrum's peak, no shorter than the decorative octaves reach, as
     // `wave_peak_wavelength_m` in ocean-waves.wgsl.
-    let sea_wind_m_s = sea.forcing.surface_wind_velocity_m_s;
-    let peak_per_m = game::wind_sea(f64::from(sea_wind_m_s.length()))
+    let peak_per_m = sea
+        .forcing
+        .wind_sea()
         .peak_wavenumber_per_m
         .min(TAU / (SQRT_2 * LONGEST_OCTAVE_M));
     // Compromise: the alignment takes the wind sea's modes in deep water and
@@ -242,9 +243,10 @@ pub fn wave_tile_uniforms(
     // there keep none across it.
     // As `short_wave_slope_budget` in ocean-waves.wgsl counts them.
     let total = |wind_speed_m_s: f64| 0.003 + 5.08e-3 * wind_speed_m_s;
-    let share = (total(speed) / total(f64::from(sea_wind_m_s.length()))).min(1.0);
+    let share =
+        (total(speed) / total(f64::from(sea.forcing.surface_wind_velocity_m_s.length()))).min(1.0);
     let modes_slope_variance =
-        game::wind_sea_slope_variance(world_geometry, match_seed, sea_wind_m_s, direction)
+        game::wind_sea_slope_variance(world_geometry, match_seed, &sea.forcing, direction)
             .map(|variance| share * variance);
     let aligned = cox_munk_alignment(peak_per_m, speed, modes_slope_variance);
     let octave_m = |octave: usize| LONGEST_OCTAVE_M / (1u64 << octave) as f64;
@@ -657,6 +659,7 @@ mod tests {
         ViewSea {
             forcing: OceanWaveForcing {
                 surface_wind_velocity_m_s: wind_m_s,
+                open_water_m: f64::INFINITY,
                 swell: Swell::NONE,
                 water_depth_m: 1_000.0,
             },
@@ -677,7 +680,7 @@ mod tests {
             let modes = game::wind_sea_slope_variance(
                 WorldGeometry::default(),
                 0x5eed,
-                Vector::new(wind_m_s as f32, 0.0),
+                &open_sea(Vector::new(wind_m_s as f32, 0.0)).forcing,
                 [1.0, 0.0],
             );
             for footprint_m in [1.0e-4, 1.0e-3, 0.014, 0.05, 0.22, 1.0] {

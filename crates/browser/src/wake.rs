@@ -199,11 +199,10 @@ pub fn water_motion(
         )
     };
     let orbital_m = displacement(tick);
-    let wind_m_s = sample.wave_forcing.surface_wind_velocity_m_s;
     WaterMotion {
         drift_m_s: sample.ocean.current_velocity_m_s.as_dvec2()
             + PhysicsVector::from(game::surface_drift_m_s(
-                [f64::from(wind_m_s.x), f64::from(wind_m_s.y)],
+                &sample.wave_forcing,
                 f64::from(sample.celestial.geographic_latitude_degrees),
             )),
         orbital_m,

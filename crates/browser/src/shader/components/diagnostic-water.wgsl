@@ -30,10 +30,10 @@ fn diagnostic_water_significant_wave_height(input: VertexOutput) -> vec4<f32> {
 // significant height in metres.
 fn diagnostic_water_wave_direction(input: VertexOutput) -> vec4<f32> {
     let position_m = input.world_position_m;
-    let wind_m_s = sea_wind_m_s(position_m);
-    let sea = wind_sea(length(wind_m_s));
-    let swell = background_swell(position_m);
-    let direction = sea.variance_m2 * wind_m_s / max(length(wind_m_s), 1.0e-6)
+    let drivers = sea_drivers(position_m);
+    let sea = driven_wind_sea(drivers);
+    let swell = sheltered_swell(position_m, drivers.swell_share);
+    let direction = sea.variance_m2 * drivers.wind_m_s / max(length(drivers.wind_m_s), 1.0e-6)
         + swell.variance_m2 * vec2<f32>(cos(swell.direction_rad), sin(swell.direction_rad));
     let height_m = ocean_forcing_at(position_m).z;
     return vec4<f32>(

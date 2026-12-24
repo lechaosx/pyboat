@@ -30,6 +30,10 @@ mod field_grids;
 #[cfg(any(target_arch = "wasm32", test))]
 mod frame_queue;
 mod graphics;
+#[cfg(any(target_arch = "wasm32", feature = "playground"))]
+mod open_water;
+#[cfg(any(target_arch = "wasm32", feature = "playground"))]
+pub use open_water::{OPEN_WATER_LAYOUT_ENTRY, open_water_entry, open_water_view};
 mod storm;
 pub use storm::{LightningEvent, StormField, lightning_sources};
 #[cfg(any(target_arch = "wasm32", test))]

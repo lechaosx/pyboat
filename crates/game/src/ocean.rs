@@ -60,10 +60,7 @@ pub struct OceanWaveTable {
 /// spectrum, α g² ω⁻⁵ exp(-5/4 (ω_p/ω)⁴) with α = 0.0081 and ω_p = 0.877 g /
 /// U₁₉.₅, of variance α g² / (5 ω_p⁴), so Hs = 0.21 U₁₉.₅² / g; and
 /// Mitsuyasu et al.'s (1975) spreading parameter at its peak,
-/// 11.5 (U₁₀ ω_p / g)^-2.5. Compromise: the sea is fully developed wherever
-/// the wind blows, as if it had blown long and far, so the strongest winds
-/// raise seas above the highest measured until fetch and duration limit
-/// them.
+/// 11.5 (U₁₀ ω_p / g)^-2.5.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindSea {
     pub peak_wavenumber_per_m: f64,
@@ -74,6 +71,31 @@ pub struct WindSea {
 impl WindSea {
     pub fn significant_height_m(&self) -> f64 {
         4.0 * libm::sqrt(self.variance_m2)
+    }
+
+    /// This sea of a sustained `surface_wind_speed_m_s` as it stands after
+    /// growing over only `open_water_m` of water: Young and Verhagen's (1996,
+    /// Coastal Eng. 29) growth over deep water, whose energy and peak frequency
+    /// follow tanh^1.74(3.13e-3 χ^0.57) and tanh^-0.37(5.215e-4 χ^0.73) of the
+    /// fetch χ = g F / U², taken as shares of the developed sea's.
+    /// Compromises: a young sea keeps Pierson and Moskowitz's shape and the
+    /// developed spreading, where real ones peak more sharply; and the wind has
+    /// always blown long enough, so distance alone limits a sea.
+    /// `driven_wind_sea` in ocean-waves.wgsl mirrors it.
+    pub fn after_open_water(self, surface_wind_speed_m_s: f64, open_water_m: f64) -> Self {
+        if surface_wind_speed_m_s <= 0.0 {
+            return self;
+        }
+        // A metre at least keeps the peak finite, where no waves stand anyway.
+        let fetch = GRAVITY_M_S2 * open_water_m.max(1.0)
+            / (surface_wind_speed_m_s * surface_wind_speed_m_s);
+        let energy = libm::pow(libm::tanh(3.13e-3 * libm::pow(fetch, 0.57)), 1.74);
+        let frequency = libm::pow(libm::tanh(5.215e-4 * libm::pow(fetch, 0.73)), -0.37);
+        Self {
+            variance_m2: energy * self.variance_m2,
+            peak_wavenumber_per_m: frequency * frequency * self.peak_wavenumber_per_m,
+            ..self
+        }
     }
 }
 
@@ -108,29 +130,30 @@ pub fn wind_sea(surface_wind_speed_m_s: f64) -> WindSea {
     }
 }
 
-/// The surface water's drift under a sustained wind at a latitude, beside
-/// the current: the whole wind sea's surface Stokes drift, which for Pierson
-/// and Moskowitz's spectrum is 2αg Γ(5/4) (4/5)^¼ / ω_p, about 1.6% of the
-/// wind at 19.5 m, along the wind; and Ardhuin et al.'s (2009, J. Phys.
-/// Oceanogr. 39) Eulerian wind drift of 0.4–0.8% of the wind, 45–70° to its
-/// right in the northern hemisphere. Compromises: the Stokes drift leaves
+/// The surface water's drift under `forcing` at a latitude, beside the
+/// current: the whole wind sea's surface Stokes drift, which for Pierson and
+/// Moskowitz's shape of variance m is 10 m ω_p³ Γ(5/4) (4/5)^¼ / g, about 1.6%
+/// of the wind at 19.5 m for a developed sea, along the wind; and Ardhuin et
+/// al.'s (2009, J. Phys. Oceanogr. 39) Eulerian wind drift of 0.4–0.8% of the
+/// wind, 45–70° to its right in the northern hemisphere. Compromises: the Stokes drift leaves
 /// out the waves' spreading, which shortens it by a few percent, the swell's
 /// drift and the depth's limit; and the wind drift turns as the boundary
 /// layer turns the wind, atan(f / r), which runs continuously through the
 /// equator, scaled to 55° at 45° of latitude.
-pub fn surface_drift_m_s(wind_m_s: [f64; 2], latitude_degrees: f64) -> [f64; 2] {
-    const PIERSON_MOSKOWITZ_ALPHA: f64 = 0.0081;
+pub fn surface_drift_m_s(forcing: &OceanWaveForcing, latitude_degrees: f64) -> [f64; 2] {
     // Γ(5/4) (4/5)^¼.
     const SPECTRAL_INTEGRAL: f64 = 0.857_2;
     const WIND_DRIFT_SHARE: f64 = 0.006;
     const MIDLATITUDE_TURN_RAD: f64 = 55.0 * std::f64::consts::PI / 180.0;
+    let wind_m_s = forcing.surface_wind_velocity_m_s.as_dvec2().to_array();
     let speed = wind_m_s[0].hypot(wind_m_s[1]);
     if speed <= 0.0 {
         return [0.0; 2];
     }
     let direction = wind_m_s.map(|component| component / speed);
-    let peak_frequency = libm::sqrt(GRAVITY_M_S2 * wind_sea(speed).peak_wavenumber_per_m);
-    let stokes = 2.0 * PIERSON_MOSKOWITZ_ALPHA * GRAVITY_M_S2 * SPECTRAL_INTEGRAL / peak_frequency;
+    let sea = forcing.wind_sea();
+    let peak_frequency = libm::sqrt(GRAVITY_M_S2 * sea.peak_wavenumber_per_m);
+    let stokes = 10.0 * sea.variance_m2 * peak_frequency.powi(3) * SPECTRAL_INTEGRAL / GRAVITY_M_S2;
     let friction_per_s =
         f64::from(super::BOUNDARY_LAYER_FRICTION_VELOCITY_M_S / super::BOUNDARY_LAYER_DEPTH_M);
     let turn = |latitude: f64| {
@@ -156,7 +179,8 @@ pub struct WaveComponent {
     pub amplitude_m: f64,
 }
 
-/// The wind sea's components under a surface wind, at the clock's start.
+/// The components of the developed wind sea under a surface wind, at the
+/// clock's start.
 pub fn wind_sea_components(
     world_geometry: WorldGeometry,
     match_seed: u64,
@@ -166,7 +190,12 @@ pub fn wind_sea_components(
     let mut components = Vec::new();
     for_each_component(
         &table.band_rotation_rad,
-        &SeaPartition::wind_sea(surface_wind_velocity_m_s),
+        &SeaPartition::wind_sea(&OceanWaveForcing {
+            surface_wind_velocity_m_s,
+            open_water_m: f64::INFINITY,
+            swell: Swell::NONE,
+            water_depth_m: f32::INFINITY,
+        }),
         |band, direction, amplitude_m, _| {
             components.push(WaveComponent {
                 band,
@@ -221,16 +250,16 @@ struct SeaPartition {
 }
 
 impl SeaPartition {
-    fn wind_sea(surface_wind_velocity_m_s: Vector) -> Self {
-        let sea = wind_sea(f64::from(surface_wind_velocity_m_s.length()));
+    fn wind_sea(forcing: &OceanWaveForcing) -> Self {
+        let sea = forcing.wind_sea();
         Self {
             shape: SpectralShape::PiersonMoskowitz,
             variance_m2: sea.variance_m2,
             peak_wavenumber_per_m: sea.peak_wavenumber_per_m,
             peak_spread: sea.peak_spread,
             direction_rad: libm::atan2(
-                f64::from(surface_wind_velocity_m_s.y),
-                f64::from(surface_wind_velocity_m_s.x),
+                f64::from(forcing.surface_wind_velocity_m_s.y),
+                f64::from(forcing.surface_wind_velocity_m_s.x),
             ),
             window: OCEAN_GAMEPLAY_WINDOW,
             visited_bands: VISITED_BANDS,
@@ -335,19 +364,19 @@ fn for_each_component(
 }
 
 /// The slope variance along and across the unit vector `direction` of the
-/// modes of the wind sea that `surface_wind_velocity_m_s` raises, in deep water
-/// and unfiltered by any footprint.
+/// modes of the wind sea that `forcing` raises, in deep water and unfiltered by
+/// any footprint.
 pub fn wind_sea_slope_variance(
     world_geometry: WorldGeometry,
     match_seed: u64,
-    surface_wind_velocity_m_s: Vector,
+    forcing: &OceanWaveForcing,
     [x, y]: [f64; 2],
 ) -> [f64; 2] {
     let table = ocean_wave_table_at_start(world_geometry, match_seed);
     let mut slope_variance = [0.0; 2];
     for_each_component(
         &table.band_rotation_rad,
-        &SeaPartition::wind_sea(surface_wind_velocity_m_s),
+        &SeaPartition::wind_sea(forcing),
         |band, table_direction, amplitude_m, _| {
             let mode = table.modes[band][table_direction];
             let variance = 0.5 * amplitude_m * amplitude_m;
@@ -361,10 +390,12 @@ pub fn wind_sea_slope_variance(
 }
 
 /// What raises the sea at a point: the slower surface wind the sea takes, the
-/// swell, and the water's depth.
+/// open water its waves grew over, infinite for a developed sea, the swell that
+/// reaches the point, and the water's depth.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OceanWaveForcing {
     pub surface_wind_velocity_m_s: Vector,
+    pub open_water_m: f64,
     pub swell: Swell,
     pub water_depth_m: f32,
 }
@@ -376,6 +407,13 @@ pub struct Swell {
     pub significant_height_m: f64,
     pub peak_wavenumber_per_m: f64,
     pub direction_rad: f64,
+}
+
+impl OceanWaveForcing {
+    pub fn wind_sea(&self) -> WindSea {
+        let speed_m_s = f64::from(self.surface_wind_velocity_m_s.length());
+        wind_sea(speed_m_s).after_open_water(speed_m_s, self.open_water_m)
+    }
 }
 
 impl Swell {
@@ -564,12 +602,12 @@ fn swell_clock(
     }
 }
 
-/// The background swell at a point and clock: the swell that storms beyond
-/// the world's scale send a sea at its latitude in its season, wandering with
-/// slow signals in a log-normal steepness and period that keep the climate's
-/// mean square height and mean period. Compromise: every water point takes the open sea's
-/// swell, island lees, bays and lagoons too, until an exposure law shelters
-/// them.
+/// The background swell of the open sea at a point and clock: the swell that
+/// storms beyond the world's scale send a sea at its latitude in its season,
+/// wandering with slow signals in a log-normal steepness and period that keep
+/// the climate's mean square height and mean period. Land shadows it by
+/// `OpenWaterMap::swell_share`. Compromise: the picture draws no swell, so
+/// boats feel it, and its shadow, where nothing shows either.
 pub fn background_swell(
     world_geometry: WorldGeometry,
     match_seed: u64,
@@ -1084,7 +1122,7 @@ pub fn sea_components(
     forcing: OceanWaveForcing,
 ) -> SeaComponents {
     let band_rotation_rad = ocean_wave_table_at_start(world_geometry, match_seed).band_rotation_rad;
-    let wind_sea = SeaPartition::wind_sea(forcing.surface_wind_velocity_m_s);
+    let wind_sea = SeaPartition::wind_sea(&forcing);
     let swell = SeaPartition::swell(forcing.swell);
     let mut components = SeaComponents {
         wind_sea_variance_m2: wind_sea.variance_m2,

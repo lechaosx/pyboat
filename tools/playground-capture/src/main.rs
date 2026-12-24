@@ -207,6 +207,7 @@ struct CaptureFields {
     occluder_view: wgpu::TextureView,
     sampler: wgpu::Sampler,
     environment_pipeline: wgpu::ComputePipeline,
+    environment_layout: wgpu::BindGroupLayout,
     occluder_pipeline: wgpu::ComputePipeline,
     wave_grid_pipeline: wgpu::ComputePipeline,
     landform_horizon_layout: wgpu::BindGroupLayout,
@@ -226,6 +227,7 @@ struct CaptureFieldBindings {
     scene: wgpu::BindGroup,
     terrain_depth_input: wgpu::BindGroup,
     bed_light_input: BedLightInput,
+    environment_input: wgpu::BindGroup,
     field_reading: wgpu::BindGroup,
     landform_horizon_input: wgpu::BindGroup,
     baked_surface_input: wgpu::BindGroup,
@@ -310,6 +312,14 @@ impl CaptureFields {
                 entries: &[
                     uniform_entry(wgpu::ShaderStages::COMPUTE),
                     field_entry(1, wgpu::ShaderStages::COMPUTE, false),
+                ],
+            });
+        let environment_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("scene uniforms and open water layout"),
+                entries: &[
+                    uniform_entry(wgpu::ShaderStages::COMPUTE),
+                    browser::OPEN_WATER_LAYOUT_ENTRY,
                 ],
             });
         let landform_horizon_layout =
@@ -428,7 +438,7 @@ impl CaptureFields {
         let environment_pipeline = compute_pipeline(
             "capture environment field pipeline",
             browser::environment_field_shader_source(),
-            &[Some(scene_uniform_layout), Some(&environment_output_layout)],
+            &[Some(&environment_layout), Some(&environment_output_layout)],
             "generate_environment_fields",
             &[],
         );
@@ -510,6 +520,7 @@ impl CaptureFields {
                 ..Default::default()
             }),
             environment_pipeline,
+            environment_layout,
             occluder_pipeline,
             wave_grid_pipeline,
             terrain_cache: TerrainCachePass::new(device, scene_uniform_layout),
@@ -531,6 +542,7 @@ impl CaptureFields {
         &self,
         device: &wgpu::Device,
         scene_buffer: &wgpu::Buffer,
+        open_water: &wgpu::TextureView,
         adapting_field: &AdaptingField,
         terrain_depth: &TerrainDepth,
         bed_light: &BedLightMap,
@@ -661,6 +673,11 @@ impl CaptureFields {
                     },
                 ],
             }),
+            environment_input: device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("scene uniforms and open water"),
+                layout: &self.environment_layout,
+                entries: &[uniforms.clone(), browser::open_water_entry(open_water)],
+            }),
             field_reading: device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("scene uniforms and environment fields"),
                 layout: &self.field_reading_layout,
@@ -748,7 +765,7 @@ impl CaptureFields {
                 timestamp_writes: timestamp_writes(0),
             });
             pass.set_pipeline(&self.environment_pipeline);
-            pass.set_bind_group(0, scene_uniform_bind_group, &[]);
+            pass.set_bind_group(0, &bindings.environment_input, &[]);
             pass.set_bind_group(1, &self.environment_output, &[]);
             let [columns, rows] = grids.environment_workgroups();
             pass.dispatch_workgroups(columns, rows, 1);
@@ -2515,8 +2532,12 @@ async fn render(options: &Options) -> Result<(), String> {
         count: None,
     };
     // Compositions without field grids read the scene uniforms, the terrain
-    // depth, and the adapting field when they adapt.
-    let mut fieldless_entries = vec![uniform_entry, TerrainDepth::SCENE_LAYOUT_ENTRY];
+    // depth, the open water, and the adapting field when they adapt.
+    let mut fieldless_entries = vec![
+        uniform_entry,
+        TerrainDepth::SCENE_LAYOUT_ENTRY,
+        browser::OPEN_WATER_LAYOUT_ENTRY,
+    ];
     if scene_composition {
         fieldless_entries.push(ADAPTING_FIELD_LAYOUT_ENTRY);
     }
@@ -2791,6 +2812,25 @@ fn bind_group(
     })
 }
 
+/// The open water of the capture's world, as the shaders read it.
+fn capture_open_water(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    options: &Options,
+) -> Result<wgpu::TextureView, String> {
+    let world_geometry = WorldGeometry::new(
+        f64::from(options.world_width_m),
+        f64::from(options.world_height_m),
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(browser::open_water_view(
+        device,
+        queue,
+        world_geometry,
+        options.seed,
+    ))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_world(
     device: &wgpu::Device,
@@ -2807,10 +2847,12 @@ fn render_world(
     adaptation: Option<&CaptureAdaptation>,
     options: &Options,
 ) -> Result<(Vec<u8>, Option<AdaptingFieldTexels>), String> {
+    let open_water = capture_open_water(device, queue, options)?;
     let field_bindings = |fields: &CaptureFields, buffer: &wgpu::Buffer| {
         fields.bindings(
             device,
             buffer,
+            &open_water,
             &adaptation
                 .expect("grid scenes adapt to their illumination")
                 .field,
@@ -3055,6 +3097,7 @@ fn render_world(
             let bindings = fields.bindings(
                 device,
                 &scene_buffer,
+                &open_water,
                 &adaptation.unwrap().field,
                 terrain_depth,
                 bed_light,
@@ -3107,6 +3150,7 @@ fn render_world(
                     binding: 8,
                     resource: wgpu::BindingResource::TextureView(&terrain_depth.view),
                 },
+                browser::open_water_entry(&open_water),
             ];
             entries.extend(empty_shadows.scene_entries());
             entries.extend(wave_tiles.scene_entries());

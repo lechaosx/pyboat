@@ -399,6 +399,7 @@ fn wave_motion_has_no_persistent_drift_and_constructively_interferes() {
     // serves every sample.
     let storm = OceanWaveForcing {
         surface_wind_velocity_m_s: Vector::new(14.0, 11.0),
+        open_water_m: f64::INFINITY,
         swell: Swell::NONE,
         water_depth_m: 10_000.0,
     };
@@ -521,6 +522,7 @@ const GAMEPLAY_WINDOW: [f64; 2] = [0.36, 3.0];
 fn deep_forcing(wind_m_s: Vector) -> OceanWaveForcing {
     OceanWaveForcing {
         surface_wind_velocity_m_s: wind_m_s,
+        open_water_m: f64::INFINITY,
         swell: Swell::NONE,
         water_depth_m: 10_000.0,
     }
@@ -553,6 +555,34 @@ fn a_fully_developed_sea_has_pierson_and_moskowitzs_height_and_period() {
     }
 }
 
+/// Over 5, 30 and 200 km of open water a 10 m/s wind raises the significant
+/// heights of Young and Verhagen's (1996) growth curves,
+/// 4 U²/g √(3.64e-3 tanh^1.74(3.13e-3 χ^0.57)) for χ = g F / U², on waves of
+/// their peak periods, 2π U / (0.133 g tanh^-0.37(5.215e-4 χ^0.73)), within 4%,
+/// by which their developed sea differs from Pierson and Moskowitz's.
+#[test]
+fn a_wind_sea_grows_with_its_open_water_as_measured() {
+    for (open_water_m, height_m, period_s) in [
+        (5_000.0, 0.351, 2.49),
+        (30_000.0, 0.834, 4.03),
+        (200_000.0, 1.81, 6.38),
+    ] {
+        let sea = wind_sea(10.0).after_open_water(10.0, open_water_m);
+        let actual_height_m = sea.significant_height_m();
+        let actual_period_s =
+            std::f64::consts::TAU / (GRAVITY_M_S2 * sea.peak_wavenumber_per_m).sqrt();
+        assert!(
+            (actual_height_m / height_m - 1.0).abs() < 0.04
+                && (actual_period_s / period_s - 1.0).abs() < 0.04,
+            "{open_water_m} m: Hs {actual_height_m} m, Tp {actual_period_s} s"
+        );
+    }
+    assert_eq!(
+        wind_sea(10.0).after_open_water(10.0, f64::INFINITY),
+        wind_sea(10.0)
+    );
+}
+
 /// The wind sea's slope variance splits its modes' slopes along and across
 /// its wind, and its wind sea runs mostly along the wind.
 #[test]
@@ -571,7 +601,7 @@ fn wind_sea_slope_variance_splits_the_modes_slopes_along_and_across_the_wind() {
         let [along, across] = wind_sea_slope_variance(
             geometry(),
             SEED,
-            wind,
+            &deep_forcing(wind),
             wind.normalize().as_dvec2().to_array(),
         );
         assert!(
@@ -931,6 +961,7 @@ fn a_still_wind_leaves_the_swell_alone() {
     let swell = swell(2.0, 12.0, 0.7);
     let forcing = OceanWaveForcing {
         surface_wind_velocity_m_s: Vector::ZERO,
+        open_water_m: f64::INFINITY,
         swell,
         water_depth_m: 10_000.0,
     };
@@ -982,6 +1013,7 @@ fn each_component_takes_the_larger_of_wind_sea_and_swell() {
     let wind_m_s = Vector::new(15.0, 0.0);
     let under = OceanWaveForcing {
         surface_wind_velocity_m_s: wind_m_s,
+        open_water_m: f64::INFINITY,
         swell: swell(0.5, 11.7, 0.0),
         water_depth_m: 10_000.0,
     };
@@ -1013,6 +1045,7 @@ fn each_component_takes_the_larger_of_wind_sea_and_swell() {
     let wind_m_s = 8.0_f32;
     let against = OceanWaveForcing {
         surface_wind_velocity_m_s: Vector::new(wind_m_s, 0.0),
+        open_water_m: f64::INFINITY,
         swell: swell(2.0, 13.0, std::f64::consts::PI),
         water_depth_m: 10_000.0,
     };
@@ -1050,6 +1083,7 @@ fn each_component_takes_the_larger_of_wind_sea_and_swell() {
 fn the_breaker_limit_saturates_the_height_smoothly() {
     let forcing = |water_depth_m: f32| OceanWaveForcing {
         surface_wind_velocity_m_s: Vector::new(10.0, 0.0),
+        open_water_m: f64::INFINITY,
         swell: swell(0.0, 10.0, 0.0),
         water_depth_m,
     };
@@ -1099,6 +1133,7 @@ fn the_breaker_limit_saturates_the_height_shared_components_count_once() {
     let peak_period_s = std::f64::consts::TAU / (GRAVITY_M_S2 * sea.peak_wavenumber_per_m).sqrt();
     let aligned = |water_depth_m: f32| OceanWaveForcing {
         surface_wind_velocity_m_s: Vector::new(wind_m_s, 0.0),
+        open_water_m: f64::INFINITY,
         swell: swell(sea.significant_height_m(), peak_period_s, 0.0),
         water_depth_m,
     };
@@ -1116,6 +1151,7 @@ fn the_breaker_limit_saturates_the_height_shared_components_count_once() {
     );
     let lone = |water_depth_m: f32| OceanWaveForcing {
         surface_wind_velocity_m_s: Vector::ZERO,
+        open_water_m: f64::INFINITY,
         swell: swell(deep_height_m, peak_period_s, 0.0),
         water_depth_m,
     };
@@ -1221,6 +1257,7 @@ fn largest_swell_step(centre_y_m: f32, step_m: f32, count: i32) -> (f32, f32) {
         let position_m = Vector::new(-7_100.0, centre_y_m + index as f32 * step_m);
         let forcing = OceanWaveForcing {
             surface_wind_velocity_m_s: Vector::ZERO,
+            open_water_m: f64::INFINITY,
             swell: background_swell(world, SEED, TICK, 0.0, position_m),
             water_depth_m: 10_000.0,
         };
@@ -1248,6 +1285,7 @@ fn largest_swell_period_step(centre_s: f64, step_s: f64, count: i32) -> f64 {
                 );
                 let forcing = OceanWaveForcing {
                     surface_wind_velocity_m_s: Vector::ZERO,
+                    open_water_m: f64::INFINITY,
                     swell: swell(2.0, period_s, 0.3),
                     water_depth_m: 10_000.0,
                 };
@@ -1391,6 +1429,7 @@ fn one_swell_in_a_thousand_is_as_steep_as_measured_at_every_latitude() {
 fn hull_following_shares(swell: Swell) -> (f64, f64) {
     let forcing = OceanWaveForcing {
         surface_wind_velocity_m_s: Vector::ZERO,
+        open_water_m: f64::INFINITY,
         swell,
         water_depth_m: 10_000.0,
     };
@@ -1457,6 +1496,7 @@ fn the_froude_krylov_load_is_the_waterplanes_pressure_gradient() {
     {
         let forcing = OceanWaveForcing {
             surface_wind_velocity_m_s: Vector::ZERO,
+            open_water_m: f64::INFINITY,
             swell: swell(0.005, period_s, 0.4),
             water_depth_m: 10_000.0,
         };
@@ -1685,7 +1725,7 @@ fn surface_drift_is_the_stokes_drift_and_a_turned_wind_drift() {
     let wind_at_19_5_m_s = 0.877 * 9.81 / peak_frequency;
     // y toward the left of the wind: negative turns it right.
     for (latitude, turn) in [(45.0, -1.0), (0.0, 0.0), (-45.0, 1.0)] {
-        let [x, y] = surface_drift_m_s([wind_m_s, 0.0], latitude);
+        let [x, y] = surface_drift_m_s(&deep_forcing(Vector::new(wind_m_s as f32, 0.0)), latitude);
         // With the wind along x, the Stokes drift lies along x alone.
         let wind_drift = [x - 0.0158 * wind_at_19_5_m_s, y];
         let share = wind_drift[0].hypot(wind_drift[1]) / wind_m_s;
