@@ -161,21 +161,24 @@ fn summer_ice_edge() -> View {
     }
 }
 
-/// Heavy daytime rain under a deck over deep water.
+/// Heavy rain at noon over deep water, under a deck that fills the sky toward
+/// the Sun.
 fn storm() -> View {
     let start = PlaceView {
         center_m: Vector::ZERO,
-        height_m: 240.0,
+        // A Sun 60 degrees up shines through the deck, 3.6 km up, at most 1.5 km
+        // aside.
+        height_m: 3_600.0,
         world_time_seconds: 63_637.0,
     };
-    let conditions = "depth=20.. sun=17.. rain=4.. upper-cloud=0.5.."
+    let conditions = "depth=20.. sun=60.. rain=4.. upper-cloud=0.9.. upper-cloud-area=1"
         .parse()
         .unwrap();
     let found = find_place(SEED, start, &conditions)
         .expect("the world should have a daytime storm over water");
     View {
         camera_m: found.center_m.to_array(),
-        view_height_m: found.height_m,
+        view_height_m: 240.0,
         world_time_seconds: found.world_time_seconds,
     }
 }

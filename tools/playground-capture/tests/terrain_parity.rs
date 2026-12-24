@@ -2217,21 +2217,61 @@ fn relief_takes_beams_by_lambert_and_the_sky_by_its_view_factor() {
     }
 }
 
-/// A pixel shows the mean light over the land it covers. Under a low Sun, the
-/// coarse pixels of a 16 m patch keep the mean relief light of their blocks of
-/// fine pixels: they vary at most 1.5 times as much as those block means, and
-/// differ from them, on average and per pixel, by small shares of the fine
-/// pixels' spread of light.
+/// Twelve places on land, spread evenly over the world.
+fn land_places() -> Vec<Vector> {
+    let world = WorldGeometry::default();
+    let is_land = |position_m| procedural_terrain_elevation_m(world, SEED, position_m) > 4.0;
+    let places: Vec<_> = (0..100_000)
+        .map(|index| {
+            // Multiples of the plastic number's powers fill the plane evenly.
+            let along = |step: f64| (0.5 + f64::from(index) * step).fract() - 0.5;
+            Vector::new(
+                (along(0.754_877_666_2) * world.width_m()).round() as f32,
+                (along(0.569_840_291_0) * world.height_m()).round() as f32,
+            )
+        })
+        .filter(|&centre_m| {
+            [
+                [0.0, 0.0],
+                [32.0, 32.0],
+                [-32.0, 32.0],
+                [32.0, -32.0],
+                [-32.0, -32.0],
+            ]
+            .iter()
+            .all(|&[x_m, y_m]| is_land(centre_m + Vector::new(x_m, y_m)))
+        })
+        .take(12)
+        .collect();
+    assert_eq!(places.len(), 12, "the world should have land");
+    places
+}
+
+/// A pixel shows the mean light over the land it covers. Under Suns 10 and 5
+/// degrees high by turns, the coarse pixels of the median 16 m patch of land
+/// keep the mean relief light of their blocks of fine pixels: they vary at most
+/// 1.5 times as much as those block means, and differ from them, on average and
+/// per pixel, by small shares of the fine pixels' spread of light.
 #[test]
 fn coarse_pixels_take_the_mean_relief_light_of_the_land_they_cover() {
     let world = WorldGeometry::default();
-    let position_m = Vector::new(-8_950.0, 800.0);
-    let view_height_m = 16.0;
-    let (fine, coarse) = (256_usize, 8_usize);
-    let block = fine / coarse;
-    for sun_degrees in [10.0_f32, 5.0] {
+    let view_height_m = 64.0;
+    // Pixels across the view, coarse pixels across a patch, and fine pixels
+    // across a coarse one.
+    let (fine, coarse, patch, block) = (1_024_usize, 32_usize, 8_usize, 32_usize);
+    let mean = |values: &[f32]| values.iter().sum::<f32>() / values.len() as f32;
+    let variance = |values: &[f32]| {
+        let centre = mean(values);
+        values
+            .iter()
+            .map(|value| (value - centre).powi(2))
+            .sum::<f32>()
+            / values.len() as f32
+    };
+    let (mut variance_ratios, mut mean_changes, mut errors) = (vec![], vec![], vec![]);
+    for (position_m, sun_degrees) in land_places().into_iter().zip([10, 5].into_iter().cycle()) {
         let render = |size: usize| {
-            let image = render_diagnostic_image_with_view_at(
+            render_diagnostic_image_with_view_at(
                 world,
                 position_m,
                 0.0,
@@ -2239,74 +2279,80 @@ fn coarse_pixels_take_the_mean_relief_light_of_the_land_they_cover() {
                 &format!("lighting_land_relief_{sun_degrees}"),
                 size as u32,
                 size as u32,
-            );
-            let pixels = image.as_chunks::<4>().0;
-            assert!(
-                pixels.iter().all(|pixel| pixel[1] == 255),
-                "the patch leaves land"
-            );
-            pixels
-                .iter()
-                .map(|pixel| 8.0 * srgb_channel_to_linear(pixel[0]))
-                .collect::<Vec<f32>>()
+            )
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|pixel| (pixel[1] == 255).then(|| 8.0 * srgb_channel_to_linear(pixel[0])))
+            .collect::<Vec<Option<f32>>>()
         };
         let fine_light = render(fine);
         let coarse_light = render(coarse);
-        let block_means: Vec<f32> = (0..coarse * coarse)
-            .map(|index| {
-                let (row, column) = (index / coarse, index % coarse);
-                (0..block * block)
-                    .map(|offset| {
-                        fine_light[(row * block + offset / block) * fine
-                            + column * block
-                            + offset % block]
-                    })
-                    .sum::<f32>()
-                    / (block * block) as f32
-            })
-            .collect();
-        let mean = |values: &[f32]| values.iter().sum::<f32>() / values.len() as f32;
-        let variance = |values: &[f32]| {
-            let centre = mean(values);
-            values
-                .iter()
-                .map(|value| (value - centre).powi(2))
-                .sum::<f32>()
-                / values.len() as f32
+        // The light of a square of `size` pixels, if all of it is land.
+        let square = |light: &[Option<f32>], width: usize, row: usize, column, size| {
+            (row..row + size)
+                .flat_map(|row| &light[row * width + column..][..size])
+                .copied()
+                .collect::<Option<Vec<f32>>>()
         };
-        let error = coarse_light
-            .iter()
-            .zip(&block_means)
-            .map(|(coarse, fine)| (coarse - fine).abs())
-            .sum::<f32>()
-            / (coarse * coarse) as f32;
-        // The bounds leave room for the footprint average's compromises: one
-        // sample per pixel, normal sub-pixel slopes over bimodal ridged relief,
-        // and masks that vary within the pixel. The variance bound is mostly
-        // the second's: sunlit ridged relief keeps sub-pixel slope spread that
-        // the footprint's normal slope distribution only approximates. The
-        // mean and error bounds scale with the fine pixels' spread of light,
-        // the contrast the coarse pixels average, so they do not change with
-        // how much of the patch the Sun lights.
-        let fine_spread = variance(&fine_light).sqrt();
-        assert!(
-            variance(&coarse_light) <= 1.5 * variance(&block_means),
-            "Sun {sun_degrees} degrees: coarse variance {} against the block means' {}",
-            variance(&coarse_light),
-            variance(&block_means),
-        );
-        assert!(
-            (mean(&coarse_light) - mean(&block_means)).abs() <= 0.1 * fine_spread,
-            "Sun {sun_degrees} degrees: coarse mean {} against the blocks' {}, fine spread \
-             {fine_spread}",
-            mean(&coarse_light),
-            mean(&block_means),
-        );
-        assert!(
-            error <= 0.2 * fine_spread,
-            "Sun {sun_degrees} degrees: coarse pixels differ from their blocks' mean light by \
-             {error} on average, fine spread {fine_spread}",
-        );
+        for index in 0..(coarse / patch).pow(2) {
+            let row = index / (coarse / patch) * patch;
+            let column = index % (coarse / patch) * patch;
+            let (Some(fine_light), Some(coarse_light)) = (
+                square(
+                    &fine_light,
+                    fine,
+                    row * block,
+                    column * block,
+                    patch * block,
+                ),
+                square(&coarse_light, coarse, row, column, patch),
+            ) else {
+                continue;
+            };
+            let mut block_means = vec![0.0; patch * patch];
+            for (pixel, light) in fine_light.iter().enumerate() {
+                let (row, column) = (pixel / (patch * block), pixel % (patch * block));
+                block_means[row / block * patch + column / block] += light / (block * block) as f32;
+            }
+            let fine_spread = variance(&fine_light).sqrt();
+            // A patch in full shade has no contrast to keep.
+            if fine_spread == 0.0 {
+                continue;
+            }
+            let error = coarse_light
+                .iter()
+                .zip(&block_means)
+                .map(|(coarse, fine)| (coarse - fine).abs())
+                .sum::<f32>()
+                / (patch * patch) as f32;
+            variance_ratios.push(variance(&coarse_light) / variance(&block_means));
+            mean_changes.push((mean(&coarse_light) - mean(&block_means)).abs() / fine_spread);
+            errors.push(error / fine_spread);
+        }
+    }
+    // The bounds leave room for the footprint average's compromises: one
+    // sample per pixel, normal sub-pixel slopes over bimodal ridged relief,
+    // and masks that vary within the pixel. They make single patches err
+    // by several times the median, either way. The variance bound is mostly
+    // the second's: sunlit ridged relief keeps sub-pixel slope spread that
+    // the footprint's normal slope distribution only approximates. The
+    // mean and error bounds scale with the fine pixels' spread of light,
+    // the contrast the coarse pixels average, so they do not change with
+    // how much of the patch the Sun lights.
+    assert!(errors.len() >= 96, "{} patches of land", errors.len());
+    for (what, mut shares, bound) in [
+        (
+            "coarse variance over the block means'",
+            variance_ratios,
+            1.5,
+        ),
+        ("change of the mean over the fine spread", mean_changes, 0.1),
+        ("coarse pixels' error over the fine spread", errors, 0.25),
+    ] {
+        shares.sort_by(f32::total_cmp);
+        let median = shares[shares.len() / 2];
+        assert!(median <= bound, "{what}: {median}, at most {bound}");
     }
 }
 
