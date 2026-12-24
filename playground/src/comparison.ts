@@ -73,6 +73,7 @@ export class Comparison {
   private request = 0;
   private sampled = "";
   private busy = false;
+  private backHeld = false;
 
   constructor(boat: DrivingBoat, state: State) {
     this.boat = boat;
@@ -133,6 +134,7 @@ export class Comparison {
   }
 
   close(): void {
+    if (this.drawer.hidden) return;
     this.hide();
     history.back();
   }
@@ -245,6 +247,9 @@ export class Comparison {
 
   /** Keeps up with the boat and the steering chosen for sailing. */
   follow(): void {
+    const back = navigator.getGamepads().some((pad) => pad?.buttons[1]?.pressed);
+    if (back && !this.backHeld) this.close();
+    this.backHeld = back;
     if (this.drawer.hidden) return;
     const { shape } = this.boat.steering;
     if (shape !== this.shape) this.offer(shape);

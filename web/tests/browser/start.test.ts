@@ -176,13 +176,26 @@ test("nobody is put to sea while they are in another window", async (t) => {
   assert.deepEqual(await calls(page), []);
 });
 
-/** Lets the page see a gamepad with its A button and left stick as given. */
-const gamepad = (page: Page, pressed: boolean, axes: number[]): Promise<void> => page.evaluate(async ([pressed, axes]) => {
-  const pad = { connected: true, axes, buttons: [{ pressed }] } as unknown as Gamepad;
+const buttons = { A: 0, B: 1, Menu: 9, Down: 13, Right: 15 };
+type Button = keyof typeof buttons;
+/** Lets the page see a gamepad with this button held and the left stick there. */
+const gamepad = (page: Page, button?: Button, axes = [0, 0]): Promise<void> => page.evaluate(async ([held, axes]) => {
+  const pad = { connected: true, axes, buttons: Array.from({ length: 17 }, (_, at) => ({ pressed: at === held })) } as unknown as Gamepad;
   navigator.getGamepads = () => [pad];
   window.dispatchEvent(new Event("gamepadconnected"));
   for (let frame = 0; frame < 3; frame += 1) await new Promise(requestAnimationFrame);
-}, [pressed, axes] as const);
+}, [button && buttons[button], axes] as const);
+const press = async (page: Page, button: Button, axes?: number[]) => {
+  await gamepad(page, button, axes);
+  await gamepad(page, undefined, axes);
+};
+const focused = (page: Page) => page.evaluate(() => document.activeElement!.id);
+const pressUntilOn = async (page: Page, id: string) => {
+  for (let presses = 0; await focused(page) !== id; presses += 1) {
+    assert.ok(presses < 30, `#${id} was not reached`);
+    await press(page, "Down");
+  }
+};
 
 test("the steering hint fits the input in use and leaves for good once that has steered", async (t) => {
   const page = await openPage(t);
@@ -202,9 +215,9 @@ test("the steering hint fits the input in use and leaves for good once that has 
   await page.reload();
   await sail();
   assert.ok(await hint.isHidden());
-  await gamepad(page, true, [0, 0]);
+  await gamepad(page, "A");
   assert.match(await hint.innerText(), /left stick/);
-  await gamepad(page, false, [0, -1]);
+  await gamepad(page, undefined, [0, -1]);
   await hint.waitFor({ state: "hidden" });
 });
 
@@ -212,14 +225,98 @@ test("the gamepad's A button presses Set sail once", async (t) => {
   const page = await openPage(t);
   await startEngine(page);
   await answer(page, "ready");
-  await gamepad(page, true, [0, 0]);
+  await gamepad(page, "A");
   assert.equal((await calls(page)).length, 1);
   await answer(page, "playing");
   await answer(page, "dead");
   assert.deepEqual(await calls(page), []);
-  await gamepad(page, false, [0, 0]);
-  await gamepad(page, true, [0, 0]);
+  await gamepad(page);
+  await gamepad(page, "A");
   assert.equal((await calls(page)).length, 1);
+});
+
+test("a gamepad alone sails, opens the menu, changes a setting and sails on", async (t) => {
+  const page = await openPage(t);
+  await startEngine(page);
+  await page.evaluate(() => {
+    window.steered = [];
+    window.engine.set_player_input = (...input: number[]) => { window.steered.push(input); };
+  });
+  /** Whether the boat was told to go anywhere while the stick is there. */
+  const steers = async (axes: number[]) => {
+    await page.evaluate(() => { window.steered = []; });
+    await gamepad(page, undefined, axes);
+    return page.evaluate(() => window.steered.some((input) => input.some(Boolean)));
+  };
+  await answer(page, "ready");
+  await press(page, "A");
+  assert.match((await calls(page)).join(), /^join /);
+  await answer(page, "playing");
+  assert.ok(await steers([0, -1]));
+
+  await press(page, "Menu");
+  assert.ok(!await steers([0, -1]), "the stick steers behind the menu");
+  await gamepad(page);
+  await pressUntilOn(page, "graphics-open");
+  await press(page, "A");
+  await pressUntilOn(page, "stick-dead-zone");
+  await press(page, "Right");
+  const deadZone = page.locator("#stick-dead-zone");
+  await page.locator("#stick-calibrate").waitFor();
+  await press(page, "A");
+  assert.equal(await deadZone.inputValue(), "0.16");
+  await gamepad(page, undefined, [0, 1]);
+  assert.equal(await focused(page), "stick-calibrate");
+  await press(page, "A");
+  assert.equal(await deadZone.inputValue(), "0.02");
+  await press(page, "B");
+  // The stick is held out while the menu closes.
+  await gamepad(page, undefined, [0, -1]);
+  await press(page, "B", [0, -1]);
+  assert.ok(await page.locator("#welcome").isHidden());
+  assert.ok(!await steers([0, -1]), "the held stick jerks the boat");
+  assert.ok(!await steers([0, -.4]), "the stick jerks the boat on its way back");
+  await gamepad(page);
+  assert.ok(await steers([0, -1]));
+});
+
+test("a stick too worn to rest in its dead zone still steers", async (t) => {
+  const page = await openPage(t);
+  await startEngine(page);
+  await page.evaluate(() => {
+    window.steered = [];
+    window.engine.set_player_input = (...input: number[]) => { window.steered.push(input); };
+  });
+  await gamepad(page, undefined, [.2, 0]);
+  await answer(page, "playing");
+  await gamepad(page, undefined, [.2, -.9]);
+  assert.ok(await page.evaluate(() => window.steered.some((input) => input.some(Boolean))));
+});
+
+test("a gamepad starts a salvage run and another one after it", async (t) => {
+  const page = await openPage(t);
+  await startEngine(page);
+  await answer(page, "ready");
+  await pressUntilOn(page, "salvage");
+  await press(page, "A");
+  assert.deepEqual(await calls(page), ["salvage"]);
+  await answer(page, "salvaged");
+  await press(page, "A");
+  assert.deepEqual(await calls(page), ["salvage"]);
+});
+
+test("a gamepad suggests other names but keeps a typed one", async (t) => {
+  const page = await openPage(t);
+  await startEngine(page);
+  await answer(page, "ready");
+  const name = page.locator("#nickname");
+  const suggested = await name.inputValue();
+  await pressUntilOn(page, "nickname");
+  await press(page, "A");
+  assert.notEqual(await name.inputValue(), suggested);
+  await name.fill("My own name");
+  await press(page, "A");
+  assert.equal(await name.inputValue(), "My own name");
 });
 
 const reconnected = (page: Page) => page.waitForFunction(() => window.engine.state === "connecting");

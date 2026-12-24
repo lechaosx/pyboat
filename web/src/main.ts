@@ -2,6 +2,7 @@ import { deadZoneAround, pointerVector, SteeringKeys, StickRests, withDeadZone, 
 import "./style.css";
 import { SailingAudio } from "./audio";
 import { reloadIfOutdated } from "./freshness";
+import { direct, GamepadPresses, press as pressFocused } from "./gamepad";
 import engineUrl from "../../crates/browser/pkg-production/browser_bg.wasm?url";
 
 declare const ENGINE_BYTES: number;
@@ -71,7 +72,8 @@ audio.setActive(false);
 document.querySelector("#sound-settings")!.append(audio.element);
 const names = ["Swift", "Quiet", "Brave", "Wandering", "Lucky", "Salty"];
 const ships = ["Gull", "Tern", "Albatross", "Mariner", "Petrel", "Heron"];
-const newName = `${names[Math.floor(Math.random() * names.length)]} ${ships[Math.floor(Math.random() * ships.length)]} ${Math.floor(Math.random() * 90) + 10}`;
+const suggestName = (): string => `${names[Math.floor(Math.random() * names.length)]} ${ships[Math.floor(Math.random() * ships.length)]} ${Math.floor(Math.random() * 90) + 10}`;
+const newName = suggestName();
 const nameStorageKey = "captain-name";
 nickname.placeholder = newName;
 try { nickname.value = localStorage.getItem(nameStorageKey) || newName; } catch { nickname.value = newName; }
@@ -85,6 +87,14 @@ function settleName(): void {
   rememberName();
 }
 nickname.addEventListener("input", rememberName);
+const suggestion = new RegExp(`^(${names.join("|")}) (${ships.join("|")}) \\d\\d$`);
+/** A gamepad's A suggests another name, but never in place of a typed one. */
+function offerNames(): void {
+  if (!typedName() || suggestion.test(typedName())) captain.dataset["pad"] = "A: another name";
+  else delete captain.dataset["pad"];
+}
+offerNames();
+nickname.addEventListener("input", offerNames);
 
 let atSea = (): boolean => false;
 function updatePage(): void {
@@ -157,12 +167,34 @@ function drawStick(timeMs: number): void {
   stickCalibrate.hidden = farthest === undefined;
   if (farthest !== undefined) say(stickCalibrate, `Set to ${Math.round(deadZoneAround(farthest) * 100)}%, just past it`);
 }
-let gamepadConfirmed = false;
-function readGamepad(): void {
-  const confirms = firstGamepad()?.buttons[0]?.pressed ?? false;
-  if (confirms || stick().some(Boolean)) lastInput = "gamepad";
-  if (confirms && !gamepadConfirmed && !welcome.hidden) joinButton.click();
-  gamepadConfirmed = confirms;
+const gamepadPresses = new GamepadPresses();
+/** The panel whose controls a gamepad uses; none while the boat sails or is about to. */
+function openPanel(): HTMLElement | undefined {
+  if (captains.matches(":popover-open")) return captains;
+  if (!settings.hidden) return settings;
+  return welcome.hidden || joinButton.disabled ? undefined : welcome;
+}
+const stickActs = (): boolean => gamepadPresses.stickActs(firstGamepad(), openPanel(), stickDeadZone.valueAsNumber);
+function readGamepad(timeMs: number): void {
+  const gamepad = firstGamepad(), panel = openPanel();
+  const presses = gamepadPresses.read(gamepad, timeMs, stickActs() && panel !== undefined);
+  const escape = (): void => { window.dispatchEvent(new KeyboardEvent("keydown", { code: "Escape", cancelable: true })); };
+  for (const press of presses) {
+    if (press === "menu") escape();
+    else if (press === "back") {
+      if (panel === captains) captains.hidePopover();
+      else if (panel) escape();
+    } else if (press === "previous" || press === "next") {
+      const button = press === "next" ? watchNext : watchPrevious;
+      if (button.checkVisibility()) button.click();
+    } else if (!panel) continue;
+    else if (press !== "accept") direct(panel, press);
+    else if (document.activeElement === nickname && "pad" in captain.dataset) {
+      nickname.value = suggestName();
+      rememberName();
+    } else if (!pressFocused(panel)) (panel === welcome ? joinButton : panel.querySelector("button"))?.click();
+  }
+  if (presses.length || stick().some(Boolean)) useInput("gamepad");
   requestAnimationFrame(readGamepad);
 }
 // Browsers reveal a gamepad when the player first presses something on it.
@@ -172,9 +204,14 @@ const kilos = (mass: number): string => `${Math.round(mass)} kg`;
 
 type Input = "keys" | "touch" | "gamepad";
 let lastInput: Input = matchMedia("(pointer: coarse)").matches ? "touch" : "keys";
-window.addEventListener("pointerdown", event => { lastInput = event.pointerType === "touch" ? "touch" : "keys"; });
+/** The hints name the controls of the input in use, and only a pointer hides the focus. */
+function useInput(input: Input): void {
+  lastInput = input;
+  document.body.dataset["input"] = input;
+}
+window.addEventListener("pointerdown", event => useInput(event.pointerType === "touch" ? "touch" : "keys"));
 // Typing a name says nothing: a phone's keyboard presses keys too.
-window.addEventListener("keydown", event => { if (event.target !== nickname) lastInput = "keys"; });
+window.addEventListener("keydown", event => { if (event.target !== nickname) useInput("keys"); });
 const steeredStorageKey = "steered-with";
 const steeredWith = new Set<string>();
 try { for (const input of localStorage.getItem(steeredStorageKey)?.split(" ") ?? []) steeredWith.add(input); } catch { /* The hint shows again. */ }
@@ -761,7 +798,7 @@ try {
     const elapsedSeconds = (timeMs - previousTimeMs) / 1000;
     previousTimeMs = timeMs;
     try {
-      const [worldX, worldY] = worldSteering(inputEnabled() ? stick() : undefined, pointer?.vector ?? [0, 0]);
+      const [worldX, worldY] = worldSteering(inputEnabled() && stickActs() ? stick() : undefined, pointer?.vector ?? [0, 0]);
       const forward = keys.axis("KeyW", "KeyS"), turn = keys.axis("KeyA", "KeyD");
       game.set_player_input(forward, turn, worldX, worldY);
       hintSteering(inputEnabled(), [worldX, worldY, forward, turn].some(Boolean));
