@@ -70,7 +70,7 @@ pub struct WindSea {
 
 impl WindSea {
     pub fn significant_height_m(&self) -> f64 {
-        4.0 * libm::sqrt(self.variance_m2)
+        4.0 * f64::sqrt(self.variance_m2)
     }
 
     /// This sea of a sustained `surface_wind_speed_m_s` as it stands after
@@ -152,7 +152,7 @@ pub fn surface_drift_m_s(forcing: &OceanWaveForcing, latitude_degrees: f64) -> [
     }
     let direction = wind_m_s.map(|component| component / speed);
     let sea = forcing.wind_sea();
-    let peak_frequency = libm::sqrt(GRAVITY_M_S2 * sea.peak_wavenumber_per_m);
+    let peak_frequency = f64::sqrt(GRAVITY_M_S2 * sea.peak_wavenumber_per_m);
     let stokes = 10.0 * sea.variance_m2 * peak_frequency.powi(3) * SPECTRAL_INTEGRAL / GRAVITY_M_S2;
     let friction_per_s =
         f64::from(super::BOUNDARY_LAYER_FRICTION_VELOCITY_M_S / super::BOUNDARY_LAYER_DEPTH_M);
@@ -309,7 +309,7 @@ fn for_each_component(
     let window_width = 0.5 * sea.visited_directions as f64 * spacing;
     let window = sea.window.map(|ratio| ratio * peak);
     let first_band =
-        libm::floor(OCEAN_WAVE_BANDS_PER_OCTAVE as f64 * libm::log2(window[0] / lowest_wavenumber))
+        f64::floor(OCEAN_WAVE_BANDS_PER_OCTAVE as f64 * libm::log2(window[0] / lowest_wavenumber))
             as i64;
     for band in first_band..first_band + sea.visited_bands as i64 {
         let Ok(band) = usize::try_from(band) else {
@@ -328,10 +328,10 @@ fn for_each_component(
         }
         let variance = sea.variance_m2
             * (sea.shape.share_below(upper, peak) - sea.shape.share_below(lower, peak));
-        let centre = libm::sqrt(lower * upper);
+        let centre = f64::sqrt(lower * upper);
         weighted_wavenumber += variance * centre;
         window_variance += variance;
-        let frequency_ratio = libm::sqrt(centre / peak);
+        let frequency_ratio = f64::sqrt(centre / peak);
         let spread = sea.peak_spread
             * libm::pow(
                 frequency_ratio,
@@ -340,19 +340,17 @@ fn for_each_component(
         // The visited directions straddle the sea's: an even count the two
         // table directions either side of it, an odd one the nearest.
         let position = (sea.direction_rad - band_rotation_rad[band]) / spacing;
-        let nearest = libm::floor(position + 0.5 * (sea.visited_directions % 2) as f64);
+        let nearest = f64::floor(position + 0.5 * (sea.visited_directions % 2) as f64);
         let offset = position - nearest;
         let first_step = -((sea.visited_directions as i64 - 1) / 2);
         let mut roots = [0.0; VISITED_DIRECTIONS];
         for (direction, root) in roots.iter_mut().enumerate().take(sea.visited_directions) {
             let angle = ((direction as i64 + first_step) as f64 - offset) * spacing;
             *root = libm::pow(libm::cos(0.5 * angle), spread)
-                * libm::cos(
-                    std::f64::consts::PI * (libm::fabs(angle) / window_width - 0.5).max(0.0),
-                );
+                * libm::cos(std::f64::consts::PI * (f64::abs(angle) / window_width - 0.5).max(0.0));
         }
         let weight: f64 = roots.iter().map(|root| root * root).sum();
-        let scale = libm::sqrt(2.0 * variance / weight);
+        let scale = f64::sqrt(2.0 * variance / weight);
         for (direction, root) in roots.into_iter().enumerate().take(sea.visited_directions) {
             let table_direction = (nearest as i64 + direction as i64 + first_step)
                 .rem_euclid(OCEAN_WAVE_DIRECTIONS as i64)
@@ -581,8 +579,8 @@ fn swell_clock(
                 ^ 0x2545_f491_4f6c_dd1d
                 ^ (index * SWELL_SIGNAL_TERMS as u64 + term).wrapping_mul(0x9e37_79b9_7f4a_7c15);
             // |N(0, 1)| by Box and Muller.
-            let gaussian = libm::sqrt(-2.0 * libm::log(hash_unit(key ^ 0x94d0_49bb_1331_11eb)))
-                * libm::fabs(libm::cos(
+            let gaussian = f64::sqrt(-2.0 * libm::log(hash_unit(key ^ 0x94d0_49bb_1331_11eb)))
+                * f64::abs(libm::cos(
                     std::f64::consts::TAU * hash_unit(key ^ 0xd6e8_feb8_6659_fd93),
                 ));
             let phase_per_tick = gaussian * gaussian_scale * TICK_SECONDS;
@@ -592,7 +590,7 @@ fn swell_clock(
                     + f64::from(world_tick_fraction) * phase_per_tick,
             );
         }
-        libm::sqrt(2.0 / SWELL_SIGNAL_TERMS as f64) * sum
+        f64::sqrt(2.0 / SWELL_SIGNAL_TERMS as f64) * sum
     };
     SwellClock {
         season: libm::cos(std::f64::consts::TAU * (season_phase - SWELL_WINTER_SEASON_PHASE)),
@@ -631,11 +629,11 @@ pub fn background_swell(
     // normal X. Compromise: that holds for Gaussian signals; the signals'
     // eight cosines leave the mean of Hs² about 0.1-0.3% low.
     let period_coefficient = 2.0 * period_spread + correlation * steepness_spread;
-    let steepness_coefficient = steepness_spread * libm::sqrt(1.0 - correlation * correlation);
+    let steepness_coefficient = steepness_spread * f64::sqrt(1.0 - correlation * correlation);
     let variance =
         period_coefficient * period_coefficient + steepness_coefficient * steepness_coefficient;
     let significant_height_m = knot(SWELL_HEIGHT_M)
-        * libm::sqrt(1.0 + knot(SWELL_HEIGHT_SEASONAL_AMPLITUDE) * season)
+        * f64::sqrt(1.0 + knot(SWELL_HEIGHT_SEASONAL_AMPLITUDE) * season)
         * libm::exp(
             period_coefficient * clock.period + steepness_coefficient * clock.steepness - variance,
         );
@@ -788,8 +786,8 @@ impl Waterplane {
         // Σ cross (x₁² + x₁x₂ + x₂²) / (6 Σ cross).
         Self {
             heading_rad,
-            length_m: libm::sqrt(2.0 * along / twice_area),
-            beam_m: libm::sqrt(2.0 * across / twice_area),
+            length_m: f64::sqrt(2.0 * along / twice_area),
+            beam_m: f64::sqrt(2.0 * across / twice_area),
         }
     }
 }
@@ -997,7 +995,7 @@ struct Transfer {
 /// wavenumber times its extent, `u`: sin u / u and 3 (sin u - u cos u) / u³,
 /// from their series where those cancel.
 fn waterplane_transfers(u: f64) -> (f64, f64) {
-    if libm::fabs(u) < 1.0e-2 {
+    if f64::abs(u) < 1.0e-2 {
         return (1.0 - u * u / 6.0, 1.0 - u * u / 10.0);
     }
     let (sine, cosine) = libm::sincos(u);
@@ -1102,13 +1100,13 @@ impl SeaComponents {
     };
 
     fn sea_height_m(&self) -> f64 {
-        4.0 * libm::sqrt(
+        4.0 * f64::sqrt(
             (self.wind_sea_variance_m2 + self.swell_variance_m2 - self.shared_variance_m2).max(0.0),
         )
     }
 
     fn wind_sea_height_m(&self) -> f64 {
-        4.0 * libm::sqrt(self.wind_sea_variance_m2)
+        4.0 * f64::sqrt(self.wind_sea_variance_m2)
     }
 }
 
@@ -1407,7 +1405,7 @@ fn ocean_wave_mode(
         wave_number_x_per_m,
         wave_number_y_per_m,
         wave_number_per_m,
-        angular_frequency_rad_s: libm::sqrt(GRAVITY_M_S2 * wave_number_per_m),
+        angular_frequency_rad_s: f64::sqrt(GRAVITY_M_S2 * wave_number_per_m),
         phase_rad: std::f64::consts::TAU * hash_unit(mode_key ^ 0xbf58_476d_1ce4_e5b9),
     }
 }

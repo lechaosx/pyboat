@@ -112,7 +112,7 @@ impl OpenWaterMap {
 /// The two of `count` cyclic places about `position`, and how far it lies from
 /// the first to the second.
 fn cyclic_neighbours(position: f64, count: usize) -> ([usize; 2], f64) {
-    let lower = libm::floor(position);
+    let lower = f64::floor(position);
     let first = lower.rem_euclid(count as f64) as usize % count;
     ([first, (first + 1) % count], position - lower)
 }
@@ -387,7 +387,7 @@ fn sweep(
     let left = [WIND_SEA_DISTANCE_SCALE_M, SWELL_RECOVERY_M]
         .map(|scale_m| libm::expf(-half_step_m / scale_m));
     let upwind = -sideways / toward.abs() * cell_m[0] / cell_m[1];
-    let lower = libm::floor(upwind);
+    let lower = f64::floor(upwind);
     let upper_weight = (upwind - lower) as f32;
     let lower = lower as i64;
     let mut line = vec![[0.0_f32; 2]; line_cells];

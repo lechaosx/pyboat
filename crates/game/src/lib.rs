@@ -1,5 +1,7 @@
 //! Procedural transcendental functions use `libm` so native and WebAssembly
 //! builds do not silently diverge through platform math implementations.
+//! Square roots and floors are exact on every platform, so they come from the
+//! standard library, which has WebAssembly's own instructions for them.
 
 mod floes;
 mod ocean;
@@ -1215,7 +1217,7 @@ fn diurnal_temperature_factor(conditions: CelestialConditions) -> f32 {
     let thermal_frequency_time = std::f64::consts::TAU * DIURNAL_THERMAL_TIME_CONSTANT_DAYS;
     // Normalized steady response of a first-order thermal reservoir.
     let thermal_response = (libm::cos(hour_angle) + thermal_frequency_time * libm::sin(hour_angle))
-        / libm::sqrt(1.0 + thermal_frequency_time * thermal_frequency_time);
+        / f64::sqrt(1.0 + thermal_frequency_time * thermal_frequency_time);
     let daylight_response = smoothstep_range(
         0.0,
         DIURNAL_DAYLIGHT_HARMONIC_SATURATION,
@@ -1396,7 +1398,7 @@ pub fn weather_climate_conditions(geographic_latitude_degrees: f32) -> ClimateCo
 /// `crates/browser/src/shader/components/environment.wgsl` mirrors it.
 fn climate_latitude_curve(knots: [f32; 10], geographic_latitude_degrees: f32) -> (f32, f32) {
     let knot_position = (geographic_latitude_degrees.abs() / 10.0).clamp(0.0, 9.0);
-    let lower = (libm::floorf(knot_position) as usize).min(8);
+    let lower = (f32::floor(knot_position) as usize).min(8);
     let fraction = knot_position - lower as f32;
     // Mirrored at 0° and 90°, as climate is: the knot a step beyond either end
     // is the one a step inside it.
@@ -1428,7 +1430,7 @@ fn climate_latitude_curve(knots: [f32; 10], geographic_latitude_degrees: f32) ->
 
 fn latitude_curve_value(knots: [f32; 10], geographic_latitude_degrees: f32) -> f32 {
     let knot_position = (geographic_latitude_degrees.abs() / 10.0).clamp(0.0, 9.0);
-    let lower = libm::floorf(knot_position) as usize;
+    let lower = f32::floor(knot_position) as usize;
     let upper = (lower + 1).min(knots.len() - 1);
     let fraction = knot_position - lower as f32;
     let amount = fraction * fraction * (3.0 - 2.0 * fraction);
@@ -2114,7 +2116,7 @@ fn topocentric_moon_direction(
     let y = LUNAR_DISTANCE_PLANET_RADII * f64::from(geocentric_direction[1]);
     let z = LUNAR_DISTANCE_PLANET_RADII * f64::from(geocentric_direction[2])
         - f64::from(observer_radius_planet_radii);
-    let length = libm::sqrt(x * x + y * y + z * z);
+    let length = f64::sqrt(x * x + y * y + z * z);
     [
         (x / length) as f32,
         (y / length) as f32,
@@ -2140,7 +2142,7 @@ fn angular_separation(left: [f64; 3], right: [f64; 3]) -> f64 {
         left[2] * right[0] - left[0] * right[2],
         left[0] * right[1] - left[1] * right[0],
     ];
-    libm::atan2(libm::sqrt(dot3(cross, cross)), dot3(left, right))
+    libm::atan2(f64::sqrt(dot3(cross, cross)), dot3(left, right))
 }
 
 fn circle_overlap_fraction(separation: f64, target_radius: f64, occluder_radius: f64) -> f64 {
@@ -2167,7 +2169,7 @@ fn circle_overlap_fraction(separation: f64, target_radius: f64, occluder_radius:
             .clamp(-1.0, 1.0),
     );
     let lens = 0.5
-        * libm::sqrt(
+        * f64::sqrt(
             (-separation + target_radius + occluder_radius)
                 * (separation + target_radius - occluder_radius)
                 * (separation - target_radius + occluder_radius)
@@ -2588,7 +2590,7 @@ fn world_environment_and_hull_fit(
                 background_swell(world_geometry, match_seed, tick, tick_fraction, position_m);
             let share = open_water.swell_share(position_m, swell.direction_rad);
             Swell {
-                significant_height_m: swell.significant_height_m * libm::sqrt(share),
+                significant_height_m: swell.significant_height_m * f64::sqrt(share),
                 ..swell
             }
         } else {
@@ -2722,7 +2724,7 @@ fn procedural_current_velocity_m_s(query: OceanQuery) -> Vector {
     // tide's acceleration, ω|u|, take up what drives the stream, ω times its
     // speed without drag.
     let drag_speed_m_s = TIDAL_FREQUENCY_RAD_S * water_depth_m / (2.0 * SEABED_DRAG_COEFFICIENT);
-    stream_m_s * 2.0 / (1.0 + libm::sqrtf(1.0 + 2.0 * stream_m_s.length() / drag_speed_m_s))
+    stream_m_s * 2.0 / (1.0 + f32::sqrt(1.0 + 2.0 * stream_m_s.length() / drag_speed_m_s))
 }
 
 /// `stream_m_s` as the land around `position_m` bends and blocks it.
@@ -3271,7 +3273,7 @@ pub fn derive_weather(
     let lift_surface_air = |wind_m_s: Vector, convergence_per_s: f32, strain_per_s: f32| {
         let warm_advection_c_per_s = -wind_m_s.dot(temperature_gradient_c_per_m);
         let removal_per_s = |stretching_per_s: f32| {
-            libm::sqrtf(
+            f32::sqrt(
                 stretching_per_s * stretching_per_s
                     + strain_per_s * strain_per_s
                     + RESOLVED_PRESSURE_EVOLUTION_PER_S * RESOLVED_PRESSURE_EVOLUTION_PER_S,
@@ -4246,7 +4248,7 @@ pub fn vector_field_time_coordinates_interpolated(
     VectorFieldTimeCoordinates {
         pressure: WIND_BANDS.map(|band| {
             let wavelength_m = if band.wavelength_m == 0.0 {
-                libm::sqrtf(
+                f32::sqrt(
                     CLIMATE_PRESSURE_ZONAL_WAVELENGTH_M
                         * CLIMATE_PRESSURE_MERIDIONAL_WORLD_FRACTION
                         * (world_geometry.height_m() as f32),
@@ -4389,8 +4391,8 @@ fn terrain_simplex_noise_2d(
         -horizontal_phase + vertical_phase,
     );
     let skew = (scaled.x + scaled.y) * SKEW;
-    let cell_x = libm::floorf(scaled.x + skew) as i32;
-    let cell_y = libm::floorf(scaled.y + skew) as i32;
+    let cell_x = f32::floor(scaled.x + skew) as i32;
+    let cell_y = f32::floor(scaled.y + skew) as i32;
     let unskew = (cell_x + cell_y) as f32 * UNSKEW;
     let first_offset = Vector::new(
         scaled.x - (cell_x as f32 - unskew),
@@ -4426,6 +4428,7 @@ fn terrain_simplex_noise_2d(
     NORMALIZATION * value
 }
 
+#[inline(always)]
 fn terrain_simplex_noise_4d(
     world_geometry: WorldGeometry,
     key: u32,
@@ -4592,8 +4595,8 @@ impl NoiseTime {
     pub fn new(coordinate: f64) -> Self {
         // Picks the vertex as `spatiotemporal_simplex_domain_4d` does.
         // f64 keeps the offsets within about 1e-5 for coordinates up to 1e11.
-        let b = libm::floor(1.309_017 * coordinate);
-        let a = libm::floor(0.236_068 * b);
+        let b = f64::floor(1.309_017 * coordinate);
+        let a = f64::floor(0.236_068 * b);
         let unskew = (3.0 * a + b) * f64::from(SIMPLEX_4D_UNSKEW);
         Self {
             lattice: [a as i64 as i32, b as i64 as i32],
@@ -4632,8 +4635,8 @@ fn spatiotemporal_simplex_domain_4d(point: [f32; 4], time: NoiseTime) -> ([f32; 
     // offset over 3 − √5 brings the offset below a unit, as `NoiseTime` brings
     // the clock's time. Added to the whole offset, the clock's time would round
     // to steps that a slowly evolving field takes several ticks to cross.
-    let b = libm::floorf(1.309_017 * point[3]);
-    let a = libm::floorf(0.236_068 * b);
+    let b = f32::floor(1.309_017 * point[3]);
+    let a = f32::floor(0.236_068 * b);
     let unskew = (3.0 * a + b) * SIMPLEX_4D_UNSKEW;
     let space_shift = a - unskew + time.space_shift;
     let [time_a, time_b] = time.lattice;
@@ -4651,6 +4654,7 @@ fn spatiotemporal_simplex_domain_4d(point: [f32; 4], time: NoiseTime) -> ([f32; 
 
 /// Simplex noise at `point` of the lattice translated by `lattice_shift`, in
 /// skewed lattice indices.
+#[inline(always)]
 fn simplex_noise_sample_4d(key: u32, point: [f32; 4], lattice_shift: [i32; 4]) -> (f32, [f32; 4]) {
     const SKEW: f32 = 0.309_017;
     const UNSKEW: f32 = SIMPLEX_4D_UNSKEW;
@@ -4661,7 +4665,7 @@ fn simplex_noise_sample_4d(key: u32, point: [f32; 4], lattice_shift: [i32; 4]) -
     const NORMALIZATION: f32 = 83.1;
 
     let skew = point.iter().sum::<f32>() * SKEW;
-    let lattice = point.map(|coordinate| libm::floorf(coordinate + skew) as i32);
+    let lattice = point.map(|coordinate| f32::floor(coordinate + skew) as i32);
     let unskew = lattice.iter().sum::<i32>() as f32 * UNSKEW;
     let first =
         std::array::from_fn::<_, 4, _>(|axis| point[axis] - (lattice[axis] as f32 - unskew));
@@ -4736,7 +4740,7 @@ fn simplex_noise_hessian_sample_4d(
     const HESSIAN_AXES: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)];
 
     let skew = point.iter().sum::<f32>() * SKEW;
-    let lattice = point.map(|coordinate| libm::floorf(coordinate + skew) as i32);
+    let lattice = point.map(|coordinate| f32::floor(coordinate + skew) as i32);
     let unskew = lattice.iter().sum::<i32>() as f32 * UNSKEW;
     let first =
         std::array::from_fn::<_, 4, _>(|axis| point[axis] - (lattice[axis] as f32 - unskew));
@@ -4931,7 +4935,7 @@ fn cylindrical_simplex_noise_sample_f64(
     let linear_y = position_y_m / (std::f64::consts::SQRT_2 * wavelength_m);
     let point = [circle_x * cos_x, circle_x * sin_x, linear_y, linear_y + 0.5];
     let skew = point.iter().sum::<f64>() * SKEW;
-    let lattice = point.map(|coordinate| libm::floor(coordinate + skew) as i64);
+    let lattice = point.map(|coordinate| f64::floor(coordinate + skew) as i64);
     let unskew = lattice.iter().sum::<i64>() as f64 * UNSKEW;
     let first =
         std::array::from_fn::<_, 4, _>(|axis| point[axis] - (lattice[axis] as f64 - unskew));
@@ -5028,8 +5032,8 @@ fn periodic_simplex_noise_sample_f64(
     let scaled_x = horizontal_phase + vertical_phase;
     let scaled_y = -horizontal_phase + vertical_phase;
     let skew = (scaled_x + scaled_y) * SKEW;
-    let cell_x = libm::floor(scaled_x + skew) as i64;
-    let cell_y = libm::floor(scaled_y + skew) as i64;
+    let cell_x = f64::floor(scaled_x + skew) as i64;
+    let cell_y = f64::floor(scaled_y + skew) as i64;
     let unskew = (cell_x + cell_y) as f64 * UNSKEW;
     let first_offset_x = scaled_x - (cell_x as f64 - unskew);
     let first_offset_y = scaled_y - (cell_y as f64 - unskew);
@@ -5220,7 +5224,7 @@ fn procedural_pressure_sample_at_time(
             * unseasonal_variance_fraction
             + 2.0 * storm_variance_gradient_per_m * transfer_gradient_per_m
             + storm_variance * band.midlatitude_variance_transfer * midlatitude_curvature_per_m2;
-        let variance_scale = libm::sqrtf(variance_fraction);
+        let variance_scale = f32::sqrt(variance_fraction);
         let variance_scale_gradient_per_m = 0.5 * variance_fraction_gradient_per_m / variance_scale;
         let zonal_aspect = 1.0 + (band.midlatitude_zonal_aspect - 1.0) * midlatitude;
         let zonal_aspect_gradient_per_m =
@@ -5248,7 +5252,7 @@ fn procedural_pressure_sample_at_time(
         let total_zonal_aspect_gradient_per_m =
             zonal_wavelength_m * zonal_aspect_gradient_per_m / meridional_wavelength_m;
         let zonal_aspect_squared = total_zonal_aspect * total_zonal_aspect;
-        let anisotropy_normalization = libm::sqrtf(2.0 / (1.0 + 1.0 / zonal_aspect_squared));
+        let anisotropy_normalization = f32::sqrt(2.0 / (1.0 + 1.0 / zonal_aspect_squared));
         let anisotropy_normalization_gradient_per_m = anisotropy_normalization
             * total_zonal_aspect_gradient_per_m
             / (total_zonal_aspect * (zonal_aspect_squared + 1.0));
@@ -5341,7 +5345,7 @@ fn sea_climate_band_weight(midlatitude: f32) -> f32 {
         band.variance_fraction + band.midlatitude_variance_transfer * midlatitude
     });
     let given_up = (1.0 - SEA_SYNOPTIC_WIND_SHARE * SEA_SYNOPTIC_WIND_SHARE) * synoptic + local;
-    libm::sqrtf(1.0 + given_up / (CLIMATE_BAND_RELATIVE_ENERGY * climate))
+    f32::sqrt(1.0 + given_up / (CLIMATE_BAND_RELATIVE_ENERGY * climate))
 }
 
 fn noise_time_coordinate_interpolated(
@@ -5622,7 +5626,7 @@ mod tests {
         let correlations = [1, 2].map(|index| {
             let covariance =
                 product_sums[index - 1] / count - sums[0] * sums[index] / (count * count);
-            covariance / libm::sqrt(variances[0] * variances[index])
+            covariance / f64::sqrt(variances[0] * variances[index])
         });
 
         assert!(
@@ -5988,7 +5992,7 @@ mod tests {
                         + sample.gradient_y_per_m * sample.gradient_y_per_m;
                 }
             }
-            scaled_rms.push(wavelength_m * libm::sqrt(square_sum / 256.0));
+            scaled_rms.push(wavelength_m * f64::sqrt(square_sum / 256.0));
         }
         let minimum = scaled_rms.iter().copied().fold(f64::INFINITY, f64::min);
         let maximum = scaled_rms.iter().copied().fold(0.0, f64::max);
@@ -6160,7 +6164,7 @@ mod tests {
                 ));
             }
             for (component, name) in ["convergence", "strain"].into_iter().enumerate() {
-                let rms = libm::sqrtf(
+                let rms = f32::sqrt(
                     samples
                         .iter()
                         .map(|(_, _, differenced)| differenced[component].powi(2))

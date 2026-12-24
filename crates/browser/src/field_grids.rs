@@ -815,8 +815,7 @@ fn shadow_footprints(
                     + LARGEST_DISC_ANGULAR_RADIUS_RAD
                     + DECK_HEIGHT_M / (LUNAR_DISTANCE_PLANET_RADII * world_radius_m)
                     + DIRECTION_TOLERANCE_RAD;
-                let [east, north, up] = direction.map(f64::from);
-                let elevation_rad = up.atan2(east.hypot(north));
+                let elevation_rad = elevation_rad(direction);
                 if elevation_rad + landform_cone_rad >= shadow_lit_rad {
                     footprints.landform.include(
                         cell.expanded(landform_receiver_margin_m)
@@ -909,8 +908,7 @@ fn deck_footprint(
                 CLOUD_SHADOW_PLANE_HEIGHT_M as f32,
             );
             let direction = [lights.0, lights.1][source];
-            let [east, north, up] = direction.map(f64::from);
-            let elevation_rad = up.atan2(east.hypot(north));
+            let elevation_rad = elevation_rad(direction);
             if elevation_rad + cone_rad < plane_horizon_rad - LARGEST_DISC_ANGULAR_RADIUS_RAD {
                 continue;
             }
@@ -974,8 +972,7 @@ impl Receivers {
         cone_rad: f64,
         layer_height_m: f64,
     ) -> Option<Region> {
-        let [east, north, up] = direction.map(f64::from);
-        let elevation_rad = up.atan2(east.hypot(north));
+        let elevation_rad = elevation_rad(direction);
         let distance_m = self.farthest_projection_m(
             world_radius_m,
             elevation_rad - cone_rad,
@@ -1048,11 +1045,18 @@ fn receiver_height_with_horizon_m(world_radius_m: f64, elevation_rad: f64) -> f6
     }
 }
 
+fn elevation_rad(direction: [f32; 3]) -> f64 {
+    let [east, north, up] = direction.map(f64::from);
+    // `hypot` is a slow software routine in WebAssembly, where `sqrt` is one
+    // instruction.
+    up.atan2((east * east + north * north).sqrt())
+}
+
 /// Displacements up to `distance_m` along the horizontal directions of every
 /// light within `cone_rad` of `direction`.
 fn offsets_toward(direction: [f32; 3], cone_rad: f64, distance_m: f64) -> Region {
-    let [east, north, up] = direction.map(f64::from);
-    let elevation_rad = up.atan2(east.hypot(north));
+    let [east, north, _] = direction.map(f64::from);
+    let elevation_rad = elevation_rad(direction);
     let highest_rad = (elevation_rad + cone_rad).min(FRAC_PI_2);
     let mut offsets = Region::EMPTY;
     offsets.include_point([0.0; 2]);
