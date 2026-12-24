@@ -83,42 +83,49 @@ input[type="checkbox"], input[type="range"] {
 input:disabled {
   color: var(--muted);
 }
-/* The boat sails to where the first real boat appears. */
+/* `main.ts` sails the boat along the line, whose far end lies past the edge of
+   the screen. */
 .course {
+  --height: min(36vh, 40vw);
   position: fixed;
-  top: 50%;
+  top: calc(33vh - var(--height) / 2);
   left: 0;
-  width: 50%;
-  border-top: 2px dashed #d5b47b59;
-  transition: opacity .5s ease-out;
+  width: 100%;
+  height: var(--height);
+  container-type: size;
+  pointer-events: none;
 }
-.course::before {
-  content: "";
+.course .line {
   position: absolute;
-  inset: -2px 0 auto;
-  border-top: 2px solid var(--brass);
-  transform: scaleX(var(--progress, 0));
-  transform-origin: left;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: none;
+  stroke: var(--brass);
+  stroke-width: 2;
 }
-.course svg {
-  display: block;
-  width: 5.6rem;
-  transform: translate(calc(var(--progress, 0) * 50vw - 50%), calc(-50% - 1px));
+.course > .line {
+  stroke-dasharray: 7 7;
+  opacity: .45;
 }
-.course::before, .course svg {
-  transition: transform .25s linear;
+.sailed {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  transform: translateX(-100%);
 }
-/* Nobody can tell how long the browser builds the shaders: from a few seconds to
-   most of a minute, nearly all of it for two of them. The boat only slows down,
-   and as the browser moves it by itself, it doesn't stop while the page is busy. */
-.course.drawing {
-  --progress: .97 !important;
-}
-.course.drawing::before, .course.drawing svg {
-  transition: transform 40s cubic-bezier(0, .6, .3, 1);
+.course .boat {
+  --length: clamp(84px, 9vw, 136px);
+  position: absolute;
+  top: calc(var(--length) * -.35);
+  left: calc(var(--length) * -.5);
+  width: var(--length);
+  height: calc(var(--length) * .7);
+  transform: translateY(68cqh);
 }
 canvas.shown ~ .course {
   opacity: 0;
+  transition: opacity .5s ease-out .6s;
 }
 .welcome {
   position: fixed;
@@ -236,6 +243,7 @@ button.primary.waiting, button.primary.waiting:hover {
   overflow-wrap: anywhere;
 }
 .watch {
+  anchor-name: --watch;
   display: flex;
   align-items: center;
   border-radius: .45rem;
@@ -255,6 +263,7 @@ button.primary.waiting, button.primary.waiting:hover {
 }
 #watched {
   min-width: 0;
+  text-wrap: balance;
 }
 /* Other players choose their names: no name may widen the row, or turn the words
    around it with characters that change the direction of writing. */
@@ -266,6 +275,7 @@ button.primary.waiting, button.primary.waiting:hover {
 }
 .captains {
   inset: auto clamp(1.2rem, 4vw, 4rem) calc(clamp(1.2rem, 5vh, 3rem) + 3.5rem) auto;
+  bottom: calc(anchor(--watch top) + .4rem);
   min-width: 15rem;
   margin: 0;
   max-height: min(20rem, 50vh);
@@ -421,11 +431,9 @@ button.primary.waiting, button.primary.waiting:hover {
 }
 legend, .sound-controls h3, #gamepad-settings h3 {
   color: var(--brass);
-  font-size: .7rem;
-  text-transform: uppercase;
-  letter-spacing: .13em;
-  font-weight: 700;
-  margin-bottom: 1.3rem;
+  font-size: 1rem;
+  font-weight: 600;
+  margin-bottom: 1.1rem;
 }
 fieldset:disabled {
   opacity: .55;
@@ -523,11 +531,6 @@ small, .hint {
 }
 #settings .sound-controls h3 {
   margin: 0;
-  color: var(--muted);
-  font-size: .78rem;
-  text-transform: none;
-  letter-spacing: 0;
-  font-weight: 500;
 }
 #settings .sound-controls p {
   color: var(--muted);
@@ -546,9 +549,11 @@ small, .hint {
   position: fixed;
   top: .35rem;
   left: .45rem;
-  color: #e8f2f2a6;
-  text-shadow: 0 1px 2px #07171d;
-  font: 10px ui-monospace, monospace;
+  color: #eee9df;
+  text-shadow: 0 0 2px #041218, 0 0 4px #041218;
+  font-size: .65rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
   pointer-events: none;
 }
 .welcome:not([hidden]) ~ :is(.fps, .scale-bar) {
@@ -559,7 +564,7 @@ small, .hint {
   bottom: 1rem;
   left: 1rem;
   color: #eee9df;
-  filter: drop-shadow(0 1px 2px #041218e6);
+  filter: drop-shadow(0 0 1px #041218) drop-shadow(0 0 2px #041218e6);
   font-size: .65rem;
   font-weight: 600;
   pointer-events: none;
@@ -648,7 +653,7 @@ small, .hint {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  button, canvas.shown, .course, .course::before, .course svg {
+  button, canvas.shown, canvas.shown ~ .course {
     transition: none;
   }
 }

@@ -15,7 +15,22 @@
     <main>
       <canvas id="game" aria-label="Multiplayer sailing boats on the water"></canvas>
       <div id="course" class="course" role="progressbar" aria-label="Loading the game">
-        <svg viewBox="0 0 120 48" aria-hidden="true"><path d="M4 24C10 9 34 3 62 4c26 1 44 10 56 20-12 10-30 19-56 20C34 45 10 39 4 24Z" fill="#7a4520" /><path d="M9 24c7-11 28-16 52-15 22 1 37 7 48 15-11 8-26 14-48 15-24 1-45-4-52-15Z" fill="#e39a4a" /><path d="M14 18h88M11 24h98M14 30h88" stroke="#a9642c" stroke-width="1.6" /><path d="M30 11v26M54 9v30M80 11v26" stroke="#7a4520" stroke-width="5" /><path d="M84 24 26 31" stroke="#5b3216" stroke-width="3.5" stroke-linecap="round" /><circle cx="84" cy="24" r="4" fill="#5b3216" /></svg>
+        <svg class="line" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path id="course-line" vector-effect="non-scaling-stroke" d="M0 68C14 30 24 6 38 10 56 15 58 88 76 90 92 92 100 60 116 40" /></svg>
+        <div class="sailed"><svg class="line" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><use href="#course-line" /></svg></div>
+        <svg class="boat" viewBox="-8 -16 180 126" aria-hidden="true">
+          <path d="M-4 48.500 20 46v2.500L-4 50Z" fill="#c98140" stroke="#4a2412" stroke-width="1"/>
+          <path d="M6 32C30 23 50 18 75 18c33 0 55 13 88 29-33 16-55 29-88 29-25 0-45-5-69-14Z" fill="#8a4526" stroke="#3b1a0d" stroke-width="1.600"/>
+          <path d="M13 35.500C33 27.500 53 23 75 23c28 0 48 11 72 24-24 13-44 24-72 24-22 0-42-4.500-62-12.500Z" fill="#247c9a"/>
+          <path d="M16 40C36 33 54 29.500 75 29.500c22 0 38 8 55 17.500-17 9.500-33 17.500-55 17.500-21 0-39-3.500-59-10.500Z" fill="#e09a4e" stroke="#4a2412" stroke-width="1"/>
+          <path d="M18 43.500h106M17 50.500h106M30 37h82M30 57h82" stroke="#a5622f" stroke-width=".9"/>
+          <path d="M30 30v34M58 24v46M86 24v46M112 31v32" stroke="#b36a30" stroke-width="2.600"/>
+          <path d="M36 28h8v38h-8zM100 27h8v40h-8z" fill="#c47a3b" stroke="#4a2412" stroke-width="1"/>
+          <path d="M6 32.500h7v29H6z" fill="#d38c45" stroke="#4a2412" stroke-width="1"/>
+          <circle cx="136" cy="47" r="4" fill="none" stroke="#e8d6b0" stroke-width="2"/><path d="M106 47C100 70 82 88 50 90 66 78 84 64 106 47Z" fill="#b23a28" stroke="#4a2412" stroke-width="1.400"/>
+          <path d="M107 46 47 91.500" stroke="#c98140" stroke-width="3" stroke-linecap="round"/>
+          <circle cx="106" cy="47" r="4" fill="#8a4526" stroke="#3b1a0d" stroke-width="1.200"/>
+          <path d="m160 45.500 7 1.500-4 9-6-2Z" fill="#d8503c"/><path d="m157 54 6 2-3 8-4.500-1.600Z" fill="#f4ead6"/><path d="m155.500 62.400 4.500 1.600-2.600 7-3.300-1.200Z" fill="#d8503c"/><path d="m154.100 69.800 3.300 1.200-2 5.500-1.400-.5Z" fill="#f4ead6"/>
+        </svg>
       </div>
       <div id="welcome" class="welcome">
         <section class="start" aria-labelledby="welcome-title">
