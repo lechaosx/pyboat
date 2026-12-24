@@ -45,7 +45,7 @@
           </form>
           <div id="salvage-offer" class="salvage-offer">
             <button id="salvage" type="button" aria-describedby="salvage-about" disabled>Salvage run</button>
-            <span id="salvage-about">Five minutes alone at sea: sail up to the cargo adrift and your crew hauls it aboard. An early trial.</span>
+            <span id="salvage-about">Alone at sea, where other boats have been in trouble: sail up to the cargo adrift, slowly, and your crew hauls it in. An early trial.</span>
           </div>
           <details id="error-details" hidden><summary>Technical details</summary><p id="error-message"></p></details>
         </section>
@@ -59,8 +59,9 @@
       </div>
       <button id="menu-open" data-pad="☰" class="quiet corner" type="button" aria-controls="welcome" hidden>Menu</button>
       <div id="run" class="run" hidden>
-        <div class="hold" role="meter" aria-label="Cargo aboard" aria-valuemin="0"><span id="run-cargo"></span></div>
-        <div class="run-labels"><span id="run-time" role="timer"></span><span id="run-kilos"></span></div>
+        <div class="hold" role="meter" aria-label="Cargo aboard" aria-valuemin="0"><span id="run-cargo"></span><span id="run-water"></span></div>
+        <div class="run-labels"><span id="run-kilos"></span><span id="run-trouble"></span></div>
+        <button id="run-finish" data-pad="Y" type="button" hidden>Finish the run</button>
       </div>
       <div id="steering-hint" class="steering-hint" role="status" hidden>
         <div data-input="keys"><span class="caps" aria-hidden="true"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span><span>Steer with W, A, S and D, or hold the mouse button and drag where you want to go.</span></div>

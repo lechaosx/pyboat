@@ -111,8 +111,10 @@ Only the owner drops or reorders wanted items.
 Starts now, beside the work above. Each step starts only when the one before
 proved to be fun.
 
-- **Salvage Run:** a short offline run of collecting cargo, which weighs the
-  boat down, and banking it at a trader, against a few computer boats.
+- **Salvage Run:** an offline run without a clock. Laden computer boats cross
+  the sea, their accidents leave cargo adrift, and hauling it in weighs the boat
+  down. Next: ways to save a leaking boat, a trader to bank the cargo at,
+  throwing it out, and rowing.
 - **Guns and cards:** weapons such as cannons and exploding barrels, and
   upgrades chosen during a run.
 - **Online:** the same rules on a shared sea.

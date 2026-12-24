@@ -360,6 +360,9 @@ button.primary.waiting, button.primary.waiting:hover {
 #run-cargo {
   background: var(--brass);
 }
+#run-water {
+  background: #6fb1cf;
+}
 .hold span {
   transition: width .4s;
 }
@@ -367,6 +370,16 @@ button.primary.waiting, button.primary.waiting:hover {
   display: flex;
   justify-content: space-between;
   margin-top: .2rem;
+}
+#run-finish {
+  display: block;
+  margin: .5rem auto 0;
+  background: #08141ecc;
+  pointer-events: auto;
+}
+/* The menu has the same button. */
+#menu-open[hidden] ~ .run #run-finish {
+  display: none;
 }
 .steering-hint {
   position: fixed;

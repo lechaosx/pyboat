@@ -25,7 +25,9 @@ const salvageButton = document.querySelector<HTMLButtonElement>("#salvage")!;
 const runBar = document.querySelector<HTMLElement>("#run")!;
 const runHold = runBar.querySelector<HTMLElement>(".hold")!;
 const runCargo = document.querySelector<HTMLElement>("#run-cargo")!;
-const runTime = document.querySelector<HTMLElement>("#run-time")!;
+const runWater = document.querySelector<HTMLElement>("#run-water")!;
+const runTrouble = document.querySelector<HTMLElement>("#run-trouble")!;
+const runFinish = document.querySelector<HTMLButtonElement>("#run-finish")!;
 const runKilos = document.querySelector<HTMLElement>("#run-kilos")!;
 const copyLinkButton = document.querySelector<HTMLButtonElement>("#copy-link")!;
 const fps = document.querySelector<HTMLElement>("#fps")!;
@@ -186,6 +188,8 @@ function readGamepad(timeMs: number): void {
     } else if (press === "previous" || press === "next") {
       const button = press === "next" ? watchNext : watchPrevious;
       if (button.checkVisibility()) button.click();
+    } else if (press === "finish") {
+      if (runFinish.checkVisibility()) runFinish.click();
     } else if (!panel) continue;
     else if (press !== "accept") direct(panel, press);
     else if (document.activeElement === nickname && "pad" in captain.dataset) {
@@ -530,6 +534,7 @@ try {
     if (playing()) takeBackPress();
     // Someone else took the last place.
     if (previous === "joining" && (currentState === "ready" || currentState === "crowded") && document.hasFocus()) setSailWhenReady(true);
+    if (currentState === "salvaged") game.prepare_salvage(Math.random());
     showStart();
     updatePlayers();
     // After leaving the boat a reload interrupts nothing; after sinking it would
@@ -552,13 +557,14 @@ try {
     runBar.hidden = !salvaging;
     salvageOffer.hidden = run !== undefined || currentState === "playing" || currentState === "leaving";
     if (run && (salvaging || salvaged)) {
-      welcomeTitle.textContent = salvaging ? "Salvage run" : "Time’s up";
-      status.textContent = salvaging ? "The run waits for you." : run[1] ? `You collected ${kilos(run[1])} of cargo in five minutes.` : "You came back with an empty hold.";
+      const [cargoKg, , , , lost] = run;
+      welcomeTitle.textContent = salvaging ? "Salvage run" : lost ? "Your boat went down" : "Run finished";
+      status.textContent = salvaging ? "The run waits for you." : lost ? "Her cargo is adrift now, for someone else to find." : cargoKg ? `You brought in ${kilos(cargoKg)} of cargo.` : "You came back with an empty hold.";
       for (const element of [course, captain, copyLinkButton, errorDetails]) element.hidden = true;
       joinButton.disabled = false;
       joinButton.textContent = salvaging ? "Keep sailing" : "Sail again";
       leaveButton.hidden = false;
-      leaveButton.textContent = "Leave the run";
+      leaveButton.textContent = salvaging ? "Finish the run" : "Leave the run";
       return;
     }
     leaveButton.textContent = "Leave boat";
@@ -632,6 +638,7 @@ try {
   }
   salvageButton.addEventListener("click", startSalvage);
   salvageButton.disabled = false;
+  game.prepare_salvage(Math.random());
   function reconnect(): void {
     game.reconnect();
     updateSession();
@@ -654,16 +661,19 @@ try {
       status.textContent = "That did not work. Please try again."; errorDetails.hidden = false; errorMessage.textContent = String(error);
     }
   };
-  leaveButton.addEventListener("click", () => {
+  const leave = (): void => {
     try {
       clearInput();
-      if (game.salvage_state()) game.reconnect(); else game.leave_boat();
+      if (currentState === "salvaging") game.finish_salvage();
+      else if (game.salvage_state()) game.reconnect(); else game.leave_boat();
       updateSession();
     } catch (error) {
       if (error instanceof WebAssembly.RuntimeError) { stopGame(error); return; }
       status.textContent = "That did not work. Please try again."; errorDetails.hidden = false; errorMessage.textContent = String(error);
     }
-  });
+  };
+  leaveButton.addEventListener("click", leave);
+  runFinish.addEventListener("click", leave);
   let pointer: { id: number; x: number; y: number; vector: [number, number] } | undefined;
   const pointerRadiusPx = 64;
   const helm = document.createElement("div");
@@ -769,14 +779,15 @@ try {
   };
 
   let shownRun = "";
-  function showRun([secondsLeft, cargoKg, filled]: Iterable<number>): void {
-    const seconds = Math.ceil(secondsLeft!);
-    if (shownRun === (shownRun = `${seconds} ${cargoKg}`)) return;
-    runTime.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-    runKilos.textContent = filled === 1 ? `Hold full · ${kilos(cargoKg!)}` : kilos(cargoKg!);
-    runCargo.style.width = `${100 * filled!}%`;
-    runHold.ariaValueNow = String(100 * filled!);
-    runHold.ariaValueText = runKilos.textContent;
+  function showRun([cargoKg, cargoShare, waterShare, full, , aground]: Iterable<number>): void {
+    if (shownRun === (shownRun = [cargoKg, waterShare!.toFixed(2), full, aground].join(" "))) return;
+    runFinish.hidden = !full && !aground;
+    runKilos.textContent = kilos(cargoKg!);
+    runTrouble.textContent = waterShare! > .02 ? "Taking on water" : aground ? "Aground" : full ? "Hold full" : "";
+    runCargo.style.width = `${100 * cargoShare!}%`;
+    runWater.style.width = `${100 * waterShare!}%`;
+    runHold.ariaValueNow = String(Math.round(100 * (cargoShare! + waterShare!)));
+    runHold.ariaValueText = [runKilos.textContent, runTrouble.textContent].filter(Boolean).join(", ");
   }
 
   function frame(timeMs: number): void {
@@ -795,7 +806,7 @@ try {
       game.set_player_input(forward, turn, worldX, worldY);
       hintSteering(inputEnabled(), [worldX, worldY, forward, turn].some(Boolean));
       // The run, unlike the match, waits while the menu is open.
-      game.frame(currentState === "salvaging" && menuButton.hidden ? 0 : elapsedSeconds);
+      game.frame(elapsedSeconds, currentState === "salvaging" && Boolean(menuButton.hidden));
       updateSession();
       if (currentState === "salvaging") showRun(game.salvage_state()!);
       if (currentState in troubles && timeMs >= retryAtMs) reconnect();

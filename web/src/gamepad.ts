@@ -1,5 +1,5 @@
 // The buttons of the browsers' standard gamepad, by their names on an Xbox pad.
-const buttons = { accept: 0, back: 1, previous: 4, next: 5, menu: 9, up: 12, down: 13, left: 14, right: 15 } as const;
+const buttons = { accept: 0, back: 1, finish: 3, previous: 4, next: 5, menu: 9, up: 12, down: 13, left: 14, right: 15 } as const;
 export type Press = keyof typeof buttons;
 const directions = ["up", "down", "left", "right"] as const;
 export type Direction = typeof directions[number];

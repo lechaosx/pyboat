@@ -566,7 +566,18 @@ pub struct BoatScene {
     pub foundering_seconds: f32,
     /// How much deeper than empty it lies in the water.
     pub sinkage_m: f32,
+    /// The tangent of the angle by which its own sail leans it, to port.
+    pub heel: f32,
+    /// How full of water it is, up to 1.
+    pub flooded: f32,
     pub hold: Vec<Goods>,
+    /// How far the last piece of the hold has slid, forward and to port.
+    pub slid_m: Vector,
+    /// A piece on its way aboard: where it came alongside, forward and to port,
+    /// and the share of the way.
+    pub lift: Option<(Goods, Vector, f32)>,
+    /// Where the piece at the end of its line floats, in the world.
+    pub hooked_m: Option<Vector>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1448,7 +1459,12 @@ pub fn boat_scene(parameters: BoatParameters, motion: BoatMotion) -> BoatScene {
         wreck: false,
         foundering_seconds: 0.0,
         sinkage_m: 0.0,
+        heel: 0.0,
+        flooded: 0.0,
         hold: Vec::new(),
+        slid_m: Vector::ZERO,
+        lift: None,
+        hooked_m: None,
     }
 }
 
