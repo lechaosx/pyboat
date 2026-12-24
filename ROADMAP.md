@@ -5,8 +5,6 @@ what was decided against. Check the code before calling an item unbuilt. The
 orchestrator removes items as they land and adds open questions from reports.
 Only the owner drops or reorders wanted items.
 
-Gameplay starts when the owner is happy with graphics and physics.
-
 ## Wanted
 
 ### Now
@@ -34,26 +32,15 @@ Gameplay starts when the owner is happy with graphics and physics.
 ### Sea and shore
 
 - **Shore waves, surf and swash.**
-- **Sheltered water.** Land and the open distance upwind limit waves, islands
-  shadow the swell, and sea ice blocks waves. With it come mud beds and brown
-  water, whose hard sediment cap becomes a smooth saturation, and plants of
-  sheltered shores.
+- **Sheltered water, the rest.** Land and reefs already limit waves and swell.
+  Still missing: sea ice that blocks waves, mud beds and brown water, whose hard
+  sediment cap becomes a smooth saturation, and plants of sheltered shores.
 - **Waves on currents.** Waves steepen against a current, and a strong one stops
-  them. Rare in the game, because its currents are slow.
-- **Currents worth playing with, and a way to see them.** They should vary, be
-  semi-realistic and make sailing more fun. The simulation has currents; check
-  what they do for play first. The place in the order is not confirmed.
-- **Sea ice redone**, without cartoonish cells: floes of many sizes, open leads,
-  ridges and melt ponds.
-  - The ice near the poles, on land too, visibly changes with the seasons and
-    reaches further in winter. Today land ice follows the yearly mean and stays
-    put, while sea ice solid enough to stop boats starts near 64° in winter and
-    77° in summer.
-  - The wall stays closed in every season and for every seed, guarded by a test.
-    Calculated from today's climate, it always closes from about 88°.
+  them.
+- **A way to see currents.** The place in the order is not confirmed.
 - **Richer coasts.** Clearly different kinds of shore, each recognizable from
-  above, that blend naturally into their neighbours. The place in the order is
-  not confirmed.
+  above, that blend naturally into their neighbours. Drowned valleys and coral
+  reefs exist; more kinds are missing. The place in the order is not confirmed.
 - **Polar coast**, together with the sea ice: milky plumes of glacial flour, an
   ice foot and brash ice. Whether glaciers end in cliffs at the sea is open.
 - **Drawing the swell cheaply.** Noted, not scheduled. Boats already ride it.
@@ -87,8 +74,6 @@ Gameplay starts when the owner is happy with graphics and physics.
 
 ### Smaller
 
-- **The tide follows the drawn Moon.** `tide_height_m` adds the Moon's phase to
-  the Sun's hour angle, while the drawn Moon uses its own position in the sky.
 - **Sea gloss and wetness follow the water's height.** Not very important; at
   the end.
 - **Denser detail on raised land**, which now gets the detail of land at sea
@@ -98,8 +83,7 @@ Gameplay starts when the owner is happy with graphics and physics.
   dims the ground as much as measured.
 - **Cloud shadow edges are pixelated** in views of 3 km and wider. Decks and
   cirrus should store the distance to their rim, as cumulus do.
-- **Air over islands:** the time scale of its anomaly, its humidity, and polar
-  pressure (see Weather below).
+- **Air over islands:** its humidity, and polar pressure (see Weather below).
 
 ### Maybe
 
@@ -115,9 +99,10 @@ Gameplay starts when the owner is happy with graphics and physics.
 - **Test worlds:** small hand-made worlds that run through the production code.
   The owner reviews the plan first.
 
-### Then gameplay
+### Gameplay
 
-Each step starts only when the one before proved to be fun.
+Starts now, beside the work above. Each step starts only when the one before
+proved to be fun.
 
 - **Salvage Run:** a short offline run of collecting cargo, which weighs the
   boat down, and banking it at a trader, against a few computer boats.
@@ -187,7 +172,7 @@ Each step starts only when the one before proved to be fun.
   lose local waves, and crests under other boats would stop matching the server.
 - **Current ripples:** whether currents ripple sand where they outrun the waves.
 - **Sheltered rock:** whether its plants and lichen follow each coast's own
-  waves, once coasts limit waves.
+  waves, now that land limits them.
 - **Sand color:** whether beds need shells and dark grains, which would still
   show inside a boat's shadow.
 
@@ -200,7 +185,9 @@ Each step starts only when the one before proved to be fun.
   rains about as often as summer at 40–60°, near the low end of what is
   observed.
 - **Deck scale:** whether the cloud deck also follows weather systems. It would
-  put rain under cloud, but cover would change about twice as fast.
+  put rain under cloud, but cover would change about twice as fast. Now most
+  rain over 2 mm/h by day lets through more than half of the direct Sun, in 0.6%
+  of the daylight hours at sea.
 - **Stratus thickness:** whether thick stratus and stratocumulus let through as
   much light as measured.
 - **Stratus height:** whether it moves down to its real 0.5–1.5 km, where it
@@ -211,9 +198,6 @@ Each step starts only when the one before proved to be fun.
   edges, where a flat layer passes almost none.
 - **Thick cumulus shadows:** how their sharpest rims come to span the whole
   penumbra instead of 0.9 of it.
-- **Air mass over days:** whether temperature anomalies should change over days
-  rather than hours. At one place on land they swing 35 °C within a January day
-  at 50°.
 - **Island humidity:** whether islands take their moisture from their own air
   instead of the sea's. At 40–60° their air is 7–8 °C warmer than the sea's in
   summer and 3–10 °C colder in winter, yet it holds the sea air's water.
@@ -250,9 +234,10 @@ Each step starts only when the one before proved to be fun.
 
 ## Decided against
 
-- **Hiding as part of the game.** A changed client can draw whatever the server
-  sends, so the server would have to decide what each player sees, at a cost that
-  isn't worth it. Darkness and weather set the mood.
+- **Hiding as part of the game.** The server limits how far each player sees. A
+  changed client can still draw everything within that distance, so the server
+  would have to work out what darkness and weather hide, at a cost that isn't
+  worth it. Darkness and weather set the mood.
 - **Cheaper stand-ins for caustics, or a fallback for them.** The present map
   stays (e79e172, b59546d).
 - **Glints drawn as points or glitter.**
