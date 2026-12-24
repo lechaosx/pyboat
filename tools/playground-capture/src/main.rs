@@ -17,9 +17,12 @@ use browser::{
     LANDFORM_HORIZON_LAYER, NAMED_PLACES, OCCLUDER_FIELD_LAYERS, OCCLUDER_FIELD_TEXELS,
     OCCLUDER_FIELD_TEXTURE_LAYERS, OCEAN_WAVE_BAND_ROTATION_ROWS, PLACE_QUANTITIES,
     PlaceConditions, PlaceView, SETTLED_ADAPTATION_SECONDS, SURFACE_HEIGHT_CLEAR,
-    SURFACE_HEIGHT_FORMAT, ScenePicture, TerrainCache, TerrainCacheFrame, TerrainCachePass, TerrainDepth, WAVE_GRID_LAYER, WaveTileUniforms, WaveTiles, baked_surface_sizes, boat_scene, ViewSea, cloud_noise_time_uniforms, describe_place, exposure_target, field_grids, find_place,
-    noise_time_uniform, ocean_wave_uniforms, sample_view_cloud_state, seasonal_phase_factors,
-    surface_height_texture, view_sea, view_width_m, visual_pixel_footprint_m, wave_tile_uniforms,
+    SURFACE_HEIGHT_FORMAT, ScenePicture, TerrainCache, TerrainCacheFrame, TerrainCachePass,
+    TerrainDepth, ViewSea, WAVE_GRID_LAYER, WaveTileUniforms, WaveTiles, baked_surface_sizes,
+    boat_scene, cloud_noise_time_uniforms, describe_place, exposure_target, field_grids,
+    find_place, noise_time_uniform, ocean_wave_uniforms, sample_view_cloud_state,
+    seasonal_phase_factors, surface_height_texture, view_sea, view_width_m,
+    visual_pixel_footprint_m, wave_tile_uniforms,
 };
 use bytemuck::{Pod, Zeroable};
 use game::{
