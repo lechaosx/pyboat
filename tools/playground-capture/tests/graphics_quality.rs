@@ -39,8 +39,8 @@ const LONGEST_TILE_WAVELENGTH_M: f64 = 25.5;
 /// Hides the water surface's reflection, whose glint sparkles where a tier's
 /// resolved waves put them; their mean reflection is tier-independent.
 const WITHOUT_SURFACE_REFLECTION: [&str; 2] = ["--water-material-colors", "1,1,0,0"];
-/// Turns caustics off, and with them the kelp they draw, which the lowest tier
-/// leaves out.
+/// Turns caustics off, and with them the kelp they draw: both are High-only
+/// features, so the tier comparison leaves them out.
 const WITHOUT_CAUSTICS_OR_KELP: [&str; 2] = ["--caustics", "off"];
 /// Removes every material color except the water body, leaving land, ice, and
 /// the bed beneath water, which takes the land's colors, black.
@@ -267,11 +267,7 @@ fn a_moved_ice_edge_counts_as_changed_water() {
 fn assert_lower_tiers_keep_water(view: &View) {
     let high = capture_water(view, &WITHOUT_CAUSTICS_OR_KELP);
     for quality in LOWER_TIERS {
-        let lower = capture_water(
-            view,
-            &[&WITHOUT_CAUSTICS_OR_KELP[..], &["--quality", quality]].concat(),
-        );
-        let comparison = compare_water(&high, &lower);
+        let comparison = compare_water(&high, &capture_water(view, &["--quality", quality]));
         assert!(
             comparison.matches(),
             "{quality} at {:?}: {comparison:?}",

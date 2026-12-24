@@ -252,3 +252,5 @@ proved to be fun.
   (d7c4e1e).
 - **Clouds reflected in water, sky color by direction, and aerosol in layers:**
   invisible in the game's view.
+- **Floating kelp and caustics below the Quality preset:** on a laptop's chip
+  they push Balanced over its frame in shallows and at kelp coasts.

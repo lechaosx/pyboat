@@ -252,10 +252,10 @@ impl GraphicsQuality {
     pub fn detail(self) -> GraphicsDetail {
         GraphicsDetail {
             waves: self,
-            caustics: if self == Self::Low {
-                Caustics::Off
-            } else {
+            caustics: if self == Self::High {
                 Caustics::Soft
+            } else {
+                Caustics::Off
             },
         }
     }
