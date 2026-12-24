@@ -1007,7 +1007,7 @@ fn parse_options() -> Result<Command, String> {
     let mut capture_only_option = None;
     let mut lab_only_option = None;
     let mut quality = GraphicsQuality::High;
-    let (mut waves, mut caustics) = (None, None);
+    let mut caustics = None;
     let mut arguments = env::args().skip(1);
     while let Some(argument) = arguments.next() {
         let value = |arguments: &mut std::iter::Skip<std::env::Args>| {
@@ -1066,14 +1066,10 @@ fn parse_options() -> Result<Command, String> {
                 options.cloud_motion_seconds = parse(&value(&mut arguments)?, &argument)?
             }
             "--diagnostic" => options.diagnostic = parse_diagnostic(&value(&mut arguments)?)?,
-            "--quality" | "--waves" => {
+            "--quality" => {
                 let name = value(&mut arguments)?;
-                let level = GraphicsQuality::parse(&name)
+                quality = GraphicsQuality::parse(&name)
                     .ok_or_else(|| format!("invalid value for {argument}: {name}"))?;
-                match argument.as_str() {
-                    "--quality" => quality = level,
-                    _ => waves = Some(level),
-                }
             }
             "--caustics" => {
                 let name = value(&mut arguments)?;
@@ -1186,8 +1182,8 @@ fn parse_options() -> Result<Command, String> {
     }
     let preset = quality.detail();
     options.detail = GraphicsDetail {
-        waves: waves.unwrap_or(preset.waves),
         caustics: caustics.unwrap_or(preset.caustics),
+        ..preset
     };
     if bench {
         if let Some(option) = capture_only_option {
@@ -2139,7 +2135,6 @@ fn print_help() {
                                   and rejects the lab's tuning and visibility options;\n\
                                   scene_neutral shows every surface as a matte 50% grey)\n\
            --quality low|medium|high  graphics preset of scene compositions (default high)\n\
-           --waves low|medium|high  wave detail in place of the preset's\n\
            --caustics off|soft|detailed  caustics in place of the preset's\n\
            --legacy-shadow-look   scene compositions fade cloud shadows from a light height of\n\
                                   0.22, cap landform shadows at 70%, and fix their reach\n\n\

@@ -51,6 +51,7 @@ pub use baked_surface::{
 pub use baked_surface::{BakedSurfacePass, BakedSurfaceTextures};
 pub use exposure::{
     ADAPTED_BRIGHTNESS_EXPONENT, AdaptationClock, SETTLED_ADAPTATION_SECONDS, exposure_target,
+    eye_misses_finer_than_half_scale,
 };
 pub use field_grids::{
     ENVIRONMENT_FIELD_LAYERS, ENVIRONMENT_FIELD_TEXTURE_TEXELS, FieldGrid, FieldGridHistory,
@@ -59,8 +60,9 @@ pub use field_grids::{
     clear_sky_diffuse_fraction, field_grids, moon_clear_sky_share,
 };
 pub use graphics::{
-    Caustics, FramePacer, GraphicsDetail, GraphicsQuality, GraphicsSettings, MINIMUM_RENDER_SCALE,
-    ResolutionController, baked_surface_memory_bytes, scene_render_size,
+    Caustics, Device, FrameClock, FramePacer, GraphicsDetail, GraphicsQuality, GraphicsSettings,
+    MINIMUM_RENDER_SCALE, PictureScale, Resolution, ResolutionController,
+    baked_surface_memory_bytes, scene_render_size,
 };
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 pub use terrain_cache::TerrainCachePass;

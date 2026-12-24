@@ -10,7 +10,7 @@ const details: DetailPresets = {
 };
 const defaults: Scene = {
   seed: "0x5eed", x: 0, y: 0, view: 480, height: 1000, time: 37, clock: 1,
-  ...details.high, renderScale: 1, autoResolution: false, fps: 0, diagnostic: "scene", check: "none",
+  ...details.high, resolution: "full", fps: 0, diagnostic: "scene", check: "none",
 };
 const reopened = (scene: Scene) => sceneFromQuery(sceneQuery(scene, defaults, details), defaults, details);
 
@@ -19,7 +19,7 @@ test("a link restores the scene it was made from", () => {
   assert.deepEqual(reopened(plain), plain);
   const everything: Scene = {
     seed: "42", x: 12.34, y: -29000.5, view: 2400, height: 350, time: 9072240.25, clock: 0,
-    waves: "low", caustics: "soft", renderScale: 0.75, autoResolution: true, fps: 30,
+    waves: "low", caustics: "soft", resolution: "auto", fps: 30,
     diagnostic: "wind_surface", check: "coverage",
     boat: { shape: "Dinghy", sailor: { ...presets.Dinghy["strict"]!.settings, helm: "LoadAware" }, course: -90 },
   };
@@ -60,6 +60,6 @@ test("an address opens the start scene's boat unless it names a place", () => {
 
 test("two looks differ in what was changed between them", () => {
   assert.deepEqual(lookDifferences(defaults, { ...defaults, x: 5 } as Scene, details), []);
-  assert.deepEqual(lookDifferences(defaults, { ...defaults, ...details.low, fps: 30 }, details), ["visual detail", "frame limit"]);
+  assert.deepEqual(lookDifferences(defaults, { ...defaults, ...details.low, fps: 30 }, details), ["visual detail", "frame rate"]);
   assert.deepEqual(lookDifferences(defaults, { ...defaults, waves: "low", check: "grids" }, details), ["waves", "renderer check"]);
 });

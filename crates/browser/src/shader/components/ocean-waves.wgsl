@@ -796,8 +796,8 @@ fn short_wave_slope_variances(
 // any tile, always keep their share. Cox and Munk measured the slopes of all
 // waves, so the drawn octaves share only what those and the resolved wave
 // modes leave of that total, their `slope_budget`, scaled alike. A lower
-// tier draws fewer layers, the finest the footprint mostly resolves, and
-// leaves the other layers' slopes unresolved at the drawn layers' share.
+// tier draws fewer layers, around a wavelength that follows the view's size,
+// and leaves the other layers' slopes unresolved at the drawn layers' share.
 // Below about 5.3 m/s the peak's floor gives every octave a full share, an
 // 18 m octave included. Keep the drawn octaves' share synchronized with
 // `drawn_short_waves_leave_unresolved_slopes_along_and_across_the_wind` in

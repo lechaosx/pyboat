@@ -14,9 +14,9 @@ pub fn baked_surface_memory_bytes(touch_screen: bool, device_memory_gb: Option<f
     }
 }
 
-/// Lowest scene scale. The half-scale bench scenarios render images for
-/// inspecting shorelines, shallow hazards, and the ice edge at this scale.
-pub const MINIMUM_RENDER_SCALE: f32 = 0.5;
+/// Lowest scene scale. Only `GraphicsQuality::Low` goes below 0.5, where a
+/// phone can't keep its frame rate otherwise.
+pub const MINIMUM_RENDER_SCALE: f32 = 0.4;
 
 pub fn scene_render_size(output_width: u32, output_height: u32, render_scale: f32) -> (u32, u32) {
     let scale = render_scale.clamp(MINIMUM_RENDER_SCALE, 1.0);
@@ -57,65 +57,141 @@ impl FramePacer {
     }
 }
 
-const RESOLUTION_WINDOW_FRAMES: usize = 30;
+const RESOLUTION_WINDOW_FRAMES: u32 = 60;
 const RESOLUTION_STEP: f32 = 0.05;
-/// Share of the frame-time target that the measured window may use after a change.
+/// Share of the interval above which a window's mean frame is late: 57 frames a
+/// second where 60 are chosen. Frames that keep up average the interval when the
+/// browser reports them late, give or take the reports' jitter.
+const LATE_SHARE: f64 = 1.05;
+/// Share of the interval that a frame should take after a fall.
 const RESOLUTION_HEADROOM: f64 = 0.85;
-const UNCAPPED_TARGET_FRAME_RATE: f64 = 60.0;
+/// The most windows between two tries of a finer scale, about a minute and a half
+/// at 60 frames a second and three at 30.
+const LONGEST_WAIT_WINDOWS: u32 = 96;
+/// Windows in a row that must leave `QUALITY_HEADROOM` before the best preset
+/// counts as fitting, past the frames that fill the kept surface.
+const SETTLED_WINDOWS: u32 = 4;
+/// Share of the interval the middle preset may use for the best one to fit.
+const QUALITY_HEADROOM: f64 = 0.45;
 
-/// Chooses a scene scale from per-frame GPU times. Falling fits the
-/// measurement at once; rising takes one step per window and only when the
-/// raised scale is predicted to fit, so a load whose cost grows no faster than
-/// pixel count settles instead of oscillating. The target is the frame-rate
-/// cap's interval; observed frame intervals never set it, because browsers slow
-/// animation callbacks to match an overloaded GPU.
+/// Turns when frames were submitted and reported complete into each one's time.
+#[derive(Default)]
+pub struct FrameClock {
+    last_completion_ms: f64,
+}
+
+impl FrameClock {
+    /// The time since the submission, or since the previous frame completed if
+    /// this one was queued behind it. Zero if both were reported at once.
+    pub fn frame_ms(&mut self, submitted_ms: f64, completed_ms: f64) -> f64 {
+        let started_ms = submitted_ms.max(self.last_completion_ms);
+        self.last_completion_ms = completed_ms;
+        completed_ms - started_ms
+    }
+}
+
+/// Chooses a scene scale from the times of a `FrameClock`: falls when a window's
+/// frames are late on average, and otherwise tries one step finer now and then.
+/// Each fall makes the wait before the next try four times as long, and a finer
+/// scale that lasts shortens it again.
+///
+/// Only lateness counts. A chip with little to do slows its clock until frames
+/// take most of the interval, so how long they take tells nothing about the room
+/// left. Browsers report single frames up to a few refreshes late or several at
+/// once, which only the mean evens out. Observed frame intervals don't count,
+/// because browsers slow animation callbacks to match an overloaded GPU.
+///
+/// Compromise: once the chip's time and the browser's delay together pass about
+/// three intervals, the `FrameQueue` is full and holds the page back, which looks
+/// like a slow chip and lowers the scale. So does a screen slower than the chosen
+/// rate, such as 50 Hz, when reports overlap.
 pub struct ResolutionController {
     scale: f32,
-    frame_ms: Vec<f64>,
+    window_ms: f64,
+    longest_ms: f64,
+    window_frames: u32,
+    /// Whether the last change was a rise.
+    rose: bool,
+    windows_since_change: u32,
+    windows_since_fall: u32,
+    wait_windows: u32,
+    roomy_windows: u32,
 }
 
 impl ResolutionController {
     pub fn new(scale: f32) -> Self {
         Self {
             scale,
-            frame_ms: Vec::with_capacity(RESOLUTION_WINDOW_FRAMES),
+            window_ms: 0.0,
+            longest_ms: 0.0,
+            window_frames: 0,
+            rose: false,
+            windows_since_change: 0,
+            windows_since_fall: 0,
+            wait_windows: 1,
+            roomy_windows: 0,
         }
     }
 
+    /// Whether the last seconds left so much room that `GraphicsQuality::High`
+    /// would fit too, even if all of a frame's cost grew with its pixels. A chip
+    /// that slows its clock hides its room, so this errs towards no.
+    pub fn best_quality_fits(&self) -> bool {
+        self.roomy_windows >= SETTLED_WINDOWS
+    }
+
+    /// Takes the time of a frame that should take at most `interval_ms`.
     pub fn record_frame(
         &mut self,
         frame_ms: f64,
-        frame_rate_cap: Option<f64>,
-        maximum_scale: f32,
+        interval_ms: f64,
+        [coarsest, finest]: [f32; 2],
     ) -> f32 {
-        let maximum_scale = maximum_scale.clamp(MINIMUM_RENDER_SCALE, 1.0);
-        self.scale = self.scale.min(maximum_scale);
-        self.frame_ms.push(frame_ms);
-        if self.frame_ms.len() < RESOLUTION_WINDOW_FRAMES {
+        self.scale = self.scale.clamp(coarsest, finest);
+        let frame_ms = frame_ms.min(4.0 * interval_ms);
+        self.window_ms += frame_ms;
+        self.longest_ms = self.longest_ms.max(frame_ms);
+        self.window_frames += 1;
+        if self.window_frames < RESOLUTION_WINDOW_FRAMES {
             return self.scale;
         }
-        self.frame_ms.sort_by(f64::total_cmp);
-        let median_ms = self.frame_ms[RESOLUTION_WINDOW_FRAMES / 2];
-        self.frame_ms.clear();
-        let target_ms = 1000.0 / frame_rate_cap.unwrap_or(UNCAPPED_TARGET_FRAME_RATE);
+        // The longest frame is left out: the page stopping once, as for a hidden
+        // tab, is no load.
+        let mean_ms = (self.window_ms - self.longest_ms) / f64::from(self.window_frames - 1);
+        (self.window_ms, self.longest_ms, self.window_frames) = (0.0, 0.0, 0);
+        self.windows_since_change += 1;
+        self.windows_since_fall += 1;
         let scale = f64::from(self.scale);
-        if median_ms > target_ms {
-            // Scene cost follows pixel count, the square of the scale.
-            let fitted = (scale * (RESOLUTION_HEADROOM * target_ms / median_ms).sqrt()) as f32;
-            self.scale = fitted
-                .min(self.scale - RESOLUTION_STEP)
-                .max(MINIMUM_RENDER_SCALE);
-        } else if self.scale < maximum_scale {
-            let raised = (self.scale + RESOLUTION_STEP).min(maximum_scale);
-            if median_ms * (f64::from(raised) / scale).powi(2) < RESOLUTION_HEADROOM * target_ms {
-                self.scale = raised;
+        self.roomy_windows = if mean_ms / scale.powi(2) < QUALITY_HEADROOM * interval_ms {
+            self.roomy_windows + 1
+        } else {
+            0
+        };
+        if mean_ms > LATE_SHARE * interval_ms {
+            let mut lowered = self.scale - RESOLUTION_STEP;
+            if !self.rose {
+                // Scene cost follows pixel count, the square of the scale.
+                let fitting = scale * (RESOLUTION_HEADROOM * interval_ms / mean_ms).sqrt();
+                lowered = lowered.min(fitting as f32);
             }
+            self.scale = lowered.max(coarsest);
+            self.wait_windows = (4 * self.wait_windows).min(LONGEST_WAIT_WINDOWS);
+            self.rose = false;
+            self.windows_since_change = 0;
+            self.windows_since_fall = 0;
+        } else if self.scale < finest && self.windows_since_change >= self.wait_windows {
+            if self.rose && self.windows_since_fall >= LONGEST_WAIT_WINDOWS {
+                self.wait_windows = (self.wait_windows / 4).max(1);
+            }
+            self.scale = (self.scale + RESOLUTION_STEP).min(finest);
+            self.rose = true;
+            self.windows_since_change = 0;
         }
         self.scale
     }
 }
 
-/// A graphics preset, and the level of the wave detail setting.
+/// A graphics preset, and the level of the wave detail.
 /// Graphics detail changes only appearance-only surface detail;
 /// `tools/playground-capture/tests/graphics_quality.rs` checks that shorelines,
 /// shallow water, the sea-ice edge, and darkening match `High`.
@@ -146,23 +222,54 @@ impl GraphicsQuality {
     /// frame and its texture reads at every water pixel.
     pub fn wave_tile_layers(self) -> usize {
         match self {
-            Self::Low => 1,
-            Self::Medium => 2,
+            Self::Low => 2,
+            Self::Medium => 3,
             Self::High => usize::MAX,
         }
     }
 
-    /// The fine settings this preset sets.
-    pub fn detail(self) -> GraphicsDetail {
-        GraphicsDetail {
-            waves: self,
-            caustics: if self == Self::High {
-                Caustics::Soft
-            } else {
-                Caustics::Off
+    /// The resolutions the preset lets the game pick from.
+    fn resolution_range(self) -> ResolutionRange {
+        match self {
+            Self::Low => ResolutionRange {
+                pixel_ratio: 1.5,
+                // A frame's time can't tell how hard a phone works, so what keeps it
+                // cool is one scene pixel per CSS pixel at most.
+                render_scales: [MINIMUM_RENDER_SCALE, 0.67],
+            },
+            Self::Medium => ResolutionRange {
+                pixel_ratio: 1.5,
+                render_scales: [0.5, 1.0],
+            },
+            Self::High => ResolutionRange {
+                pixel_ratio: 2.0,
+                render_scales: [0.67, 1.0],
             },
         }
     }
+
+    /// What this preset draws.
+    pub fn detail(self) -> GraphicsDetail {
+        GraphicsDetail {
+            waves: self,
+            caustics: if self == Self::Low {
+                Caustics::Off
+            } else {
+                Caustics::Soft
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ResolutionRange {
+    /// Output pixels per CSS pixel, as far as the screen has them. Compromise:
+    /// a dense screen shows fewer than it has. The boats and the eye's pass draw
+    /// every one of them, which would cost a phone more than its scene.
+    pixel_ratio: f64,
+    /// The coarsest and the finest scene scale: the share of the output's
+    /// resolution the scene is drawn at, per axis.
+    render_scales: [f32; 2],
 }
 
 /// How the Sun's caustics light the bed; without them it takes level water's
@@ -197,7 +304,7 @@ impl Caustics {
     }
 }
 
-/// The fine graphics settings, which a preset sets together.
+/// What a preset draws, whatever the resolution.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GraphicsDetail {
     /// `GraphicsQuality::wave_tile_layers`.
@@ -206,7 +313,7 @@ pub struct GraphicsDetail {
 }
 
 impl GraphicsDetail {
-    /// The preset that sets these fine settings, if any.
+    /// The preset that draws this, if any.
     pub fn preset(self) -> Option<GraphicsQuality> {
         GraphicsQuality::ALL
             .into_iter()
@@ -214,92 +321,139 @@ impl GraphicsDetail {
     }
 }
 
+/// The device a page runs on, as far as browsers tell reliably. Whether a
+/// computer is a laptop, or how fast its graphics card is, they don't.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Device {
+    Touch,
+    Computer,
+    /// `ResolutionController::best_quality_fits` this visit.
+    FastComputer,
+}
+
+/// How many pixels the scene is drawn with.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Resolution {
+    /// What holds the frame rate, within the preset's range.
+    Automatic,
+    /// Half of the screen's own pixels per axis.
+    Half,
+    /// One for each CSS pixel, on any screen and at any zoom.
+    Window,
+    /// All of the screen's own pixels.
+    Full,
+}
+
+impl Resolution {
+    const ALL: [Self; 4] = [Self::Automatic, Self::Half, Self::Window, Self::Full];
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|resolution| resolution.name() == name)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Automatic => "auto",
+            Self::Half => "half",
+            Self::Window => "window",
+            Self::Full => "full",
+        }
+    }
+}
+
+/// How the canvas and the scene in it are sized.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PictureScale {
+    /// Output pixels per CSS pixel.
+    pub pixel_ratio: f64,
+    /// The scene scale, or with `Resolution::Automatic` where it starts.
+    pub render_scale: f32,
+    /// The scales automatic resolution picks from, the coarsest first.
+    pub render_scales: [f32; 2],
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GraphicsSettings {
-    pub maximum_pixel_ratio: f64,
-    pub render_scale: f32,
+    pub quality: GraphicsQuality,
+    pub resolution: Resolution,
     pub frame_rate_cap: Option<f64>,
-    pub automatic_resolution: bool,
-    pub detail: GraphicsDetail,
-    /// Scene pixels per CSS pixel when the scene scale was not overridden.
-    pub css_scene_scale: Option<f32>,
 }
 
 impl GraphicsSettings {
-    pub fn from_query(search: &str, touch_screen: bool) -> Self {
-        Self::from_sources("", search, touch_screen, 1.0)
-    }
-
-    pub fn from_sources(
-        saved: &str,
-        search: &str,
-        touch_screen: bool,
-        device_pixel_ratio: f64,
-    ) -> Self {
-        let mut settings = if touch_screen {
-            Self {
-                maximum_pixel_ratio: 2.0,
-                render_scale: 0.75,
-                frame_rate_cap: Some(30.0),
-                automatic_resolution: true,
-                detail: GraphicsQuality::Low.detail(),
-                css_scene_scale: Some(0.75),
-            }
-        } else {
-            Self {
-                maximum_pixel_ratio: 2.0,
-                render_scale: 1.0,
-                frame_rate_cap: None,
-                automatic_resolution: false,
-                detail: GraphicsQuality::High.detail(),
-                css_scene_scale: Some(1.0),
-            }
+    pub fn from_sources(saved: &str, search: &str, device: Device) -> Self {
+        let mut quality = match device {
+            Device::Touch => GraphicsQuality::Low,
+            Device::Computer => GraphicsQuality::Medium,
+            Device::FastComputer => GraphicsQuality::High,
         };
+        let mut resolution = Resolution::Automatic;
+        let mut chosen_cap = None;
         for (key, value) in saved
             .trim_start_matches('?')
             .split('&')
             .chain(search.trim_start_matches('?').split('&'))
             .filter_map(|parameter| parameter.split_once('='))
         {
-            let number = value
-                .parse::<f64>()
-                .ok()
-                .filter(|number| number.is_finite());
-            match (key, number) {
-                ("renderScale", Some(scale)) => {
-                    settings.render_scale = (scale as f32).clamp(MINIMUM_RENDER_SCALE, 1.0);
-                    settings.css_scene_scale = None;
+            match key {
+                "quality" => {
+                    quality = GraphicsQuality::parse(value).unwrap_or(quality);
                 }
-                ("pixelRatio", Some(ratio)) => settings.maximum_pixel_ratio = ratio.max(1.0),
-                ("fps", Some(0.0)) => settings.frame_rate_cap = None,
-                ("fps", Some(rate)) if rate > 0.0 => settings.frame_rate_cap = Some(rate),
-                ("autoResolution", Some(enabled)) => {
-                    settings.automatic_resolution = enabled != 0.0;
+                "resolution" => {
+                    resolution = Resolution::parse(value).unwrap_or(resolution);
                 }
-                ("quality", _) => {
-                    if let Some(quality) = GraphicsQuality::parse(value) {
-                        settings.detail = quality.detail();
+                "fps" => match value.parse::<f64>() {
+                    Ok(rate) if rate >= 0.0 && rate.is_finite() => {
+                        chosen_cap = Some((1.0..=60.0).contains(&rate).then_some(rate));
                     }
-                }
-                ("waves", _) => {
-                    let waves = GraphicsQuality::parse(value);
-                    settings.detail.waves = waves.unwrap_or(settings.detail.waves);
-                }
-                ("caustics", _) => {
-                    let caustics = Caustics::parse(value);
-                    settings.detail.caustics = caustics.unwrap_or(settings.detail.caustics);
-                }
+                    _ => {}
+                },
                 _ => {}
             }
         }
-        settings.follow_output_pixel_ratio(device_pixel_ratio.min(settings.maximum_pixel_ratio));
-        settings
+        let usual_cap = if device == Device::Touch { 30.0 } else { 60.0 };
+        Self {
+            quality,
+            resolution,
+            frame_rate_cap: chosen_cap.unwrap_or(Some(usual_cap)),
+        }
     }
 
-    pub fn follow_output_pixel_ratio(&mut self, ratio: f64) {
-        if let Some(css_scale) = self.css_scene_scale {
-            self.render_scale = (css_scale / ratio as f32).clamp(MINIMUM_RENDER_SCALE, 1.0);
+    /// The picture's scale on a screen of `device_pixel_ratio` physical pixels
+    /// per CSS pixel. Browser zoom changes that ratio, and with it how many
+    /// pixels `Resolution::Window` is.
+    pub fn picture_scale(&self, device_pixel_ratio: f64) -> PictureScale {
+        let range = self.quality.resolution_range();
+        let [coarsest, finest] = range.render_scales;
+        let usual_ratio = device_pixel_ratio.min(range.pixel_ratio);
+        let scene_ratio = match self.resolution {
+            Resolution::Automatic if self.adapts_resolution() => {
+                return PictureScale {
+                    pixel_ratio: usual_ratio,
+                    render_scale: (1.0 / usual_ratio as f32).clamp(coarsest, finest),
+                    render_scales: range.render_scales,
+                };
+            }
+            Resolution::Half => 0.5 * device_pixel_ratio,
+            Resolution::Automatic | Resolution::Window => device_pixel_ratio.min(1.0),
+            Resolution::Full => device_pixel_ratio,
+        };
+        let pixel_ratio = usual_ratio.max(scene_ratio);
+        let render_scale = (scene_ratio / pixel_ratio) as f32;
+        PictureScale {
+            pixel_ratio,
+            render_scale,
+            render_scales: [render_scale; 2],
         }
+    }
+
+    /// Whether the resolution follows the load. At the display's own rate it
+    /// keeps the window's size, because the load can't be told: a frame that
+    /// misses a refresh on a fast display and one from a chip that slowed its
+    /// clock on a slow display take the same time.
+    pub fn adapts_resolution(&self) -> bool {
+        self.resolution == Resolution::Automatic && self.frame_rate_cap.is_some()
     }
 }
 
@@ -332,7 +486,7 @@ mod tests {
         assert_eq!(scene_render_size(1921, 1081, 1.0), (1921, 1081));
         assert_eq!(scene_render_size(1920, 1080, 0.5), (960, 540));
         assert_eq!(scene_render_size(1920, 1080, 0.67), (1286, 724));
-        assert_eq!(scene_render_size(1920, 1080, 0.25), (960, 540));
+        assert_eq!(scene_render_size(1920, 1080, 0.25), (768, 432));
         assert_eq!(scene_render_size(1920, 1080, 2.0), (1920, 1080));
         assert_eq!(scene_render_size(1, 3, 0.5), (1, 2));
     }
@@ -403,10 +557,12 @@ mod tests {
         assert!(after.iter().filter(|due| **due).count() <= 6, "{after:?}");
     }
 
+    const SIXTIETH_MS: f64 = 1000.0 / 60.0;
+
     fn record_window(controller: &mut ResolutionController, frame_ms: f64, maximum: f32) -> f32 {
         let mut scale = 0.0;
         for _ in 0..RESOLUTION_WINDOW_FRAMES {
-            scale = controller.record_frame(frame_ms, Some(60.0), maximum);
+            scale = controller.record_frame(frame_ms, SIXTIETH_MS, [0.5, maximum]);
         }
         scale
     }
@@ -415,237 +571,302 @@ mod tests {
     fn resolution_holds_until_a_window_of_frames_is_measured() {
         let mut controller = ResolutionController::new(1.0);
         for _ in 1..RESOLUTION_WINDOW_FRAMES {
-            assert_eq!(controller.record_frame(40.0, Some(60.0), 1.0), 1.0);
+            assert_eq!(controller.record_frame(40.0, SIXTIETH_MS, [0.5, 1.0]), 1.0);
         }
-        assert!(controller.record_frame(40.0, Some(60.0), 1.0) < 1.0);
+        assert!(controller.record_frame(40.0, SIXTIETH_MS, [0.5, 1.0]) < 1.0);
     }
 
     #[test]
     fn resolution_falls_with_pixel_cost_to_the_minimum() {
         let mut controller = ResolutionController::new(1.0);
-        let fitted = record_window(&mut controller, 1000.0 / 60.0 * 4.0, 1.0);
-        assert_eq!(fitted, MINIMUM_RENDER_SCALE);
-        assert_eq!(
-            record_window(&mut controller, 100.0, 1.0),
-            MINIMUM_RENDER_SCALE
-        );
+        let fitted = record_window(&mut controller, SIXTIETH_MS * 4.0, 1.0);
+        assert_eq!(fitted, 0.5);
+        assert_eq!(record_window(&mut controller, 100.0, 1.0), 0.5);
 
         let mut controller = ResolutionController::new(1.0);
-        let slightly_over = record_window(&mut controller, 17.0, 1.0);
+        let slightly_over = record_window(&mut controller, 18.0, 1.0);
         assert!(
             (0.85..=0.95).contains(&slightly_over),
             "a small overrun still drops at least one step: {slightly_over}"
         );
     }
 
-    #[test]
-    fn resolution_rises_one_step_only_with_predicted_headroom() {
-        let mut controller = ResolutionController::new(0.7);
-        assert_eq!(record_window(&mut controller, 13.0, 1.0), 0.7);
-        let raised = record_window(&mut controller, 8.0, 1.0);
-        assert!((raised - 0.75).abs() < 1e-6, "{raised}");
-        for _ in 0..10 {
-            record_window(&mut controller, 1.0, 0.9);
+    struct Chip {
+        name: &'static str,
+        frame_rate: f64,
+        scales: [f32; 2],
+        /// A frame's work in ms at full clock, and the fastest clock then, by
+        /// seconds and scene scale.
+        load: fn(f64, f64) -> (f64, f64),
+        /// The scales it may end at.
+        ends: [f32; 2],
+    }
+
+    /// When the browser reports a frame that finished at a time in ms, by its number.
+    type Report = fn(f64, u32) -> f64;
+
+    /// Plays 15 minutes and returns the scale at the end and the changes in the
+    /// last ten. A chip kept to a share of its time slows its clock until its
+    /// frames take that share of the interval, as phones and laptops do.
+    fn play(chip: &Chip, kept_busy: Option<f64>, reported_ms: Report) -> (f32, u32) {
+        let interval_ms = 1000.0 / chip.frame_rate;
+        let mut controller = ResolutionController::new(chip.scales[1]);
+        let mut frame_clock = FrameClock::default();
+        let (mut scale, mut changes) = (chip.scales[1], 0);
+        let (mut submitted_ms, mut finished_ms, mut clock) = (0.0_f64, 0.0_f64, 1.0);
+        let mut reports = [0.0_f64; 3];
+        for frame in 0_u32.. {
+            if submitted_ms > 15.0 * 60_000.0 {
+                break;
+            }
+            let (work_ms, fastest) = (chip.load)(submitted_ms / 1000.0, f64::from(scale));
+            if let Some(share) = kept_busy {
+                let wanted = (work_ms / (share * interval_ms)).clamp(0.15, fastest);
+                clock += 0.1 * (wanted - clock);
+            }
+            finished_ms = finished_ms.max(submitted_ms) + work_ms / clock.min(fastest);
+            let completed_ms = reported_ms(finished_ms, frame).max(reports[2]);
+            let frame_ms = frame_clock.frame_ms(submitted_ms, completed_ms);
+            let next = controller.record_frame(frame_ms, interval_ms, chip.scales);
+            changes += u32::from(next != scale && submitted_ms >= 5.0 * 60_000.0);
+            scale = next;
+            // The page submits at most three frames ahead of the reports.
+            reports = [reports[1], reports[2], completed_ms];
+            submitted_ms = (submitted_ms + interval_ms).max(reports[0]);
         }
-        assert_eq!(controller.record_frame(1.0, Some(60.0), 0.9), 0.9);
+        (scale, changes)
+    }
+
+    #[test]
+    fn automatic_resolution_finds_what_a_chip_can_draw_and_stays_there() {
+        let phone = |name, load, ends| Chip {
+            name,
+            frame_rate: 30.0,
+            scales: [0.4, 0.67],
+            load,
+            ends,
+        };
+        let laptop = |name, load, ends| Chip {
+            name,
+            frame_rate: 60.0,
+            scales: [0.5, 1.0],
+            load,
+            ends,
+        };
+        let chips = [
+            phone(
+                "a phone with room",
+                |_, scale| (5.0 + 10.0 * scale * scale, 1.0),
+                [0.67, 0.67],
+            ),
+            laptop(
+                "a laptop with room after a stall while loading",
+                |seconds, scale| {
+                    let work_ms = 2.0 + 6.0 * scale * scale;
+                    (if seconds < 3.0 { 120.0 } else { work_ms }, 1.0)
+                },
+                [1.0, 1.0],
+            ),
+            laptop(
+                "a laptop that fits three quarters",
+                |_, scale| (3.0 + 24.0 * scale * scale, 1.0),
+                [0.65, 0.81],
+            ),
+            laptop(
+                "a load that swings every 20 seconds and fits 0.93 at its peak",
+                |seconds, scale| {
+                    let full_ms = 14.0 + 5.0 * (std::f64::consts::TAU * seconds / 20.0).sin();
+                    (full_ms * (0.2 + 0.8 * scale * scale), 1.0)
+                },
+                [0.8, 1.0],
+            ),
+            phone(
+                "a phone that heat slows to 60 % over ten minutes",
+                |seconds, scale| {
+                    let fastest = 1.0 - 0.4 * (seconds / 600.0).min(1.0);
+                    (6.0 + 45.0 * scale * scale, fastest)
+                },
+                [0.45, 0.61],
+            ),
+            phone(
+                "a phone that cools down after five minutes",
+                |seconds, scale| {
+                    let fastest = if seconds < 300.0 { 0.5 } else { 1.0 };
+                    (6.0 + 45.0 * scale * scale, fastest)
+                },
+                [0.67, 0.67],
+            ),
+        ];
+        let browsers: [(&str, Report); 3] = [
+            ("at once", |finished_ms, _| finished_ms),
+            ("up to 12 ms late", |finished_ms, frame| {
+                finished_ms + f64::from(frame * 7 % 13)
+            }),
+            ("two refreshes at a time", |finished_ms, _| {
+                (finished_ms / (2.0 * SIXTIETH_MS)).ceil() * 2.0 * SIXTIETH_MS
+            }),
+        ];
+        for chip in &chips {
+            for (reported, reported_ms) in browsers {
+                for kept_busy in [None, Some(0.65), Some(0.8), Some(0.9)] {
+                    let (scale, changes) = play(chip, kept_busy, reported_ms);
+                    assert!(
+                        (chip.ends[0]..=chip.ends[1]).contains(&scale) && changes <= 2 * 10,
+                        "{}, reported {reported}, kept busy {kept_busy:?}: \
+                         ends at {scale}, {changes} changes in ten minutes",
+                        chip.name,
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_stop_of_the_page_leaves_the_resolution_alone() {
+        // Frames that keep up average the interval once their reports overlap,
+        // here on a screen slightly slower than 60 Hz.
+        let usual_ms = 17.0;
+        for stop_ms in [60.0, 100.0, 60_000.0] {
+            let mut controller = ResolutionController::new(1.0);
+            for frame in 0..5 * 60 * 60 {
+                let stops = frame % (60 * 60) == 100;
+                let frame_ms = if stops { stop_ms } else { usual_ms };
+                let scale = controller.record_frame(frame_ms, SIXTIETH_MS, [0.5, 1.0]);
+                assert_eq!(scale, 1.0, "a stop of {stop_ms} ms, frame {frame}");
+            }
+        }
     }
 
     #[test]
     fn resolution_follows_a_lowered_maximum_immediately() {
         let mut controller = ResolutionController::new(1.0);
-        assert_eq!(controller.record_frame(1.0, None, 0.6), 0.6);
+        assert_eq!(controller.record_frame(1.0, SIXTIETH_MS, [0.5, 0.6]), 0.6);
     }
 
     #[test]
-    fn uncapped_resolution_targets_sixty_frames_per_second() {
-        let mut capped = ResolutionController::new(1.0);
-        let mut uncapped = ResolutionController::new(1.0);
-        for _ in 0..RESOLUTION_WINDOW_FRAMES {
-            capped.record_frame(20.0, Some(30.0), 1.0);
-            uncapped.record_frame(20.0, None, 1.0);
+    fn the_best_quality_fits_only_after_seconds_of_steady_room() {
+        let mut controller = ResolutionController::new(1.0);
+        record_window(&mut controller, 2.0, 1.0);
+        assert!(!controller.best_quality_fits());
+        record_window(&mut controller, 12.0, 1.0);
+        for _ in 1..SETTLED_WINDOWS {
+            record_window(&mut controller, 2.0, 1.0);
+            assert!(!controller.best_quality_fits());
         }
-        assert_eq!(capped.record_frame(20.0, Some(30.0), 1.0), 1.0);
-        assert!(uncapped.record_frame(20.0, None, 1.0) < 1.0);
+        record_window(&mut controller, 2.0, 1.0);
+        assert!(controller.best_quality_fits());
     }
 
     #[test]
-    fn graphics_settings_default_by_device_and_accept_valid_overrides() {
-        let desktop = GraphicsSettings::from_query("", false);
-        assert_eq!(desktop.render_scale, 1.0);
-        assert_eq!(desktop.frame_rate_cap, None);
-        assert!(!desktop.automatic_resolution);
-        let touch = GraphicsSettings::from_query("?webtransportPort=1", true);
-        assert!(touch.render_scale < 1.0);
-        assert!(touch.frame_rate_cap.is_some());
-        assert!(touch.automatic_resolution);
-        assert!(touch.maximum_pixel_ratio <= desktop.maximum_pixel_ratio);
-
-        assert_eq!(
-            GraphicsSettings::from_query(
-                "?renderScale=0.6&pixelRatio=3&fps=45&autoResolution=1",
-                false
-            ),
-            GraphicsSettings {
-                maximum_pixel_ratio: 3.0,
-                render_scale: 0.6,
-                frame_rate_cap: Some(45.0),
-                automatic_resolution: true,
-                detail: GraphicsQuality::High.detail(),
-                css_scene_scale: None,
-            }
-        );
-        let uncapped = GraphicsSettings::from_query("?fps=0&autoResolution=0", true);
-        assert_eq!(uncapped.frame_rate_cap, None);
-        assert!(!uncapped.automatic_resolution);
-        assert_eq!(
-            GraphicsSettings::from_query("?renderScale=0.1&pixelRatio=0.5", false),
-            GraphicsSettings {
-                maximum_pixel_ratio: 1.0,
-                render_scale: MINIMUM_RENDER_SCALE,
-                css_scene_scale: None,
-                ..desktop
-            }
-        );
-        assert_eq!(
-            GraphicsSettings::from_query("?renderScale=NaN&pixelRatio=x&fps=-5", false),
-            desktop
-        );
-    }
-
-    #[test]
-    fn saved_graphics_and_url_overrides_share_normalization_and_precedence() {
-        let settings = GraphicsSettings::from_sources(
-            "quality=low&fps=30&renderScale=0.8&pixelRatio=1",
-            "?quality=medium&fps=60&renderScale=0.1&pixelRatio=3",
-            false,
-            2.0,
-        );
-        assert_eq!(settings.detail, GraphicsQuality::Medium.detail());
-        assert_eq!(settings.frame_rate_cap, Some(60.0));
-        assert_eq!(settings.render_scale, MINIMUM_RENDER_SCALE);
-        assert_eq!(settings.maximum_pixel_ratio, 3.0);
-        assert_eq!(settings.css_scene_scale, None);
-        let invalid = GraphicsSettings::from_sources(
-            "fps=45&quality=low",
-            "?fps=NaN&quality=unknown",
-            false,
-            1.0,
-        );
-        assert_eq!(invalid.frame_rate_cap, Some(45.0));
-        assert_eq!(invalid.detail, GraphicsQuality::Low.detail());
-    }
-
-    #[test]
-    fn default_scene_size_uses_css_pixels_with_the_existing_upscale_floor() {
-        for (touch, ratio, expected) in [
-            (false, 1.0, 1.0),
-            (false, 1.5, 2.0 / 3.0),
-            (false, 2.0, 0.5),
-            (true, 1.0, 0.75),
-            (true, 2.0, 0.5),
-            (false, 3.0, 0.5),
+    fn a_device_starts_with_its_preset_and_a_players_choice_wins() {
+        for (device, quality) in [
+            (Device::Touch, GraphicsQuality::Low),
+            (Device::Computer, GraphicsQuality::Medium),
+            (Device::FastComputer, GraphicsQuality::High),
         ] {
-            let settings = GraphicsSettings::from_sources("", "", touch, ratio);
-            assert!((settings.render_scale - expected).abs() < 1e-6);
-            assert!(settings.css_scene_scale.is_some());
+            let default = GraphicsSettings::from_sources("", "?webtransportPort=1", device);
+            assert_eq!(default.quality, quality);
+            assert_eq!(default.resolution, Resolution::Automatic);
+            for chosen in GraphicsQuality::ALL {
+                let saved = format!("quality={}", chosen.name());
+                let settings = GraphicsSettings::from_sources(&saved, "", device);
+                assert_eq!(settings.quality, chosen);
+            }
         }
-        let capped = GraphicsSettings::from_sources("pixelRatio=1", "", false, 2.0);
-        assert_eq!(capped.render_scale, 1.0);
-        let explicit = GraphicsSettings::from_sources("renderScale=0.75", "", false, 2.0);
-        assert_eq!(explicit.render_scale, 0.75);
-        assert_eq!(explicit.css_scene_scale, None);
-        let restored = GraphicsSettings::from_sources("", "", false, 2.0);
-        assert_eq!(restored.render_scale, 0.5);
-        assert!(restored.css_scene_scale.is_some());
     }
 
     #[test]
-    fn graphics_quality_defaults_by_device_and_accepts_named_tiers() {
-        assert_eq!(
-            GraphicsSettings::from_query("", false).detail,
-            GraphicsQuality::High.detail()
-        );
-        assert_eq!(
-            GraphicsSettings::from_query("", true).detail,
-            GraphicsQuality::Low.detail()
-        );
-        for (name, quality) in [
-            ("low", GraphicsQuality::Low),
-            ("medium", GraphicsQuality::Medium),
-            ("high", GraphicsQuality::High),
+    fn only_the_player_changes_the_frame_rate() {
+        for (device, usual) in [
+            (Device::Touch, 30.0),
+            (Device::Computer, 60.0),
+            (Device::FastComputer, 60.0),
         ] {
-            assert_eq!(GraphicsQuality::parse(name), Some(quality));
-            assert_eq!(
-                GraphicsSettings::from_query(&format!("?quality={name}"), true).detail,
-                quality.detail()
-            );
-        }
-        assert_eq!(GraphicsQuality::parse("ultra"), None);
-        assert_eq!(
-            GraphicsSettings::from_query("?quality=ultra&quality=", true).detail,
-            GraphicsQuality::Low.detail()
-        );
-    }
-
-    #[test]
-    fn fine_settings_off_every_preset_are_custom() {
-        for quality in GraphicsQuality::ALL {
-            assert_eq!(quality.detail().preset(), Some(quality));
-        }
-        let custom = GraphicsDetail {
-            waves: GraphicsQuality::Low,
-            ..GraphicsQuality::High.detail()
-        };
-        assert_eq!(custom.preset(), None);
-        let detailed = GraphicsDetail {
-            caustics: Caustics::Detailed,
-            ..GraphicsQuality::High.detail()
-        };
-        assert_eq!(detailed.preset(), None);
-    }
-
-    #[test]
-    fn a_saved_tier_becomes_its_preset() {
-        for quality in GraphicsQuality::ALL {
-            let saved = format!("quality={}&fps=30&renderScale=0.8", quality.name());
-            let settings = GraphicsSettings::from_sources(&saved, "", false, 1.0);
-            assert_eq!(settings.detail, quality.detail());
-            assert_eq!(settings.detail.preset(), Some(quality));
-        }
-    }
-
-    #[test]
-    fn fine_settings_override_the_preset_they_follow() {
-        let custom = GraphicsSettings::from_sources("quality=low&waves=medium", "", false, 1.0);
-        assert_eq!(
-            custom.detail,
-            GraphicsDetail {
-                waves: GraphicsQuality::Medium,
-                caustics: Caustics::Off,
+            for quality in ["low", "medium", "high"] {
+                for (chosen, cap) in [
+                    ("", Some(usual)),
+                    ("&fps=30", Some(30.0)),
+                    ("&fps=60", Some(60.0)),
+                    ("&fps=120", None),
+                    ("&fps=0", None),
+                ] {
+                    let saved = format!("quality={quality}{chosen}");
+                    let settings = GraphicsSettings::from_sources(&saved, "", device);
+                    assert_eq!(settings.frame_rate_cap, cap, "{device:?} {saved}");
+                    assert_eq!(settings.adapts_resolution(), cap.is_some(), "{saved}");
+                    if cap.is_none() {
+                        let window = GraphicsSettings {
+                            resolution: Resolution::Window,
+                            ..settings
+                        };
+                        assert_eq!(settings.picture_scale(2.0), window.picture_scale(2.0));
+                    }
+                }
             }
+        }
+    }
+
+    #[test]
+    fn an_address_overrides_saved_settings_where_it_is_readable() {
+        let device = Device::Computer;
+        let overridden = GraphicsSettings::from_sources(
+            "quality=low&fps=30&resolution=auto",
+            "?quality=high&fps=0&resolution=window",
+            device,
         );
-        assert_eq!(custom.detail.preset(), None);
-        let url_preset = GraphicsSettings::from_sources(
-            "waves=low&caustics=detailed",
-            "?quality=medium",
-            false,
-            1.0,
-        );
-        assert_eq!(url_preset.detail, GraphicsQuality::Medium.detail());
-        let detailed = GraphicsSettings::from_sources("caustics=detailed", "", false, 1.0);
-        assert_eq!(detailed.detail.caustics, Caustics::Detailed);
-        let invalid = GraphicsSettings::from_sources(
-            "waves=medium",
-            "?waves=ultra&caustics=bright",
-            false,
-            1.0,
-        );
-        assert_eq!(
-            invalid.detail,
-            GraphicsDetail {
-                waves: GraphicsQuality::Medium,
-                caustics: Caustics::Soft,
+        assert_eq!(overridden.quality, GraphicsQuality::High);
+        assert_eq!(overridden.frame_rate_cap, None);
+        assert_eq!(overridden.resolution, Resolution::Window);
+        for saved in ["", "quality=low&fps=45&resolution=half"] {
+            for invalid in [
+                "?quality=ultra&fps=-5&resolution=0.5",
+                "?quality=&fps=NaN&resolution=",
+                "?fps=inf&resolution=Full",
+            ] {
+                assert_eq!(
+                    GraphicsSettings::from_sources(saved, invalid, device),
+                    GraphicsSettings::from_sources(saved, "", device)
+                );
             }
-        );
+        }
+    }
+
+    #[test]
+    fn a_fixed_resolution_draws_the_pixels_it_names_on_every_screen() {
+        for quality in GraphicsQuality::ALL {
+            for device_pixel_ratio in [0.67_f64, 1.0, 1.25, 1.5, 2.0, 2.625, 3.0, 4.0] {
+                for (resolution, scene_ratio) in [
+                    ("window", device_pixel_ratio.min(1.0)),
+                    ("half", 0.5 * device_pixel_ratio),
+                    ("full", device_pixel_ratio),
+                ] {
+                    let saved = format!("quality={}&resolution={resolution}", quality.name());
+                    let scale = GraphicsSettings::from_sources(&saved, "", Device::Touch)
+                        .picture_scale(device_pixel_ratio);
+                    let drawn = scale.pixel_ratio * f64::from(scale.render_scale);
+                    assert!(
+                        (drawn - scene_ratio).abs() < 1e-6,
+                        "{saved} at {device_pixel_ratio}: {scale:?}"
+                    );
+                    assert!(scale.pixel_ratio <= device_pixel_ratio);
+                    assert!((MINIMUM_RENDER_SCALE..=1.0).contains(&scale.render_scale));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn automatic_resolution_starts_within_its_presets_range() {
+        for quality in GraphicsQuality::ALL {
+            let saved = format!("quality={}", quality.name());
+            let settings = GraphicsSettings::from_sources(&saved, "", Device::Touch);
+            for device_pixel_ratio in [0.67_f64, 1.0, 1.25, 1.5, 2.0, 3.0] {
+                let scale = settings.picture_scale(device_pixel_ratio);
+                let [coarsest, finest] = scale.render_scales;
+                assert!(MINIMUM_RENDER_SCALE <= coarsest && coarsest < finest && finest <= 1.0);
+                assert!((coarsest..=finest).contains(&scale.render_scale));
+                assert!(scale.pixel_ratio <= device_pixel_ratio);
+            }
+        }
     }
 }

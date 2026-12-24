@@ -785,7 +785,7 @@ fn a_calm_point_keeps_the_waves_its_tier_resolves() {
                 "--camera-y",
                 "6164.2",
                 "--view-height",
-                "400",
+                "100",
             ],
         );
         // The calm point lies at the view centre.

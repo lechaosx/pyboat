@@ -60,7 +60,7 @@
         <section id="sail"></section>
         <section id="look">
           <h2>Look</h2>
-          <div id="quality" class="segments" role="group" aria-label="Visual detail"><button type="button" value="low">Low</button><button type="button" value="medium">Medium</button><button type="button" value="high">High</button></div>
+          <div id="quality" class="segments" role="group" aria-label="Visual detail"><button type="button" value="low">Performance</button><button type="button" value="medium">Balanced</button><button type="button" value="high">Quality</button></div>
           <div class="actions"><button id="keep-look" type="button">Keep this look as A</button></div>
           <div id="looks" class="segments" role="group" aria-label="Look shown" hidden><button type="button" value="a">A</button><button type="button" value="b">B</button></div>
           <p id="look-hint" class="hint">Then change anything and flip between the two on the same water.</p>
@@ -72,9 +72,8 @@
             <div>
               <div class="field"><label for="waves">Waves</label><select id="waves"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></div>
               <div class="field"><label for="caustics">Caustics</label><select id="caustics"><option value="off">Off</option><option value="soft">Soft</option><option value="detailed">Detailed</option></select></div>
-              <div class="field"><label for="render-scale">Resolution</label><select id="render-scale"><option value="0.5">50% of output</option><option value="0.75">75% of output</option><option value="1">100% of output</option></select></div>
-              <div class="field"><label for="fps">Frame limit</label><select id="fps"><option value="30">30 FPS</option><option value="60">60 FPS</option><option value="120">120 FPS</option><option value="0">Unlimited</option></select></div>
-              <label class="check"><input id="auto-resolution" type="checkbox" />Lower resolution when slow</label>
+              <div class="field"><label for="resolution">Resolution</label><select id="resolution"><option value="auto">Automatic</option><option value="half">Half</option><option value="full">Full</option></select></div>
+              <div class="field"><label for="fps">Frame rate</label><select id="fps"><option value="30">30 FPS</option><option value="60">60 FPS</option><option value="0">Screen</option></select></div>
             </div>
           </details>
           <details>

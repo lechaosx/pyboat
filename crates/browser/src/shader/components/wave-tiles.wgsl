@@ -38,7 +38,7 @@ fn wave_tile_texel(
 // blend of copies of a Gaussian field is a Gaussian field of its spectrum.
 // A tile longer than twice the view's diagonal never shows a wave twice, so
 // it is read once, and the blend takes over, by `blend.x`, as the tile
-// shortens to one diagonal.
+// shortens to one diagonal. `blend.z` fades the layer in and out of a zoom.
 fn wave_tile_slope(layer: u32, slot: u32, offset_m: vec2<f32>) -> vec2<f32> {
     let tiles = wave_tiles.layers[layer];
     let lattice = 2.0 * offset_m / tiles.tile.x;
@@ -70,7 +70,7 @@ fn wave_tile_slope(layer: u32, slot: u32, offset_m: vec2<f32>) -> vec2<f32> {
         ).xy;
     }
     if tiling <= 0.0 && !forced_blend {
-        return blended;
+        return tiles.blend.z * blended;
     }
     let slope = weights.x * wave_tile_texel(
             slot,
@@ -97,7 +97,8 @@ fn wave_tile_slope(layer: u32, slot: u32, offset_m: vec2<f32>) -> vec2<f32> {
             texture_scale,
         );
     blended += tiling * slope * inverseSqrt(dot(weights, weights));
-    return blended * inverseSqrt((1.0 - tiling) * (1.0 - tiling) + tiling * tiling);
+    return tiles.blend.z * blended
+        * inverseSqrt((1.0 - tiling) * (1.0 - tiling) + tiling * tiling);
 }
 
 fn wave_tile_octaves() -> vec4<f32> {
