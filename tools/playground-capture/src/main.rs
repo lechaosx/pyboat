@@ -695,7 +695,7 @@ impl CaptureFields {
     }
 
     /// Bakes the texels `baked_surface` schedules; timestamps, when requested,
-    /// go to query indices 10 and 11.
+    /// go to query indices 8 and 9.
     fn encode_baked_surface(
         &self,
         queue: &wgpu::Queue,
@@ -713,14 +713,14 @@ impl CaptureFields {
             baked_surface,
             timestamps.map(|query_set| wgpu::ComputePassTimestampWrites {
                 query_set,
-                beginning_of_pass_write_index: Some(10),
-                end_of_pass_write_index: Some(11),
+                beginning_of_pass_write_index: Some(8),
+                end_of_pass_write_index: Some(9),
             }),
         );
     }
 
     /// Evaluates the texels `terrain_cache` schedules; timestamps, when
-    /// requested, go to query indices 8 and 9.
+    /// requested, go to query indices 6 and 7.
     fn encode_terrain_cache(
         &self,
         queue: &wgpu::Queue,
@@ -736,8 +736,8 @@ impl CaptureFields {
             terrain_cache,
             timestamps.map(|query_set| wgpu::ComputePassTimestampWrites {
                 query_set,
-                beginning_of_pass_write_index: Some(8),
-                end_of_pass_write_index: Some(9),
+                beginning_of_pass_write_index: Some(6),
+                end_of_pass_write_index: Some(7),
             }),
         );
     }
@@ -2180,8 +2180,8 @@ fn print_help() {
          A range can ask for:\n\
 {}\n\
          playground-capture --bench --output-dir DIR [--baseline DIR] [options]\n\n\
-         Times the production terrain-cache, surface-bake, environment-field, occluder-field,\n\
-         scene, and upscale passes for each built-in scenario in\n\
+         Times the production terrain-cache, surface-bake, environment-field, occluder-field\n\
+         and scene passes for each built-in scenario in\n\
          playground/src/bench-scenarios.json, once as shipped and once with\n\
          EVALUATE_ALL_BRANCHES forcing normally skipped work, a refill of the active terrain\n\
          cache level, and one frame budget of surface bakes every frame. Shipped frames from\n\
@@ -3328,8 +3328,7 @@ fn render_world(
             device,
             queue,
             &mut encoder,
-            &view,
-            vision.as_ref().map(|vision| &vision.luminance_view),
+            vision.is_none().then_some(&view),
             (options.width, options.height),
             &fragment_scene_bind_group,
             unhidden.as_ref().unwrap_or(&surface_height),
@@ -3350,6 +3349,7 @@ fn render_world(
             &mut encoder,
             &state,
             targets,
+            boat.as_ref().and_then(|(sprites, ..)| sprites.picture()),
             &vision_output_view(&texture),
             !visibility_inspection(options),
             None,

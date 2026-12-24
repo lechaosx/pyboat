@@ -14,9 +14,8 @@ pub fn baked_surface_memory_bytes(touch_screen: bool, device_memory_gb: Option<f
     }
 }
 
-/// Lowest scene scale, matching the 2× per-axis upscale EASU is designed for.
-/// The half-scale bench scenarios render images for inspecting shorelines,
-/// shallow hazards, and the ice edge at this scale.
+/// Lowest scene scale. The half-scale bench scenarios render images for
+/// inspecting shorelines, shallow hazards, and the ice edge at this scale.
 pub const MINIMUM_RENDER_SCALE: f32 = 0.5;
 
 pub fn scene_render_size(output_width: u32, output_height: u32, render_scale: f32) -> (u32, u32) {

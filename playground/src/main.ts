@@ -42,7 +42,6 @@ import {
   terrain_cache_shader_source,
   terrain_depth_shader_source,
   terrain_cache_texture_size,
-  upscale_shader_source,
   wave_tile_shader_source,
   wave_tile_texture_size,
   playground_boat_shadow_coverage_shader_source,
@@ -561,56 +560,6 @@ const vertices = new Float32Array([
 ]);
 const vertexBuffer = device.createBuffer({ size: vertices.byteLength, usage: 0x20 | 0x08 });
 device.queue.writeBuffer(vertexBuffer, 0, vertices);
-const upscaleShader = device.createShaderModule({ code: upscale_shader_source() });
-type UpscalePipelines = { easu: GPURenderPipeline; rcas: GPURenderPipeline };
-const upscalePipelines = new Map<GPUTextureFormat, UpscalePipelines>();
-type UpscaleTargets = {
-  key: string;
-  textures: GPUTexture[];
-  pipelines: UpscalePipelines;
-  sceneView: GPUTextureView;
-  easuInput: GPUBindGroup;
-  easuOutput: GPUTextureView;
-  rcasInput: GPUBindGroup;
-};
-let upscaleTargets: UpscaleTargets | undefined;
-// Normal vision filters linear eye RGB before the shoulder; inspection keeps
-// its display encoding. Both use non-sRGB texture views.
-function prepareUpscale(sceneWidth: number, sceneHeight: number, vision: boolean): UpscaleTargets {
-  const format: GPUTextureFormat = vision || canvasHdr ? "rgba16float" : formatName;
-  const key = [sceneWidth, sceneHeight, previewCanvas.width, previewCanvas.height, format].join();
-  if (upscaleTargets?.key === key) return upscaleTargets;
-  for (const texture of upscaleTargets?.textures ?? []) texture.destroy();
-  let pipelines = upscalePipelines.get(format);
-  if (!pipelines) {
-    const pipeline = (entryPoint: string) => device.createRenderPipeline({
-      layout: "auto",
-      vertex: { module: upscaleShader, entryPoint: "fullscreen_vertex" },
-      fragment: { module: upscaleShader, entryPoint, targets: [{ format }] },
-      primitive: { topology: "triangle-list" },
-    });
-    pipelines = { easu: pipeline("easu"), rcas: pipeline("rcas") };
-    upscalePipelines.set(format, pipelines);
-  }
-  const texture = (width: number, height: number, viewFormats: GPUTextureFormat[]) =>
-    device.createTexture({ size: [width, height], format, usage: 0x10 | 0x04, viewFormats });
-  const scene = texture(sceneWidth, sceneHeight, vision || canvasHdr ? [] : [sdrViewFormat]);
-  const easuOutput = texture(previewCanvas.width, previewCanvas.height, []);
-  const input = (pipeline: GPURenderPipeline, source: GPUTexture) => device.createBindGroup({
-    layout: pipeline.getBindGroupLayout(0),
-    entries: [{ binding: 0, resource: source.createView() }],
-  });
-  upscaleTargets = {
-    key,
-    textures: [scene, easuOutput],
-    pipelines,
-    sceneView: scene.createView({ format: vision || canvasHdr ? "rgba16float" : sdrViewFormat }),
-    easuInput: input(pipelines.easu, scene),
-    easuOutput: easuOutput.createView(),
-    rcasInput: input(pipelines.rcas, easuOutput),
-  };
-  return upscaleTargets;
-}
 const framePacer = new PlaygroundFramePacer();
 let renderDue = true;
 let lastCompletionAt = 0;
@@ -973,7 +922,6 @@ type TimestampReadback = {
   pending: boolean;
   pipeline?: GPURenderPipeline;
   fields?: boolean;
-  upscaled?: boolean;
   vision?: boolean;
 };
 const timestampReadbacks: TimestampReadback[] = timestampQueriesSupported
@@ -1121,10 +1069,11 @@ function updateUniforms(
   presentationTimeMs: number,
 ): void {
   renderWorldTimeSeconds = worldTimeSeconds;
+  // Only the eye's whole-view pass can show a scene coarser than the canvas.
   sceneSize = playground_scene_render_size(
     previewCanvas.width,
     previewCanvas.height,
-    automaticRenderScale ?? state.renderScale,
+    visionPipelines.has(renderResourcesForFrame().pipeline) ? automaticRenderScale ?? state.renderScale : 1,
   );
   const [worldTick, worldTickFraction] = splitTick(worldTimeSeconds);
   const seed = parsedSeed();
@@ -1249,8 +1198,6 @@ let gpuSamplesInWindow = 0;
 let measuredFieldsGpuMilliseconds: number | undefined;
 let measuredOccludersGpuMilliseconds: number | undefined;
 let measuredSceneGpuMilliseconds: number | undefined;
-let upscaleGpuMillisecondsInWindow = 0;
-let measuredUpscaleGpuMilliseconds = 0;
 let timedPipeline: GPURenderPipeline | undefined;
 let timedUsesFields = false;
 let latestPassTimes: Promise<PassTimes | undefined> = Promise.resolve(undefined);
@@ -1267,7 +1214,6 @@ function updateStatus(now: number, ticks: number): void {
     measuredFieldsGpuMilliseconds = fieldsGpuMillisecondsInWindow / gpuSamplesInWindow;
     measuredOccludersGpuMilliseconds = occludersGpuMillisecondsInWindow / gpuSamplesInWindow;
     measuredSceneGpuMilliseconds = sceneGpuMillisecondsInWindow / gpuSamplesInWindow;
-    measuredUpscaleGpuMilliseconds = upscaleGpuMillisecondsInWindow / gpuSamplesInWindow;
   }
   statisticsStartedAt = now;
   framesInWindow = 0;
@@ -1276,14 +1222,12 @@ function updateStatus(now: number, ticks: number): void {
   fieldsGpuMillisecondsInWindow = 0;
   occludersGpuMillisecondsInWindow = 0;
   sceneGpuMillisecondsInWindow = 0;
-  upscaleGpuMillisecondsInWindow = 0;
   gpuSamplesInWindow = 0;
   const parts: Array<[string, number | undefined]> = timedUsesFields
     ? [
         ["Sea, land and light", measuredSceneGpuMilliseconds],
         ["Shadows", measuredOccludersGpuMilliseconds],
         ["Weather grid", measuredFieldsGpuMilliseconds],
-        ["Sharpening", measuredUpscaleGpuMilliseconds || undefined],
       ]
     : [];
   panel.showCost({
@@ -1402,34 +1346,24 @@ function renderFrame(): Promise<void> {
     measuredFieldsGpuMilliseconds = undefined;
     measuredOccludersGpuMilliseconds = undefined;
     measuredSceneGpuMilliseconds = undefined;
-    measuredUpscaleGpuMilliseconds = 0;
     gpuMillisecondsInWindow = 0;
     fieldsGpuMillisecondsInWindow = 0;
     occludersGpuMillisecondsInWindow = 0;
     sceneGpuMillisecondsInWindow = 0;
-    upscaleGpuMillisecondsInWindow = 0;
-    gpuSamplesInWindow = 0;
+      gpuSamplesInWindow = 0;
   }
   const timestampReadback = timestampQuerySet && timestampResolveBuffer
     ? timestampReadbacks.find((readback) => !readback.pending)
     : undefined;
   const fields = renderResources.fields;
-  // Pass-end query indices: the field passes end at 1 and 2, the scene at 3,
-  // and an upscale after it; the first timed pass also writes its beginning to 0.
+  // Pass-end query indices: the field passes end at 1 and 2, the scene at 3;
+  // the first timed pass also writes its beginning to 0.
   const sceneEnd = fields ? 3 : 1;
   const wholeViewVision = visionPipelines.has(renderResources.pipeline);
   const vision = wholeViewVision ? (visionPass ??= new VisionPass(device, sceneBuffer, adaptingFieldView)) : undefined;
-  if (vision) vision.size([previewCanvas.width, previewCanvas.height], [sceneSize[0]!, sceneSize[1]!]);
+  if (vision) vision.size([sceneSize[0]!, sceneSize[1]!], [previewCanvas.width, previewCanvas.height]);
   else visionPass?.releaseTargets();
-  const upscale = sceneSize[0] !== previewCanvas.width || sceneSize[1] !== previewCanvas.height
-    ? prepareUpscale(sceneSize[0]!, sceneSize[1]!, wholeViewVision)
-    : undefined;
-  if (!upscale && upscaleTargets) {
-    for (const texture of upscaleTargets.textures) texture.destroy();
-    upscaleTargets = undefined;
-  }
-  const upscaleEnd = upscale ? sceneEnd + 1 : sceneEnd;
-  const lastEnd = vision ? upscaleEnd + 1 : upscaleEnd;
+  const lastEnd = vision ? sceneEnd + 1 : sceneEnd;
   if (terrainCachePass) {
     if (terrainCacheWorkgroups > 0) {
       device.queue.writeBuffer(terrainCacheFillBuffer, 0, terrainCacheFill);
@@ -1575,7 +1509,7 @@ function renderFrame(): Promise<void> {
   if (writesSurface && !vision) {
     unreadLuminance ??= device.createTexture({ size: [sceneSize[0]!, sceneSize[1]!], format: "rg16float", usage: 0x10 });
   }
-  const colorView = upscale?.sceneView ?? vision?.colorView ?? canvasTexture.createView({ format: canvasHdr ? "rgba16float" : sdrViewFormat });
+  const colorView = vision?.colorView ?? canvasTexture.createView({ format: canvasHdr ? "rgba16float" : sdrViewFormat });
   const renderPassDescriptor: GPURenderPassDescriptor = {
     colorAttachments: [{
       view: colorView,
@@ -1584,7 +1518,7 @@ function renderFrame(): Promise<void> {
       storeOp: "store",
     }, ...(writesSurface ? [
       { view: boatSurfaceView!, clearValue: { r: -65504, g: 0, b: 0, a: 0 }, loadOp: "clear" as GPULoadOp, storeOp: "store" as GPUStoreOp },
-      { view: vision?.sceneLuminanceView ?? unreadLuminance!.createView(), loadOp: "clear" as GPULoadOp, storeOp: "store" as GPUStoreOp },
+      { view: vision?.luminanceView ?? unreadLuminance!.createView(), loadOp: "clear" as GPULoadOp, storeOp: "store" as GPUStoreOp },
     ] : [])],
   };
   if (timestampReadback) {
@@ -1601,32 +1535,14 @@ function renderFrame(): Promise<void> {
   }
   drawScene(pass, renderResources.pipeline, false);
   pass.end();
-  if (upscale) {
-    for (const [pipeline, input, view] of [
-      [upscale.pipelines.easu, upscale.easuInput, upscale.easuOutput],
-      [upscale.pipelines.rcas, upscale.rcasInput, vision?.colorView ?? canvasTexture.createView()],
-    ] as const) {
-      const upscalePass = encoder.beginRenderPass({
-        colorAttachments: [{ view, loadOp: "clear", storeOp: "store" }],
-        ...(timestampReadback && pipeline === upscale.pipelines.rcas
-          ? { timestampWrites: { querySet: timestampQuerySet!, endOfPassWriteIndex: upscaleEnd } }
-          : {}),
-      });
-      upscalePass.setPipeline(pipeline);
-      upscalePass.setBindGroup(0, input);
-      upscalePass.draw(3);
-      upscalePass.end();
-    }
-  }
-  if (upscale) vision?.upscaleLuminance(encoder);
   if (drivingBoat.driver && state.diagnostic === "scene" && writesSurface) {
     boatPass ??= new BoatPass(device, sceneBuffer, adaptingFieldView, environmentFieldView, occluderFieldView, occluderFieldSampler);
-    const target = vision?.colorView ?? canvasTexture.createView({ format: canvasHdr ? "rgba16float" : sdrViewFormat });
-    boatPass.encode(encoder, target, vision ? "rgba16float" : canvasHdr ? "rgba16float" : sdrViewFormat, vision?.luminanceView, boatSurfaceView!, [previewCanvas.width, previewCanvas.height], { x: renderedCameraX, y: renderedCameraY, height: viewHeightM(), cameraHeight: state.cameraHeightM, outputWidth: previewCanvas.width, outputHeight: previewCanvas.height, sceneHeight: sceneSize[1]!, time: state.worldTimeSeconds });
+    const target = vision ? undefined : canvasTexture.createView({ format: canvasHdr ? "rgba16float" : sdrViewFormat });
+    boatPass.encode(encoder, target, vision ? "rgba16float" : canvasHdr ? "rgba16float" : sdrViewFormat, boatSurfaceView!, [previewCanvas.width, previewCanvas.height], { x: renderedCameraX, y: renderedCameraY, height: viewHeightM(), cameraHeight: state.cameraHeightM, outputWidth: previewCanvas.width, outputHeight: previewCanvas.height, sceneHeight: sceneSize[1]!, time: state.worldTimeSeconds });
   } else {
     boatPass?.releaseTargets();
   }
-  vision?.encode(encoder, canvasTexture.createView(), canvasHdr ? "rgba16float" : formatName, timestampReadback ? { querySet: timestampQuerySet!, endOfPassWriteIndex: lastEnd } : undefined);
+  vision?.encode(encoder, boatPass?.picture, canvasTexture.createView(), canvasHdr ? "rgba16float" : formatName, timestampReadback ? { querySet: timestampQuerySet!, endOfPassWriteIndex: lastEnd } : undefined);
   if (timestampReadback) {
     const timestampBytes = (lastEnd + 1) * 8;
     encoder.resolveQuerySet(timestampQuerySet!, 0, lastEnd + 1, timestampResolveBuffer!, 0);
@@ -1640,7 +1556,6 @@ function renderFrame(): Promise<void> {
     timestampReadback.pending = true;
     timestampReadback.pipeline = renderResources.pipeline;
     timestampReadback.fields = Boolean(fields);
-    timestampReadback.upscaled = Boolean(upscale);
     timestampReadback.vision = Boolean(vision);
   }
   device.queue.submit([encoder.finish()]);
@@ -1653,8 +1568,7 @@ function renderFrame(): Promise<void> {
       const timestamps = new BigUint64Array(timestampReadback.buffer.getMappedRange());
       const withFields = Boolean(timestampReadback.fields);
       const sceneEnd = withFields ? 3 : 1;
-      const upscaleEnd = timestampReadback.upscaled ? sceneEnd + 1 : sceneEnd;
-      const lastEnd = timestampReadback.vision ? upscaleEnd + 1 : upscaleEnd;
+      const lastEnd = timestampReadback.vision ? sceneEnd + 1 : sceneEnd;
       const startedAt = timestamps[0]!;
       const finishedAt = timestamps[lastEnd]!;
       const milliseconds = (begin: number, end: number): number =>
@@ -1664,8 +1578,7 @@ function renderFrame(): Promise<void> {
         ? {
           fieldsMs: milliseconds(0, 1),
           occludersMs: milliseconds(1, 2),
-          sceneMs: milliseconds(2, 3) + milliseconds(upscaleEnd, lastEnd),
-          ...(timestampReadback.upscaled ? { upscaleMs: milliseconds(3, 4) } : {}),
+          sceneMs: milliseconds(2, lastEnd),
           totalMs: milliseconds(0, lastEnd),
         }
         : undefined;
@@ -1675,8 +1588,7 @@ function renderFrame(): Promise<void> {
           fieldsGpuMillisecondsInWindow += milliseconds(0, 1);
           occludersGpuMillisecondsInWindow += milliseconds(1, 2);
         }
-        sceneGpuMillisecondsInWindow += milliseconds(sceneEnd - 1, sceneEnd) + milliseconds(upscaleEnd, lastEnd);
-        upscaleGpuMillisecondsInWindow += milliseconds(sceneEnd, upscaleEnd);
+        sceneGpuMillisecondsInWindow += milliseconds(sceneEnd - 1, lastEnd);
         gpuSamplesInWindow += 1;
       }
       timestampReadback.buffer.unmap();
@@ -2073,7 +1985,6 @@ async function runBench(settings: NonNullable<typeof bench>): Promise<void> {
     fieldsMs: passes?.fieldsMs,
     occludersMs: passes?.occludersMs,
     sceneMs: passes?.sceneMs,
-    upscaleMs: passes?.upscaleMs,
     nsPerPixel,
   })));
   const output = document.createElement("pre");
@@ -2085,7 +1996,7 @@ async function runBench(settings: NonNullable<typeof bench>): Promise<void> {
       `${(passes?.totalMs ?? submittedToDoneMs).toFixed(1).padStart(7)} ms`,
       `${nsPerPixel.toFixed(0).padStart(5)} ns/px`,
       passes
-        ? `(${passes.fieldsMs.toFixed(1)} fields + ${passes.occludersMs.toFixed(1)} occluders + ${passes.sceneMs.toFixed(1)} scene${passes.upscaleMs === undefined ? "" : ` + ${passes.upscaleMs.toFixed(1)} upscale`})`
+        ? `(${passes.fieldsMs.toFixed(1)} fields + ${passes.occludersMs.toFixed(1)} occluders + ${passes.sceneMs.toFixed(1)} scene)`
         : `submit to completion`,
     ].join(" ")),
   ].join("\n");

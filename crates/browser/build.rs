@@ -149,7 +149,7 @@ fn main() {
     );
     write_shader(
         &read_component("src/shader/boat-composite.wgsl"),
-        &["vertex", "fragment", "fragment_vision"],
+        &["vertex", "fragment"],
         "boat-composite.wgsl",
     );
     write_shader(
@@ -172,12 +172,7 @@ fn main() {
             "src/shader/components/adapting-field.wgsl",
             "src/shader/vision.wgsl",
         ]),
-        &[
-            "vision_vertex",
-            "vision_downsample",
-            "vision_upscale_luminance",
-            "vision_finish",
-        ],
+        &["vision_vertex", "vision_downsample", "vision_finish"],
         "vision.wgsl",
     );
     let environment_fields = compose(&[
@@ -271,26 +266,6 @@ fn main() {
         ],
         "wave-tiles.wgsl",
     );
-    let upscale = read_component("src/shader/upscale.wgsl");
-    write_shader(
-        &upscale,
-        &["fullscreen_vertex", "easu", "rcas"],
-        "upscale.wgsl",
-    );
-    // The served shader must carry the source's licence notice, which naga drops
-    // with every other comment.
-    let licence: String = upscale
-        .lines()
-        .take_while(|line| line.starts_with("//"))
-        .map(|line| format!("{line}\n"))
-        .collect();
-    assert!(
-        licence.contains("Copyright"),
-        "upscale.wgsl must start with its licence"
-    );
-    let upscale_output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("upscale.wgsl");
-    let upscale_shader = fs::read_to_string(&upscale_output).unwrap();
-    fs::write(upscale_output, format!("{licence}\n{upscale_shader}")).unwrap();
     let playground_interface = read_component("src/shader/playground-interface.wgsl");
     let startup = read_components(&[
         "src/shader/components/scene-state.wgsl",

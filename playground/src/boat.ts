@@ -18,6 +18,13 @@ export const lanternLayoutEntries: GPUBindGroupLayoutEntry[] = [
   { binding: 20, visibility: 2, sampler: { type: "comparison" } },
 ];
 
+/** The boats' light by coverage, the window it covers and its luminance. */
+export const boatPictureEntries: GPUBindGroupLayoutEntry[] = [
+  { binding: 0, visibility: 2, texture: { sampleType: "float" } },
+  { binding: 1, visibility: 2, buffer: { type: "uniform" } },
+  { binding: 2, visibility: 2, texture: { sampleType: "float" } },
+];
+
 export type BoatWorld = { width: number; height: number; seed: bigint; tick: bigint };
 export type BoatView = { x: number; y: number; height: number; cameraHeight: number; outputWidth: number; outputHeight: number; sceneHeight: number; time: number };
 
@@ -375,11 +382,7 @@ export class BoatPass {
       { binding: 3, visibility: 2, texture: { sampleType: "depth", multisampled: true } },
     ] });
     this.bounds = device.createBuffer({ size: 32, usage: 0x40 | 0x08 });
-    this.compositeLayout = device.createBindGroupLayout({ entries: [
-      { binding: 0, visibility: 2, texture: { sampleType: "unfilterable-float" } },
-      { binding: 1, visibility: 2, buffer: { type: "uniform" } },
-      { binding: 2, visibility: 2, texture: { sampleType: "unfilterable-float" } },
-    ] });
+    this.compositeLayout = device.createBindGroupLayout({ entries: boatPictureEntries });
     this.compositeShader = device.createShaderModule({ code: playground_boat_composite_shader_source() });
     this.shadowFrame = device.createBuffer({ size: 176, usage: 0x40 | 0x08 });
     this.shadowProjections = device.createBuffer({ size: (2 + 6) * 256, usage: 0x40 | 0x08 });
@@ -469,10 +472,10 @@ export class BoatPass {
     const composite = this.device.createRenderPipeline({
       layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.compositeLayout] }),
       vertex: { module: this.compositeShader, entryPoint: "vertex" },
-      fragment: { module: this.compositeShader, entryPoint: vision ? "fragment_vision" : "fragment", targets: [format, ...(vision ? ["rg16float" as GPUTextureFormat] : [])].map((format) => ({ format, blend: {
+      fragment: { module: this.compositeShader, entryPoint: "fragment", targets: [{ format, blend: {
         color: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
         alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
-      } })) },
+      } }] },
     });
     result = [pipeline(false, false), pipeline(true, true), pipeline(true, false), composite];
     this.pipelines.set(key, result); return result;
@@ -609,8 +612,11 @@ export class BoatPass {
     }
     pass.end();
   }
-  encode(encoder: GPUCommandEncoder, target: GPUTextureView, format: GPUTextureFormat, luminance: GPUTextureView | undefined, surface: GPUTextureView, size: [number, number], view: BoatView): void {
-    const vision = Boolean(luminance);
+  /** The boats the last `encode` drew, for `VisionPass.encode`. */
+  get picture(): GPUBindGroup | undefined { return this.targets?.composite; }
+  /** Draws the boats over `target`, or without one only into `picture`. */
+  encode(encoder: GPUCommandEncoder, target: GPUTextureView | undefined, format: GPUTextureFormat, surface: GPUTextureView, size: [number, number], view: BoatView): void {
+    const vision = !target;
     const vertices = this.vertices; const batches = this.batches;
     let left = size[0]; let top = size[1]; let right = 0; let bottom = 0;
     const mesh = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength);
@@ -678,7 +684,8 @@ export class BoatPass {
       if (sail) { pass.end(); pass = undefined; }
     }
     pass?.end();
-    const composite = encoder.beginRenderPass({ colorAttachments: [{ view: target, loadOp: "load", storeOp: "store" }, ...(luminance ? [{ view: luminance, loadOp: "load" as GPULoadOp, storeOp: "store" as GPUStoreOp }] : [])] });
+    if (!target) return;
+    const composite = encoder.beginRenderPass({ colorAttachments: [{ view: target, loadOp: "load", storeOp: "store" }] });
     composite.setScissorRect(left, top, required[0], required[1]); composite.setPipeline(pipelines[3]); composite.setBindGroup(0, t.composite); composite.draw(3); composite.end();
   }
 }

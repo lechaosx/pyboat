@@ -15,9 +15,9 @@ use browser::{
     AdaptingField, BAKED_SURFACE_LEVELS, BakedSurface, BakedSurfaceFrame, BakedSurfaceSizes,
     BedLightMap, BoatScene, BoatSprites, ClothPose, FieldGrids, GraphicsQuality,
     MINIMUM_RENDER_SCALE, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, ScenePicture, TerrainCache,
-    TerrainCacheFrame, TerrainDepth, UpscaleTargets, Upscaler, VISION_COLOR_FORMAT,
-    VISION_LUMINANCE_FORMAT, VisionPass, VisionTargets, WaveTiles, baked_surface_sizes,
-    scene_render_size, surface_height_texture, visual_pixel_footprint_m,
+    TerrainCacheFrame, TerrainDepth, VISION_COLOR_FORMAT, VISION_LUMINANCE_FORMAT, VisionPass,
+    VisionTargets, WaveTiles, baked_surface_sizes, scene_render_size, surface_height_texture,
+    visual_pixel_footprint_m,
 };
 
 use super::{
@@ -36,10 +36,10 @@ const VISIBLE_DIFFERENCE_LEVELS: u8 = 2;
 const DIFF_IMAGE_GAIN: u8 = 16;
 const CONTACT_SHEET_COLUMNS: usize = 3;
 const CONTACT_SHEET_TILE_WIDTH: u32 = 480;
-/// Environment field, occluder field, scene, upscale, terrain cache, and baked
-/// surface begin/end pairs. The scene's pair spans the terrain depth and the
+/// Environment field, occluder field, scene, terrain cache, and baked surface
+/// begin/end pairs. The scene's pair spans the terrain depth and the
 /// adapting field before it.
-const TIMESTAMP_COUNT: u32 = 12;
+const TIMESTAMP_COUNT: u32 = 10;
 /// More frames than a cold start takes to settle at the bench's sizes.
 const MAXIMUM_COLD_START_FRAMES: u32 = 64;
 /// GPU clocks drop while the bench reads back and encodes images, then take a
@@ -253,8 +253,6 @@ struct ModeReport {
     #[serde(default)]
     occluders: Option<Timing>,
     scene: Option<Timing>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    upscale: Option<Timing>,
     #[serde(default)]
     terrain_cache: Option<Timing>,
     #[serde(default)]
@@ -302,8 +300,6 @@ struct SequenceReport {
     fields: Option<SequenceTiming>,
     occluders: Option<SequenceTiming>,
     scene: Option<SequenceTiming>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    upscale: Option<SequenceTiming>,
     terrain_cache: Option<SequenceTiming>,
     baked_surface: Option<SequenceTiming>,
     total: SequenceTiming,
@@ -750,15 +746,13 @@ impl ModeRenderer {
             },
             |pass| draw_scene(pass, ScenePicture::AdaptingField),
         );
-        let scene_size = bindings
-            .upscale
-            .map_or(output_size, |upscale| upscale.scene_size);
+        let scene_size = bindings.scene_size;
         let mut vision_targets = self.vision_targets.borrow_mut();
         if vision_targets.as_ref().is_none_or(|targets| {
-            targets.output_size != output_size || targets.scene_size != scene_size
+            (targets.scene_size, targets.output_size) != (scene_size, output_size)
         }) {
             *vision_targets = None;
-            *vision_targets = Some(self.vision.targets(&self.device, output_size, scene_size));
+            *vision_targets = Some(self.vision.targets(&self.device, scene_size, output_size));
         }
         let vision_targets = vision_targets.as_ref().unwrap();
         let vision_state = self.vision.state_bind_group(
@@ -771,9 +765,7 @@ impl ModeRenderer {
             label: Some("bench scene pass"),
             color_attachments: &[
                 Some(wgpu::RenderPassColorAttachment {
-                    view: bindings
-                        .upscale
-                        .map_or(&vision_targets.color_view, |upscale| &upscale.scene_view),
+                    view: &vision_targets.color_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -791,7 +783,7 @@ impl ModeRenderer {
                     },
                 }),
                 Some(wgpu::RenderPassColorAttachment {
-                    view: &vision_targets.scene_luminance_view,
+                    view: &vision_targets.luminance_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -807,23 +799,12 @@ impl ModeRenderer {
         });
         draw_scene(&mut pass, ScenePicture::View);
         drop(pass);
-        if let Some(upscale) = bindings.upscale {
-            bindings.upscaler.encode(
-                encoder,
-                upscale,
-                &vision_targets.color_view,
-                timestamps.map(|query_set| (query_set, 6, 7)),
-            );
-            self.vision
-                .upscale_luminance(encoder, &vision_state, vision_targets);
-        }
         if let Some(boats) = boats.as_deref_mut() {
             boats.sprites.encode(
                 &self.device,
                 queue,
                 encoder,
-                &vision_targets.color_view,
-                Some(&vision_targets.luminance_view),
+                None,
                 output_size,
                 &bindings.fields.scene,
                 bindings.surface_height,
@@ -842,6 +823,7 @@ impl ModeRenderer {
             encoder,
             &vision_state,
             vision_targets,
+            boats.as_ref().and_then(|boats| boats.sprites.picture()),
             &output_view,
             true,
             timestamps.map(|queries| (queries, None, 5)),
@@ -952,8 +934,7 @@ struct FrameBindings<'a> {
     bed_light: &'a BedLightMap,
     unused: &'a wgpu::BindGroup,
     vertices: &'a wgpu::Buffer,
-    upscaler: &'a Upscaler,
-    upscale: Option<&'a UpscaleTargets>,
+    scene_size: (u32, u32),
     surface_height: &'a wgpu::TextureView,
     boats: Option<&'a RefCell<Boats>>,
 }
@@ -972,7 +953,7 @@ struct ScenarioBindings {
     field_grids: FieldGrids,
     terrain_depth: TerrainDepth,
     bed_light: BedLightMap,
-    upscale: Option<UpscaleTargets>,
+    scene_size: (u32, u32),
     surface_height: wgpu::TextureView,
     boats: Option<RefCell<Boats>>,
 }
@@ -983,7 +964,6 @@ impl ScenarioBindings {
         mode: usize,
         unused: &'a wgpu::BindGroup,
         vertices: &'a wgpu::Buffer,
-        upscaler: &'a Upscaler,
     ) -> FrameBindings<'a> {
         FrameBindings {
             scenario_id: &self.id,
@@ -1000,8 +980,7 @@ impl ScenarioBindings {
             bed_light: &self.bed_light,
             unused,
             vertices,
-            upscaler,
-            upscale: self.upscale.as_ref(),
+            scene_size: self.scene_size,
             surface_height: &self.surface_height,
             boats: self.boats.as_ref(),
         }
@@ -1116,7 +1095,6 @@ pub async fn run(options: &BenchOptions) -> Result<(), String> {
         ModeRenderer::new(&device, &scene_layout, &unused_layout, false, &bake_sizes)?,
         ModeRenderer::new(&device, &scene_layout, &unused_layout, true, &bake_sizes)?,
     ];
-    let upscaler = Upscaler::new(&device, VISION_COLOR_FORMAT);
     let timing = if timestamps.is_some() {
         "timestamp-query"
     } else {
@@ -1225,9 +1203,7 @@ pub async fn run(options: &BenchOptions) -> Result<(), String> {
                 terrain_depth,
                 bed_light,
                 options: scenario_options,
-                upscale: (scene_size != output_size).then(|| {
-                    upscaler.targets(&device, scene_size, output_size, VISION_COLOR_FORMAT)
-                }),
+                scene_size,
                 surface_height: surface_height_texture(&device, scene_size)
                     .create_view(&Default::default()),
                 uniforms: buffer,
@@ -1244,7 +1220,7 @@ pub async fn run(options: &BenchOptions) -> Result<(), String> {
                 &device,
                 &queue,
                 renderer,
-                &scene.frame(mode, &unused, &vertices, &upscaler),
+                &scene.frame(mode, &unused, &vertices),
                 timestamps.as_ref(),
                 options,
                 0,
@@ -1256,7 +1232,7 @@ pub async fn run(options: &BenchOptions) -> Result<(), String> {
     let mut thumbnails = Vec::new();
     for (scenario, scene) in scenarios.into_iter().zip(&scene_bind_groups) {
         eprintln!("{}", scenario.id);
-        let shipped_bindings = scene.frame(0, &unused, &vertices, &upscaler);
+        let shipped_bindings = scene.frame(0, &unused, &vertices);
         let shipped = mode_report(
             time_mode(
                 &device,
@@ -1280,7 +1256,7 @@ pub async fn run(options: &BenchOptions) -> Result<(), String> {
             timestamps.as_ref(),
             options,
         )?;
-        let all_branches_bindings = scene.frame(1, &unused, &vertices, &upscaler);
+        let all_branches_bindings = scene.frame(1, &unused, &vertices);
         let all_branches = mode_report(
             time_mode(
                 &device,
@@ -1348,7 +1324,6 @@ pub async fn run(options: &BenchOptions) -> Result<(), String> {
             &scene_layout,
             &unused,
             &vertices,
-            &upscaler,
             &sequence,
             timestamps.as_ref(),
             options,
@@ -1528,8 +1503,8 @@ fn scenario_options(scenario: &Scenario, width: u32, height: u32) -> Result<Opti
 }
 
 /// Pass durations in milliseconds: environment fields, occluder fields, scene,
-/// upscale, first begin to last end, terrain cache, and baked surface.
-type FrameTimes = [Option<f64>; 7];
+/// first begin to last end, terrain cache, and baked surface.
+type FrameTimes = [Option<f64>; 6];
 
 struct TimedFrames {
     frames: Vec<FrameTimes>,
@@ -1568,13 +1543,7 @@ fn time_mode(
             &target,
             timestamps.map(|timestamps| &timestamps.query_set),
         )?;
-        let frame = submit_timed(
-            device,
-            queue,
-            encoder,
-            timestamps,
-            bindings.upscale.is_some(),
-        )?;
+        let frame = submit_timed(device, queue, encoder, timestamps)?;
         let warmup_started = *warmup_started.get_or_insert_with(Instant::now);
         if warmup_frames < options.warmup_iterations
             || (timed_frames > 0 && warmup_started.elapsed() < MINIMUM_TIMED_WARMUP)
@@ -1583,11 +1552,9 @@ fn time_mode(
             continue;
         }
         let complete = if timestamps.is_some() {
-            frame[..3].iter().all(Option::is_some)
-                && frame[3].is_some() == bindings.upscale.is_some()
-                && frame[4..].iter().all(Option::is_some)
+            frame.iter().all(Option::is_some)
         } else {
-            frame[4].is_some()
+            frame[3].is_some()
         };
         if complete {
             timed.frames.push(frame);
@@ -1664,14 +1631,8 @@ fn time_cold_start(
             &target,
             timestamps.map(|timestamps| &timestamps.query_set),
         );
-        let frame = submit_timed(
-            device,
-            queue,
-            encoder,
-            timestamps,
-            bindings.upscale.is_some(),
-        )?;
-        totals.extend(frame[4]);
+        let frame = submit_timed(device, queue, encoder, timestamps)?;
+        totals.extend(frame[3]);
     }
     Ok(totals.first().map(|&first_ms| ColdStart {
         frames: totals.len() as u32,
@@ -1691,21 +1652,17 @@ fn time_sequence(
     scene_layout: &wgpu::BindGroupLayout,
     unused: &wgpu::BindGroup,
     vertices: &wgpu::Buffer,
-    upscaler: &Upscaler,
     sequence: &Sequence,
     timestamps: Option<&TimestampReadback>,
     options: &BenchOptions,
 ) -> Result<(TimedFrames, Vec<f32>), String> {
     let first_view = sequence.view(0);
-    let output_size = (options.width, options.height);
     let scene_size = scene_render_size(
         options.width,
         options.height,
         sequence.render_scale.unwrap_or(1.0),
     );
     let surface_sizes = baked_surface_sizes(scene_size, default_options().bake_memory_bytes);
-    let upscale = (scene_size != output_size)
-        .then(|| upscaler.targets(device, scene_size, output_size, VISION_COLOR_FORMAT));
     let target = capture_texture(device, options.width, options.height);
     let surface_height =
         surface_height_texture(device, scene_size).create_view(&Default::default());
@@ -1764,8 +1721,7 @@ fn time_sequence(
             bed_light: &bed_light,
             unused,
             vertices,
-            upscaler,
-            upscale: upscale.as_ref(),
+            scene_size,
             surface_height: &surface_height,
             boats: None,
         };
@@ -1781,7 +1737,7 @@ fn time_sequence(
             &target,
             timestamps.map(|timestamps| &timestamps.query_set),
         );
-        let times = submit_timed(device, queue, encoder, timestamps, upscale.is_some())?;
+        let times = submit_timed(device, queue, encoder, timestamps)?;
         Ok((
             times,
             cache_frame.has_fills() || surface_frame.has_fills(),
@@ -1812,11 +1768,9 @@ fn time_sequence(
         let (times, _, frame_texels_per_pixel) = frame(&sequence.view(index))?;
         texels_per_pixel.push(frame_texels_per_pixel);
         let complete = if timestamps.is_some() {
-            times[..3].iter().all(Option::is_some)
-                && times[3].is_some() == upscale.is_some()
-                && times[4..].iter().all(Option::is_some)
+            times.iter().all(Option::is_some)
         } else {
-            times[4].is_some()
+            times[3].is_some()
         };
         if complete {
             timed.frames.push(times);
@@ -1833,7 +1787,6 @@ fn submit_timed(
     queue: &wgpu::Queue,
     mut encoder: wgpu::CommandEncoder,
     timestamps: Option<&TimestampReadback>,
-    upscaled: bool,
 ) -> Result<FrameTimes, String> {
     if let Some(timestamps) = timestamps {
         encoder.resolve_query_set(
@@ -1889,18 +1842,16 @@ fn submit_timed(
                     .map(|ticks| ticks as f64 * timestamps.period_ns / 1e6)
             };
             let last = 5;
-            let upscale = milliseconds(6, 7).filter(|_| upscaled);
             [
                 milliseconds(0, 1),
                 milliseconds(2, 3),
-                milliseconds(4, 5).map(|scene| scene - upscale.unwrap_or(0.0)),
-                upscale,
-                milliseconds(8, last),
+                milliseconds(4, last),
+                milliseconds(6, last),
+                milliseconds(6, 7),
                 milliseconds(8, 9),
-                milliseconds(10, 11),
             ]
         }
-        _ => [None, None, None, None, Some(wall_ms), None, None],
+        _ => [None, None, None, Some(wall_ms), None, None],
     };
     Ok(frame)
 }
@@ -1932,14 +1883,13 @@ fn mode_report(timed: TimedFrames, pixels: f64) -> Result<ModeReport, String> {
             min_ms: samples.iter().copied().fold(f64::INFINITY, f64::min),
         })
     };
-    let total = pass(4).ok_or("every timed frame had invalid timestamps")?;
+    let total = pass(3).ok_or("every timed frame had invalid timestamps")?;
     Ok(ModeReport {
         fields: pass(0),
         occluders: pass(1),
         scene: pass(2),
-        upscale: pass(3),
-        terrain_cache: pass(5),
-        baked_surface: pass(6),
+        terrain_cache: pass(4),
+        baked_surface: pass(5),
         total,
         total_ns_per_pixel: total.median_ms * 1e6 / pixels,
         discarded_frames: timed.discarded,
@@ -1971,15 +1921,14 @@ fn sequence_report(
             }
         })
     };
-    let total = pass(4).ok_or("every sequence frame had invalid timestamps")?;
+    let total = pass(3).ok_or("every sequence frame had invalid timestamps")?;
     Ok(SequenceReport {
         sequence,
         fields: pass(0),
         occluders: pass(1),
         scene: pass(2),
-        upscale: pass(3),
-        terrain_cache: pass(5),
-        baked_surface: pass(6),
+        terrain_cache: pass(4),
+        baked_surface: pass(5),
         frames_over_budget: total
             .samples_ms
             .iter()
@@ -2213,7 +2162,7 @@ fn print_summary(report: &BenchReport) {
         sizes.bytes() as f64 / f64::from(1 << 20),
     );
     println!(
-        "{:<28} {:>9} {:>7} {:>7} {:>9} {:>7} {:>7} {:>9} {:>8} {:>10} {:>11} {:>12} {:>15} {:>10} {:>12} {:>9}",
+        "{:<28} {:>9} {:>7} {:>7} {:>9} {:>7} {:>7} {:>9} {:>10} {:>11} {:>12} {:>15} {:>10} {:>12} {:>9}",
         "scenario",
         "total ms",
         "ns/px",
@@ -2222,7 +2171,6 @@ fn print_summary(report: &BenchReport) {
         "cache",
         "bake",
         "scene",
-        "upscale",
         "forced ms",
         "forced bake",
         "forced Δmax",
@@ -2248,7 +2196,7 @@ fn print_summary(report: &BenchReport) {
             |cold| format!("{:.2} ({})", cold.max_ms, cold.frames),
         );
         println!(
-            "{:<28} {:>9.2} {:>7.1} {:>7} {:>9} {:>7} {:>7} {:>9} {:>8} {:>10.2} {:>11} {:>12} {:>15} {:>10} {:>12} {:>9}",
+            "{:<28} {:>9.2} {:>7.1} {:>7} {:>9} {:>7} {:>7} {:>9} {:>10.2} {:>11} {:>12} {:>15} {:>10} {:>12} {:>9}",
             scenario.scenario.id,
             shipped.total.median_ms,
             shipped.total_ns_per_pixel,
@@ -2257,7 +2205,6 @@ fn print_summary(report: &BenchReport) {
             milliseconds(shipped.terrain_cache),
             milliseconds(shipped.baked_surface),
             milliseconds(shipped.scene),
-            milliseconds(shipped.upscale),
             scenario.all_branches.total.median_ms,
             milliseconds(scenario.all_branches.baked_surface),
             scenario.all_branches_image_difference.max,
@@ -2471,7 +2418,7 @@ mod tests {
         TimedFrames {
             frames: samples
                 .iter()
-                .map(|&ms| [Some(ms), None, Some(ms), None, Some(ms), None, None])
+                .map(|&ms| [Some(ms), None, Some(ms), Some(ms), None, None])
                 .collect(),
             discarded: 2,
         }
@@ -2499,7 +2446,6 @@ mod tests {
             assert_eq!(json[pass]["samplesMs"], serde_json::json!(samples));
         }
         assert!(json["occluders"].is_null());
-        assert!(json.get("upscale").is_none());
         assert_eq!(json["framesOverBudget"], 4);
         assert_eq!(json["texelsPerPixelMin"], 0.25);
         assert_eq!(json["texelsPerPixelLast"], 1.2_f32);

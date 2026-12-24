@@ -121,7 +121,7 @@ impl SpriteBatch {
     }
 }
 
-/// Hulls, rigging, sails and windsocks, drawn over a finished view with the
+/// Hulls, rigging, sails and windsocks, drawn at output resolution with the
 /// scene's first bind group.
 pub struct BoatSprites {
     pub shadows: crate::boat_shadows::BoatShadowMaps,
@@ -137,7 +137,8 @@ pub struct BoatSprites {
     targets: Option<BoatTargets>,
     target_buffer: wgpu::Buffer,
     composite_layout: wgpu::BindGroupLayout,
-    composite_pipeline: wgpu::RenderPipeline,
+    /// Only where the boats are drawn over a view, without the eye's pass.
+    composite_pipeline: Option<wgpu::RenderPipeline>,
     format: wgpu::TextureFormat,
     vision: bool,
     vertex_buffer: wgpu::Buffer,
@@ -381,88 +382,46 @@ impl BoatSprites {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let composite_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Boat composite layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
+        let composite_layout = boat_picture_layout(device);
+        let composite_pipeline = (!vision).then(|| {
+            let composite_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Boat composite shader"),
+                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!(concat!(
+                    env!("OUT_DIR"),
+                    "/boat-composite.wgsl"
+                )))),
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("Boat composite"),
+                layout: Some(
+                    &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: None,
+                        bind_group_layouts: &[Some(&composite_layout)],
+                        immediate_size: 0,
+                    }),
+                ),
+                vertex: wgpu::VertexState {
+                    module: &composite_shader,
+                    entry_point: Some("vertex"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-            ],
-        });
-        let composite_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Boat composite shader"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!(concat!(
-                env!("OUT_DIR"),
-                "/boat-composite.wgsl"
-            )))),
-        });
-        let composite_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Boat composite"),
-            layout: Some(
-                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: None,
-                    bind_group_layouts: &[Some(&composite_layout)],
-                    immediate_size: 0,
-                }),
-            ),
-            vertex: wgpu::VertexState {
-                module: &composite_shader,
-                entry_point: Some("vertex"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &composite_shader,
-                entry_point: Some(if vision {
-                    "fragment_vision"
-                } else {
-                    "fragment"
-                }),
-                targets: &[
-                    Some(output_format),
-                    vision.then_some(wgpu::TextureFormat::Rg16Float),
-                ]
-                .map(|format| {
-                    format.map(|format| wgpu::ColorTargetState {
-                        format,
+                fragment: Some(wgpu::FragmentState {
+                    module: &composite_shader,
+                    entry_point: Some("fragment"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: output_format,
                         blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                         write_mask: wgpu::ColorWrites::ALL,
-                    })
+                    })],
+                    compilation_options: Default::default(),
                 }),
-                compilation_options: Default::default(),
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
         });
         Ok(Self {
             shadows: crate::boat_shadows::BoatShadowMaps::new(device),
@@ -647,8 +606,14 @@ impl BoatSprites {
         }
     }
 
-    /// Draws `scenes` over `view`, whose size is `output_size`, for a view
-    /// `view_height_m` tall centred on `camera_m`, behind the surfaces in
+    /// The boats the last `encode` drew, for `VisionPass::encode`.
+    pub fn picture(&self) -> Option<&wgpu::BindGroup> {
+        self.targets.as_ref().map(|targets| &targets.composite)
+    }
+
+    /// Draws `scenes` for a view `view_height_m` tall centred on `camera_m`
+    /// and `output_size` large: over `view`, or without one only into the
+    /// `picture` that the eye's pass takes in. They hide behind the surfaces in
     /// `surface_height`, a `surface_height_texture` the scene pass wrote at
     /// a pixel footprint of `scene_footprint_m`.
     #[allow(clippy::too_many_arguments)]
@@ -657,8 +622,7 @@ impl BoatSprites {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
-        luminance: Option<&wgpu::TextureView>,
+        view: Option<&wgpu::TextureView>,
         output_size: (u32, u32),
         scene_bind_group: &wgpu::BindGroup,
         surface_height: &wgpu::TextureView,
@@ -865,38 +829,62 @@ impl BoatSprites {
                 }
             }
         }
+        let Some(view) = view else {
+            return;
+        };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Boat composite"),
-            color_attachments: &[
-                Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                }),
-                luminance.map(|view| wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                }),
-            ],
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
             multiview_mask: None,
         });
         pass.set_scissor_rect(rect[0], rect[1], rect[2], rect[3]);
-        pass.set_pipeline(&self.composite_pipeline);
+        pass.set_pipeline(self.composite_pipeline.as_ref().unwrap());
         pass.set_bind_group(0, &targets.composite, &[]);
         pass.draw(0..3, 0..1);
     }
+}
+
+/// A window of the output with the boats in it: their light, premultiplied by
+/// its coverage, where the window lies, and their luminance.
+pub fn boat_picture_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let texture = |binding| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    };
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Boat picture"),
+        entries: &[
+            texture(0),
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            texture(2),
+        ],
+    })
 }
 
 impl BoatTargets {

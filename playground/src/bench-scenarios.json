@@ -241,7 +241,7 @@
   },
   {
     "id": "reef-coast-scale-0.67",
-    "exercises": "Reef coast upscaled from two-thirds scene resolution: coastline, reefs and rocky shallows through EASU and RCAS",
+    "exercises": "Reef coast upscaled from two-thirds scene resolution: coastline, reefs and rocky shallows",
     "seed": "0x5eed",
     "cameraM": [-8500, 0],
     "viewHeightM": 240,
