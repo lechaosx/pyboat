@@ -59,6 +59,10 @@ a minute, and until then the page takes you back to it. In a full match you can
 wait for a place and watch the others. While the server is away or runs another
 version, the page keeps trying to connect.
 
+Salvage run is a five-minute game for one player that needs no server: crates and
+barrels drift about, and a boat that passes within two metres of one hauls it
+aboard and grows heavier. The menu pauses it.
+
 Settings open before joining and from the menu during play. Presets set the visual
 detail, and each part of it can be changed on its own. Touch screens start with
 lower detail, a frame-rate cap and a resolution that adapts. Displays with HDR
@@ -69,7 +73,8 @@ The address can override settings at startup: `quality` (`low`, `medium`,
 `high`), `waves` and `material` (the same), `caustics` (`off`, `soft`,
 `detailed`), `renderScale` (share of the output resolution), `pixelRatio` (its
 cap), `fps` (cap, 0 for none) and `autoResolution` (1 lowers the resolution when
-frames run long).
+frames run long). `view` sets how many metres of sea a salvage run shows from top
+to bottom on a 16:9 screen.
 
 ## Working on the code
 

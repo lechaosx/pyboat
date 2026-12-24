@@ -382,6 +382,85 @@ fn shared_simulation_applies_a_distinct_environment_to_each_boat() {
     assert!(simulation.motion(second_boat).velocity_m_s.x < 0.0);
 }
 
+/// A boat turning in wind, water and waves for two seconds.
+fn sailed(set_up: impl Fn(&mut SharedSimulation)) -> BoatMotion {
+    let environment = Environment {
+        true_wind_velocity_m_s: Vector::new(-1.0, 7.0),
+        true_water_velocity_m_s: Vector::new(0.2, -0.1),
+        wave_acceleration_m_s2: Vector::new(0.3, 0.2),
+        ..Environment::default()
+    };
+    let mut simulation = SharedSimulation::new();
+    set_up(&mut simulation);
+    for _ in 0..120 {
+        simulation.advance_controlled_with_environments(
+            &[environment],
+            &[Some(simulation::SurfaceTargets {
+                sheet_target_angle_rad: 0.5,
+                sail_target_angle_rad: Some(-0.5),
+                rudder_target_angle_rad: 0.3,
+            })],
+        );
+    }
+    simulation.motion(0)
+}
+
+#[test]
+fn a_boat_loaded_at_sea_sails_as_one_launched_with_the_load() {
+    let light = reference_parameters();
+    let launched_light = sailed(|simulation| {
+        simulation.add_boat(light, motion());
+    });
+    let launched_laden = sailed(|simulation| {
+        simulation.add_boat(simulation::laden(light, 200.0), motion());
+    });
+    let loaded = sailed(|simulation| {
+        simulation.add_boat(light, motion());
+        simulation.set_load(0, light, 350.0);
+        simulation.set_load(0, light, 200.0);
+    });
+    let emptied = sailed(|simulation| {
+        simulation.add_boat(light, motion());
+        simulation.set_load(0, light, 200.0);
+        simulation.set_load(0, light, 0.0);
+    });
+
+    assert_ne!(launched_laden, launched_light);
+    assert_eq!(loaded, launched_laden);
+    assert_eq!(emptied, launched_light);
+}
+
+#[test]
+fn a_hull_load_pushes_its_own_boat() {
+    let parameters = vacuum_parameters();
+    let mut simulation = SharedSimulation::new();
+    for y_m in [0.0, 50.0] {
+        simulation.add_boat(
+            parameters,
+            BoatMotion {
+                position_m: Vector::new(0.0, y_m),
+                ..motion()
+            },
+        );
+    }
+    let before = simulation.motion(1).velocity_m_s;
+    let force_n = Vector::new(300.0, 0.0);
+    simulation.advance_with_hull_loads(
+        &[Environment::default(); 2],
+        &[None; 2],
+        &[
+            simulation::HullLoad::default(),
+            simulation::HullLoad {
+                force_n,
+                yaw_moment_n_m: 0.0,
+            },
+        ],
+    );
+    let gained = simulation.motion(1).velocity_m_s - before;
+    assert_vector_close(simulation.motion(0).velocity_m_s, before);
+    assert!(gained.x > 0.5 * 300.0 * DT_SECONDS / simulation::total_mass_kg(parameters));
+}
+
 #[test]
 fn lost_bottom_clearance_slows_the_boat_and_exposed_ground_stops_it() {
     fn speed_after_tick(water_depth_m: f64) -> f64 {

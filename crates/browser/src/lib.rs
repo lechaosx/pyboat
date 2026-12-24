@@ -16,6 +16,8 @@ mod baked_surface;
 mod boat_asset;
 mod boat_texture;
 mod camera;
+#[cfg(any(target_arch = "wasm32", feature = "playground"))]
+mod cargo_mesh;
 mod cloth;
 pub use boat_asset::{
     BOAT_IMAGES, BoatSpriteVertex, DrawnBoatPose, HULL_IMAGE, MAST_FITTING_RADIUS_M, RIG_IMAGE,
@@ -34,6 +36,8 @@ mod graphics;
 mod open_water;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 pub use open_water::{OPEN_WATER_LAYOUT_ENTRY, open_water_entry, open_water_view};
+mod salvage;
+pub use salvage::{Flotsam, SalvageRun};
 mod storm;
 pub use storm::{LightningEvent, StormField, lightning_sources};
 #[cfg(any(target_arch = "wasm32", test))]
@@ -67,6 +71,7 @@ use game::{
     OceanWaveForcing, OceanWaveMode, SeaComponents, WorldEnvironment,
     cloud_field_time_coordinates_interpolated, dinghy_parameters, procedural_match_environment,
     procedural_world_environment, procedural_world_environment_interpolated, sailor_targets,
+    salvage::Goods,
 };
 use protocol::{BoatSnapshot, ClientMessage, ServerMessage};
 use rapier2d_f64::glamx::Vec2 as Vector;
@@ -558,6 +563,9 @@ pub struct BoatScene {
     pub wreck: bool,
     /// How long the wreck has been going under; zero afloat.
     pub foundering_seconds: f32,
+    /// How much deeper than empty it lies in the water.
+    pub sinkage_m: f32,
+    pub hold: Vec<Goods>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -997,30 +1005,20 @@ impl MultiplayerClient {
         floating.chain(foundering).collect()
     }
 
-    fn scene_at(&self, camera_m: PhysicsVector, id: &str, mut motion: BoatMotion) -> BoatScene {
-        if let Some(world_geometry) = self.world_geometry {
-            motion.position_m = camera_m
-                + PhysicsVector::from(
-                    world_geometry
-                        .minimum_image_displacement_m((motion.position_m - camera_m).into()),
-                );
-        }
-        let mut scene = boat_scene(dinghy_parameters(), motion);
-        scene.id = Some(id.to_owned());
-        if let Some(match_seed) = self.match_seed {
-            let sample = procedural_world_environment(
+    fn scene_at(&self, camera_m: PhysicsVector, id: &str, motion: BoatMotion) -> BoatScene {
+        let parameters = dinghy_parameters();
+        let mut scene = match self.match_seed {
+            Some(match_seed) => boat_scene_at(
                 self.world_geometry.unwrap_or_default(),
                 match_seed,
                 self.prediction_tick,
-                motion.position_m.as_vec2(),
-            );
-            scene.apparent_wind_velocity_m_s = apparent_flow(
-                sample.environment.true_wind_velocity_m_s,
-                motion.velocity_m_s,
-            )
-            .as_vec2();
-            scene.sea = Some(sample.sea);
-        }
+                camera_m,
+                parameters,
+                motion,
+            ),
+            None => boat_scene(parameters, motion),
+        };
+        scene.id = Some(id.to_owned());
         scene
     }
 
@@ -1385,6 +1383,35 @@ pub fn player_motion_intent(
     }
 }
 
+/// A boat in its wind and sea, on the camera's side of the world's seam.
+fn boat_scene_at(
+    world_geometry: WorldGeometry,
+    match_seed: u64,
+    tick: u64,
+    camera_m: PhysicsVector,
+    parameters: BoatParameters,
+    mut motion: BoatMotion,
+) -> BoatScene {
+    motion.position_m = camera_m
+        + PhysicsVector::from(
+            world_geometry.minimum_image_displacement_m((motion.position_m - camera_m).into()),
+        );
+    let sample = procedural_world_environment(
+        world_geometry,
+        match_seed,
+        tick,
+        motion.position_m.as_vec2(),
+    );
+    let mut scene = boat_scene(parameters, motion);
+    scene.apparent_wind_velocity_m_s = apparent_flow(
+        sample.environment.true_wind_velocity_m_s,
+        motion.velocity_m_s,
+    )
+    .as_vec2();
+    scene.sea = Some(sample.sea);
+    scene
+}
+
 pub fn boat_scene(parameters: BoatParameters, motion: BoatMotion) -> BoatScene {
     let hull_rotation = PhysicsRotation::new(motion.angle_rad);
     let hull_m = hull_outline_m(parameters.hull)
@@ -1419,6 +1446,8 @@ pub fn boat_scene(parameters: BoatParameters, motion: BoatMotion) -> BoatScene {
         recently_damaged: false,
         wreck: false,
         foundering_seconds: 0.0,
+        sinkage_m: 0.0,
+        hold: Vec::new(),
     }
 }
 

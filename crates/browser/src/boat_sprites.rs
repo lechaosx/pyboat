@@ -5,17 +5,19 @@ pub(crate) mod brig_mesh;
 use std::{borrow::Cow, mem};
 
 use bytemuck::{Pod, Zeroable};
+use game::Waterplane;
 use rapier2d_f64::glamx::Vec2 as Vector;
 use simulation::WorldGeometry;
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 
 use crate::boat_asset::{
-    BOAT_HULL_DRAFT_M, BOAT_SHEER_ABOVE_KEEL_M, QUAD_INDICES, SAIL_GRID_VERTEX_COUNT, SAIL_INDICES,
-    indexed_boat_mesh,
+    BOAT_HULL_DRAFT_M, BOAT_SHEER_ABOVE_KEEL_M, COCKPIT_FLOOR_BELOW_SHEER_M, QUAD_INDICES,
+    SAIL_GRID_VERTEX_COUNT, SAIL_INDICES, indexed_boat_mesh,
 };
 
 use crate::{
-    BOAT_IMAGES, BoatScene, ClothPose, FOUNDERING_SECONDS, drawn_boat_pose, hull_sprite_mesh,
+    BOAT_IMAGES, BoatScene, BoatSpriteVertex, ClothPose, FOUNDERING_SECONDS, Flotsam,
+    boat_asset::drawn_hull_pose, cargo_mesh::cargo_mesh, drawn_boat_pose, hull_sprite_mesh,
     sprite_mip_chain, tilted_by_deck, windsock_mesh_with_cloth,
 };
 
@@ -124,6 +126,8 @@ impl SpriteBatch {
 pub struct BoatSprites {
     pub shadows: crate::boat_shadows::BoatShadowMaps,
     wake_tracks: crate::wake::WakeTracks,
+    /// The cargo adrift that `prepare_shadows` draws among the boats.
+    pub flotsam: Vec<Flotsam>,
     prepared: Option<(Vec<Vertex>, Vec<SpriteBatch>)>,
     sprite_pipeline: wgpu::RenderPipeline,
     sail_depth_pipeline: wgpu::RenderPipeline,
@@ -497,6 +501,7 @@ impl BoatSprites {
             composite_layout,
             composite_pipeline,
             format: output_format,
+            flotsam: Vec::new(),
             vision,
             vertex_buffer: vertex_buffer(device, INITIAL_VERTEX_CAPACITY),
             indices: index_buffer(device, 0),
@@ -523,7 +528,7 @@ impl BoatSprites {
         draw_lanterns: bool,
     ) -> bool {
         let mut lights = Vec::new();
-        let (vertices, batches) = sprite_vertices(
+        let (mut vertices, mut batches) = sprite_vertices(
             scenes,
             cloth,
             world_geometry,
@@ -535,6 +540,16 @@ impl BoatSprites {
             scene_footprint_m,
             time_seconds,
             draw_lanterns.then_some(&mut lights),
+        );
+        flotsam_vertices(
+            &self.flotsam,
+            world_geometry,
+            match_seed,
+            camera_m,
+            scene_footprint_m,
+            time_seconds,
+            &mut vertices,
+            &mut batches,
         );
         let conditions = game::world_celestial_conditions(world_geometry, time_seconds, camera_m);
         let directions = game::celestial_directions_at_height(
@@ -1100,6 +1115,7 @@ pub(crate) fn sprite_vertices(
             scene_footprint_m,
         );
         let waterline_m = pose.sheer_m - (BOAT_SHEER_ABOVE_KEEL_M - BOAT_HULL_DRAFT_M);
+        pose.sheer_m -= scene.sinkage_m;
         let foundered = scene.foundering_seconds / FOUNDERING_SECONDS as f32;
         if foundered > 0.0 {
             let ground_m = game::procedural_ground_elevation_m(
@@ -1128,6 +1144,7 @@ pub(crate) fn sprite_vertices(
             .map(|sock| windsock_mesh_with_cloth(sock, time_seconds, cloth))
             .unwrap_or_default();
         let hull = hull_sprite_mesh(scene);
+        let stowed = stowed_mesh(scene, center_m, forward.normalize());
         let (mesh, rigging, _) = indexed_boat_mesh(
             scene,
             time_seconds,
@@ -1182,6 +1199,7 @@ pub(crate) fn sprite_vertices(
             .chain(mesh)
             .chain(sock)
             .chain(fixture)
+            .chain(stowed)
             .enumerate()
         {
             let quads = rigging.contains(&local_index);
@@ -1234,4 +1252,94 @@ pub(crate) fn sprite_vertices(
         }
     }
     (vertices, batches)
+}
+
+/// The hold's pieces in the cockpit, two abreast from the stern.
+/// Compromise: stowed pieces are drawn at 70% of their size, so that a full
+/// hold fits between the thwarts and under the boom.
+fn stowed_mesh(scene: &BoatScene, center_m: Vector, forward: Vector) -> Vec<BoatSpriteVertex> {
+    const SCALE: f32 = 0.7;
+    const PLACES_M: [[f32; 2]; 9] = [
+        [-0.72, 0.27],
+        [-0.72, -0.27],
+        [0.62, 0.24],
+        [0.62, -0.24],
+        [-0.2, 0.3],
+        [-0.2, -0.3],
+        [0.2, 0.29],
+        [0.2, -0.29],
+        [-1.25, 0.0],
+    ];
+    let port = forward.perp();
+    scene
+        .hold
+        .iter()
+        .zip(PLACES_M)
+        .flat_map(|(&goods, [along_m, across_m])| {
+            cargo_mesh(goods, 0.0).into_iter().map(move |mut vertex| {
+                let local_m = SCALE * vertex.position_m + Vector::new(along_m, across_m);
+                vertex.position_m = center_m + forward * local_m.x + port * local_m.y;
+                vertex.height_m = SCALE * vertex.height_m - COCKPIT_FLOOR_BELOW_SHEER_M;
+                vertex
+            })
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn flotsam_vertices(
+    flotsam: &[Flotsam],
+    world_geometry: WorldGeometry,
+    match_seed: u64,
+    camera_m: Vector,
+    footprint_m: f32,
+    time_seconds: f64,
+    vertices: &mut Vec<Vertex>,
+    batches: &mut Vec<SpriteBatch>,
+) {
+    let first = vertices.len() as u32;
+    for piece in flotsam {
+        let [length_m, beam_m, height_m] = piece.goods.size_m();
+        let draft_m = (piece.goods.immersion() * height_m) as f32;
+        let pose = drawn_hull_pose(
+            world_geometry,
+            match_seed,
+            time_seconds,
+            piece.position_m,
+            Waterplane {
+                heading_rad: f64::from(piece.heading_rad),
+                length_m,
+                beam_m,
+            },
+            Some(&piece.sea),
+            footprint_m,
+            draft_m,
+            0.0,
+        );
+        let mut middle_m = piece.position_m - camera_m;
+        middle_m.x -= (middle_m.x / world_geometry.width_m() as f32).round()
+            * world_geometry.width_m() as f32;
+        let along = Vector::from_angle(piece.heading_rad);
+        for sprite in cargo_mesh(piece.goods, draft_m) {
+            let (offset_m, height_m) = tilted_by_deck(
+                along.rotate(sprite.position_m),
+                sprite.height_m,
+                pose.deck_slope,
+            );
+            vertices.push(Vertex {
+                position: (middle_m + offset_m).extend(pose.sheer_m + height_m).into(),
+                color: [sprite.uv[0], sprite.uv[1], -sprite.shade],
+                coverage_or_projected_sheer_m: sprite.opacity,
+                foundering: AFLOAT,
+            });
+        }
+    }
+    if vertices.len() as u32 > first {
+        batches.push(SpriteBatch {
+            image: 1,
+            sail: false,
+            quads: false,
+            vertices: first..vertices.len() as u32,
+        });
+    }
 }

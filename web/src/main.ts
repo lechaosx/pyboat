@@ -19,6 +19,13 @@ const nickname = document.querySelector<HTMLInputElement>("#nickname")!;
 const joinButton = document.querySelector<HTMLButtonElement>("#join")!;
 const captain = document.querySelector<HTMLElement>("#captain")!;
 const leaveButton = document.querySelector<HTMLButtonElement>("#leave")!;
+const salvageOffer = document.querySelector<HTMLElement>("#salvage-offer")!;
+const salvageButton = document.querySelector<HTMLButtonElement>("#salvage")!;
+const runBar = document.querySelector<HTMLElement>("#run")!;
+const runHold = runBar.querySelector<HTMLElement>(".hold")!;
+const runCargo = document.querySelector<HTMLElement>("#run-cargo")!;
+const runTime = document.querySelector<HTMLElement>("#run-time")!;
+const runKilos = document.querySelector<HTMLElement>("#run-kilos")!;
 const copyLinkButton = document.querySelector<HTMLButtonElement>("#copy-link")!;
 const fps = document.querySelector<HTMLElement>("#fps")!;
 const graphicsForm = document.querySelector<HTMLFormElement>("#graphics-form")!;
@@ -107,6 +114,8 @@ function readGamepad(): void {
 // Browsers reveal a gamepad when the player first presses something on it.
 window.addEventListener("gamepadconnected", () => requestAnimationFrame(readGamepad), { once: true });
 
+const kilos = (mass: number): string => `${Math.round(mass)} kg`;
+
 type Input = "keys" | "touch" | "gamepad";
 let lastInput: Input = matchMedia("(pointer: coarse)").matches ? "touch" : "keys";
 window.addEventListener("pointerdown", event => { lastInput = event.pointerType === "touch" ? "touch" : "keys"; });
@@ -168,7 +177,7 @@ if ("pressed" in joinForm.dataset && document.hasFocus()) pressEarly();
 else if (matchMedia("(pointer: fine)").matches) joinButton.focus();
 function showFailure(title: string, message: string, detail: unknown, action = "Reload", act = (): void => location.reload()): void {
   showPanel("home");
-  for (const element of [course, captain, leaveButton, copyLinkButton, watch, steeringHint]) element.hidden = true;
+  for (const element of [course, captain, leaveButton, salvageOffer, copyLinkButton, watch, runBar, steeringHint]) element.hidden = true;
   welcomeTitle.textContent = title; status.textContent = message;
   errorMessage.textContent = String(detail); errorDetails.hidden = false;
   sailWhenReady = false; joinButton.classList.remove("waiting");
@@ -278,7 +287,8 @@ try {
   let fpsStart: { timeMs: number; frames: number } | undefined;
   let nextGraphicsUpdateMs = 0;
   let currentState = "";
-  atSea = () => currentState === "joining" || currentState === "playing";
+  atSea = () => currentState === "joining" || playing() || currentState === "salvaged";
+  const playing = (): boolean => currentState === "playing" || currentState === "salvaging";
   let renderingStopped = false;
   let pageEnded = false;
   let nextRosterMs = 0;
@@ -309,7 +319,7 @@ try {
   window.addEventListener("pagehide", endSession, { once: true });
   if (import.meta.hot) import.meta.hot.dispose(endSession);
   function inputEnabled(): boolean {
-    return currentState === "playing" && !menuButton.hidden && document.hasFocus() && !document.hidden;
+    return playing() && !menuButton.hidden && document.hasFocus() && !document.hidden;
   }
   function setMenu(open: boolean): void {
     clearInput();
@@ -413,8 +423,8 @@ try {
     // After leaving the boat a reload interrupts nothing; after sinking it would
     // hide why the player is no longer sailing.
     if (currentState === "ready" && previous === "leaving") updatePage();
-    if (currentState === "playing") setMenu(false);
-    else if (currentState === "dead" || (trouble && !previousTrouble && !typing && settings.hidden)) setMenu(true);
+    if (playing()) setMenu(false);
+    else if (currentState === "dead" || currentState === "salvaged" || (trouble && !previousTrouble && !typing && settings.hidden)) setMenu(true);
     else {
       clearInput();
       if (currentState === "ready" && previous === "leaving" && !welcome.hidden) joinButton.focus();
@@ -426,6 +436,20 @@ try {
     updatePlayers();
   };
   function showStart(): void {
+    const run = game.salvage_state(), salvaging = currentState === "salvaging", salvaged = currentState === "salvaged";
+    runBar.hidden = !salvaging;
+    salvageOffer.hidden = run !== undefined || currentState === "playing" || currentState === "leaving";
+    if (run && (salvaging || salvaged)) {
+      welcomeTitle.textContent = salvaging ? "Salvage run" : "Time’s up";
+      status.textContent = salvaging ? "The run waits for you." : run[1] ? `You collected ${kilos(run[1])} of cargo in five minutes.` : "You came back with an empty hold.";
+      for (const element of [course, captain, copyLinkButton, errorDetails]) element.hidden = true;
+      joinButton.disabled = false;
+      joinButton.textContent = salvaging ? "Keep sailing" : "Sail again";
+      leaveButton.hidden = false;
+      leaveButton.textContent = "Leave the run";
+      return;
+    }
+    leaveButton.textContent = "Leave boat";
     const playing = currentState === "playing", leaving = currentState === "leaving", dead = currentState === "dead";
     const busy = leaving || currentState === "joining";
     const crowded = currentState === "crowded", full = crowded || trouble === "full";
@@ -487,6 +511,14 @@ try {
   }
   watchPrevious.addEventListener("click", () => watchNeighbor(-1));
   watchNext.addEventListener("click", () => watchNeighbor(1));
+  function startSalvage(): void {
+    clearInput();
+    takeBackPress();
+    game.start_salvage(Math.random(), Number(new URLSearchParams(location.search).get("view")) || 40);
+    updateSession();
+  }
+  salvageButton.addEventListener("click", startSalvage);
+  salvageButton.disabled = false;
   function reconnect(): void {
     game.reconnect();
     updateSession();
@@ -495,7 +527,8 @@ try {
     try {
       clearInput();
       if (trouble === "incompatible") location.reload();
-      else if (currentState === "playing") setMenu(false);
+      else if (playing()) setMenu(false);
+      else if (currentState === "salvaged") startSalvage();
       else if (currentState === "ready" || currentState === "dead") {
         setSailWhenReady(false);
         settleName();
@@ -511,7 +544,7 @@ try {
   leaveButton.addEventListener("click", () => {
     try {
       clearInput();
-      game.leave_boat();
+      if (game.salvage_state()) game.reconnect(); else game.leave_boat();
       updateSession();
     } catch (error) {
       if (error instanceof WebAssembly.RuntimeError) { stopGame(error); return; }
@@ -568,7 +601,7 @@ try {
   }
 
   window.addEventListener("keydown", (event) => {
-    if (event.code === "Escape" && currentState === "playing" && !event.defaultPrevented && !captains.matches(":popover-open")) {
+    if (event.code === "Escape" && playing() && !event.defaultPrevented && !captains.matches(":popover-open")) {
       event.preventDefault();
       if (!event.repeat) setMenu(Boolean(welcome.hidden));
       return;
@@ -622,6 +655,17 @@ try {
     else showFailure("The graphics stopped", "The browser lost the graphics device. Reload to sail again.", error);
   };
 
+  let shownRun = "";
+  function showRun([secondsLeft, cargoKg, buoyancyKg]: Iterable<number>): void {
+    const seconds = Math.ceil(secondsLeft!);
+    if (shownRun === (shownRun = `${seconds} ${cargoKg}`)) return;
+    runTime.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+    runKilos.textContent = kilos(cargoKg!);
+    runCargo.style.width = `${100 * cargoKg! / buoyancyKg!}%`;
+    runHold.ariaValueNow = String(cargoKg);
+    runHold.ariaValueMax = String(buoyancyKg);
+  }
+
   function frame(timeMs: number): void {
     if (pageEnded) return;
     const elapsedSeconds = (timeMs - previousTimeMs) / 1000;
@@ -631,10 +675,12 @@ try {
       const forward = keys.axis("KeyW", "KeyS"), turn = keys.axis("KeyA", "KeyD");
       game.set_player_input(forward, turn, worldX, worldY);
       hintSteering(inputEnabled(), [worldX, worldY, forward, turn].some(Boolean));
-      game.frame(elapsedSeconds);
+      // The run, unlike the match, waits while the menu is open.
+      game.frame(currentState === "salvaging" && menuButton.hidden ? 0 : elapsedSeconds);
       updateSession();
+      if (currentState === "salvaging") showRun(game.salvage_state()!);
       if (currentState in troubles && timeMs >= retryAtMs) reconnect();
-      const connected = ["ready", "crowded", "playing", "dead", "joining", "leaving"].includes(currentState);
+      const connected = ["ready", "crowded", "playing", "dead", "joining", "leaving", "salvaging", "salvaged"].includes(currentState);
       if (sailWhenReady && document.hasFocus() && (currentState === "ready" || currentState === "dead") && !editingName()) submit();
       audio.setActive(connected);
       if (audio.due(timeMs)) audio.update(game.sound_scene(timeMs / 1000, audio.playbackEpoch));

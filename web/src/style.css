@@ -291,6 +291,50 @@ button.primary.waiting, button.primary.waiting:hover {
 .captains button[aria-pressed="true"] {
   color: var(--brass);
 }
+.salvage-offer {
+  display: flex;
+  align-items: center;
+  gap: .9rem;
+  max-width: 30rem;
+  margin-top: 1rem;
+  color: var(--soft);
+  font-size: .85rem;
+  line-height: 1.4;
+  text-shadow: 0 0 2px #061019a6, 0 1px 7px #061019;
+}
+.salvage-offer button {
+  flex: none;
+}
+.run {
+  position: fixed;
+  top: .9rem;
+  left: 50%;
+  width: min(15rem, 45vw);
+  transform: translateX(-50%);
+  font-size: .85rem;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 3px #061019;
+  pointer-events: none;
+}
+.hold {
+  display: flex;
+  height: .5rem;
+  overflow: hidden;
+  border: 1px solid #eee9df99;
+  border-radius: .25rem;
+  background: #08141e80;
+}
+#run-cargo {
+  background: var(--brass);
+}
+.hold span {
+  transition: width .4s;
+}
+.run-labels {
+  display: flex;
+  justify-content: space-between;
+  margin-top: .2rem;
+}
 .steering-hint {
   position: fixed;
   bottom: 11vh;

@@ -43,9 +43,9 @@ use crate::{
     LANDFORM_HORIZON_LAYER, LANDFORM_HORIZON_SHADER, MAX_SERVER_MESSAGE_BYTES, MultiplayerClient,
     OCCLUDER_FIELD_LAYERS, OCCLUDER_FIELD_SHADER, OCCLUDER_FIELD_TEXELS,
     OCCLUDER_FIELD_TEXTURE_LAYERS, OCEAN_WAVE_BAND_ROTATION_ROWS, ResolutionController,
-    SCENE_SHADER, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, ScenePicture, TerrainCache,
-    TerrainCachePass, TerrainDepth, UpscaleTargets, Upscaler, ViewCloudMotion, WAVE_GRID_LAYER,
-    WaveTiles, append_reliable_server_message_chunk, baked_surface_sizes,
+    SCENE_SHADER, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, SalvageRun, ScenePicture,
+    TerrainCache, TerrainCachePass, TerrainDepth, UpscaleTargets, Upscaler, ViewCloudMotion,
+    WAVE_GRID_LAYER, WaveTiles, append_reliable_server_message_chunk, baked_surface_sizes,
     bounded_canvas_dimensions, cloud_noise_time_uniforms, disconnect_and_clear_pending_snapshot,
     field_grids, gameplay_view_height_m, noise_time_uniform, ocean_wave_uniforms,
     queue_latest_snapshot, requeue_failed_viewport, sample_view_cloud_state, scale_bar,
@@ -3145,6 +3145,10 @@ pub struct BrowserGame {
     sound_sampler: crate::sound::SoundSampler,
     boat_key: String,
     last_heard_ms: f64,
+    /// The salvage run played instead of the match, or the one that begins once
+    /// its open-water map is there.
+    salvage: Option<SalvageRun>,
+    salvage_ahead: Option<(game::salvage::Start, u64)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -3269,16 +3273,29 @@ impl BrowserGame {
             sound_sampler: crate::sound::SoundSampler::default(),
             boat_key,
             last_heard_ms: 0.0,
+            salvage: None,
+            salvage_ahead: None,
         })
     }
 
-    /// Builds the match's open-water map over the frames after the server's
-    /// welcome, and tells whether it is there.
+    /// The world that is about to be drawn, once it is known.
+    fn world(&self) -> Option<(WorldGeometry, u64)> {
+        if let Some((start, _)) = self.salvage_ahead {
+            return Some((WorldGeometry::default(), start.match_seed));
+        }
+        if let Some(salvage) = &self.salvage {
+            return Some((salvage.run().world(), salvage.run().start().match_seed));
+        }
+        let client = self.client.borrow();
+        client.world_geometry().zip(client.match_seed())
+    }
+
+    /// Builds the world's open-water map over the frames after it is known, and
+    /// tells whether it is there.
     fn open_water_is_ready(&mut self) -> bool {
         /// Leaves the loading page about 25 frames a second.
         const SLICE_MS: f64 = 30.0;
-        let client = self.client.borrow();
-        let Some(world) = client.world_geometry().zip(client.match_seed()) else {
+        let Some(world) = self.world() else {
             return false;
         };
         if self.open_water_world == Some(world) {
@@ -3309,6 +3326,12 @@ impl BrowserGame {
         // loading, and starts from the newest snapshot.
         if !self.open_water_is_ready() {
             return Ok(());
+        }
+        if let Some((start, luck)) = self.salvage_ahead.take() {
+            self.salvage = Some(SalvageRun::new(start, luck));
+        }
+        if self.salvage.is_some() {
+            return self.salvage_frame(elapsed_seconds);
         }
         let frame_permit = self.renderer.begin_frame(elapsed_seconds);
         {
@@ -3407,6 +3430,56 @@ impl BrowserGame {
         Ok(())
     }
 
+    fn salvage_frame(&mut self, elapsed_seconds: f64) -> Result<(), JsValue> {
+        let frame_permit = self.renderer.begin_frame(elapsed_seconds);
+        let Some(salvage) = &mut self.salvage else {
+            return Ok(());
+        };
+        salvage.advance(elapsed_seconds);
+        let camera_m = salvage.camera_m();
+        self.camera_m = Some(camera_m);
+        self.presented_view_height_m =
+            gameplay_view_height_m(self.renderer.aspect_ratio(), self.reference_view_height_m);
+        let Some(frame_permit) = frame_permit else {
+            return Ok(());
+        };
+        let before = self.renderer.presented_frames;
+        self.renderer.boat_sprites.flotsam = salvage.flotsam();
+        self.renderer.render(
+            frame_permit,
+            &salvage.scenes_at(camera_m),
+            Some(salvage.run().start().match_seed),
+            salvage.run().world(),
+            Some(salvage.render_clock()),
+            camera_m,
+            self.presented_view_height_m,
+        )?;
+        self.world_presented |= self.renderer.presented_frames > before;
+        Ok(())
+    }
+
+    /// Leaves the match for a salvage run, or begins another one. `luck` is any
+    /// number and decides what drifts where.
+    pub fn start_salvage(&mut self, luck: f64, view_height_m: f32) {
+        if self.salvage.is_none() {
+            self.shutdown();
+        }
+        self.reference_view_height_m = view_height_m;
+        self.open_water_build = None;
+        self.salvage_ahead = Some((game::salvage::START, luck.to_bits()));
+    }
+
+    /// The seconds left, and the kilos of cargo aboard and of all that the boat
+    /// can carry.
+    pub fn salvage_state(&self) -> Option<Vec<f64>> {
+        let run = self.salvage.as_ref()?.run();
+        Some(vec![
+            run.seconds_left(),
+            run.boats()[0].cargo_kg(),
+            game::salvage::BUOYANCY_KG,
+        ])
+    }
+
     fn send_inputs(&self, inputs: Vec<protocol::ClientMessage>) -> Result<(), JsValue> {
         for input in inputs {
             let mut pending = self.pending_datagrams.borrow_mut();
@@ -3492,6 +3565,10 @@ impl BrowserGame {
 
     pub fn reconnect(&mut self) -> Result<(), JsValue> {
         self.shutdown();
+        self.salvage = None;
+        self.salvage_ahead = None;
+        self.renderer.boat_sprites.flotsam.clear();
+        self.reference_view_height_m = DEFAULT_VIEW_HEIGHT_M;
         self.client = Rc::new(RefCell::new(MultiplayerClient::new()));
         self.pending_snapshot = Rc::new(RefCell::new(None));
         self.connection_status = Rc::new(Cell::new(ConnectionStatus::Connecting));
@@ -3543,6 +3620,13 @@ impl BrowserGame {
     }
 
     pub fn session_state(&self) -> String {
+        if self.salvage_ahead.is_some() {
+            return "loading".into();
+        }
+        if let Some(salvage) = &self.salvage {
+            let over = salvage.run().over();
+            return if over { "salvaged" } else { "salvaging" }.into();
+        }
         match self.connection_status.get() {
             ConnectionStatus::Connecting => "connecting",
             ConnectionStatus::Unreachable => "unreachable",
@@ -3677,6 +3761,9 @@ impl BrowserGame {
         world_x: f32,
         world_y: f32,
     ) {
+        if let Some(salvage) = &mut self.salvage {
+            salvage.set_player_input(keyboard_forward, keyboard_turn, world_x, world_y);
+        }
         self.client.borrow_mut().set_player_input(
             keyboard_forward,
             keyboard_turn,
@@ -3686,7 +3773,10 @@ impl BrowserGame {
     }
 
     pub fn rudder_angle_rad(&self) -> f64 {
-        self.client.borrow().rudder_angle_rad().unwrap_or(0.0)
+        match &self.salvage {
+            Some(salvage) => salvage.rudder_angle_rad(),
+            None => self.client.borrow().rudder_angle_rad().unwrap_or(0.0),
+        }
     }
 }
 

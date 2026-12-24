@@ -28,6 +28,10 @@
             <button id="leave" class="quiet" type="button" hidden>Leave boat</button>
             <button id="copy-link" class="quiet" type="button" hidden>Copy link for a friend</button>
           </form>
+          <div id="salvage-offer" class="salvage-offer">
+            <button id="salvage" type="button" aria-describedby="salvage-about" disabled>Salvage run</button>
+            <span id="salvage-about">Five minutes alone at sea: sail up to the cargo adrift and your crew hauls it aboard. An early trial.</span>
+          </div>
           <details id="error-details" hidden><summary>Technical details</summary><p id="error-message"></p></details>
         </section>
         <section id="watch" class="watch" aria-label="Boats at sea" hidden>
@@ -39,6 +43,10 @@
         <button id="graphics-open" class="quiet corner" type="button" aria-controls="settings">Settings</button>
       </div>
       <button id="menu-open" class="quiet corner" type="button" aria-controls="welcome" hidden>Menu</button>
+      <div id="run" class="run" hidden>
+        <div class="hold" role="meter" aria-label="Cargo aboard" aria-valuemin="0"><span id="run-cargo"></span></div>
+        <div class="run-labels"><span id="run-time" role="timer"></span><span id="run-kilos"></span></div>
+      </div>
       <div id="steering-hint" class="steering-hint" role="status" hidden>
         <div data-input="keys"><span class="caps" aria-hidden="true"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span><span>Steer with W, A, S and D, or hold the mouse button and drag where you want to go.</span></div>
         <div data-input="touch"><svg viewBox="0 0 58 58" fill="none" stroke="currentColor" aria-hidden="true"><circle cx="24" cy="34" r="20" stroke-dasharray="4 4" opacity=".7" /><path d="M24 34 42 16" stroke-width="2" /><circle cx="43" cy="15" r="8" fill="#d5b47b" stroke="none" /></svg><span>Touch the sea and drag where you want to go.</span></div>

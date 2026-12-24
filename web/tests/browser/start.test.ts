@@ -454,3 +454,28 @@ test("the page changes nothing while no new frame is drawn", async (t) => {
   });
   assert.equal(changes, 0);
 });
+
+test("a salvage run needs no server, tells its result and starts again only when asked", async (t) => {
+  const page = await openPage(t);
+  await startEngine(page);
+  await answer(page, "unreachable");
+  await page.getByRole("button", { name: "Salvage run" }).click();
+  assert.deepEqual(await calls(page), ["salvage"]);
+  await page.getByRole("button", { name: "Menu" }).click();
+  await page.getByRole("button", { name: "Keep sailing" }).click();
+  assert.ok(await page.locator("#run").isVisible());
+
+  await page.evaluate(() => { window.engine.run = [0, 240, 400]; });
+  await answer(page, "salvaged");
+  assert.match(await page.locator("#status").innerText(), /240 kg/);
+  assert.deepEqual(await calls(page), []);
+  await page.getByRole("button", { name: "Sail again" }).click();
+  assert.deepEqual(await calls(page), ["salvage"]);
+
+  await answer(page, "salvaged");
+  await page.getByRole("button", { name: "Leave the run" }).click();
+  assert.deepEqual(await calls(page), ["reconnect"]);
+  await answer(page, "ready");
+  await page.getByRole("button", { name: "Set sail" }).click();
+  assert.equal((await calls(page)).length, 1);
+});

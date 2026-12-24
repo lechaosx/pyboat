@@ -675,7 +675,7 @@ fn support_fraction(draft_m: f64, water_depth_m: f64) -> f64 {
     ((draft_m - water_depth_m) / draft_m).clamp(0.0, 1.0)
 }
 
-fn total_mass_kg(parameters: BoatParameters) -> f64 {
+pub fn total_mass_kg(parameters: BoatParameters) -> f64 {
     parameters.hull.mass_kg
         + parameters.sail_mass_kg
         + parameters.boom_mass_kg
@@ -851,6 +851,37 @@ pub fn hull_outline_m(parameters: HullParameters) -> [Vector; 15] {
     ]
 }
 
+/// The boat with `load_kg` stowed evenly over its hull: heavier, deeper in the
+/// water, and with more of its skin wet.
+///
+/// The wetted area follows Taylor's formula, S = c √(∇ L), so at one length it
+/// grows with the root of the displacement. Compromise: the boat sinks by the
+/// volume of a slab as wide as its deck outline, though its flared sides are
+/// narrower at the waterline.
+pub fn laden(parameters: BoatParameters, load_kg: f64) -> BoatParameters {
+    let light_kg = total_mass_kg(parameters);
+    BoatParameters {
+        hull: HullParameters {
+            mass_kg: parameters.hull.mass_kg + load_kg,
+            ..parameters.hull
+        },
+        hull_reference_area_m2: parameters.hull_reference_area_m2
+            * libm::sqrt((light_kg + load_kg) / light_kg),
+        draft_m: parameters.draft_m + sinkage_m(parameters, load_kg),
+        ..parameters
+    }
+}
+
+/// How much deeper `load_kg` settles the boat.
+pub fn sinkage_m(parameters: BoatParameters, load_kg: f64) -> f64 {
+    let outline = hull_outline_m(parameters.hull);
+    let waterplane_m2 = (0..outline.len())
+        .map(|index| outline[index].perp_dot(outline[(index + 1) % outline.len()]))
+        .sum::<f64>()
+        / 2.0;
+    load_kg / (parameters.water_density_kg_m3 * waterplane_m2)
+}
+
 fn polygon_moment_of_inertia(mass_kg: f64, points: &[Vector]) -> f64 {
     let mut weighted_radius = 0.0;
     let mut twice_area = 0.0;
@@ -897,6 +928,21 @@ fn foil_spin_inertia_kg_m2(chord_m: f64, area_m2: f64, density_kg_m3: f64) -> f6
     kx *= h / 3.0;
     kz *= h / 3.0;
     8.0 * std::f64::consts::PI * density_kg_m3 * a.powi(3) * c / (15.0 * (2.0 * kx + kz))
+}
+
+/// The hull with its keel, which spins some water along.
+fn hull_mass_properties(parameters: BoatParameters) -> MassProperties {
+    let mass_kg = parameters.hull.mass_kg;
+    MassProperties::new(
+        Vector::ZERO,
+        mass_kg,
+        polygon_moment_of_inertia(mass_kg, &hull_outline_m(parameters.hull))
+            + foil_spin_inertia_kg_m2(
+                parameters.keel_area_m2 / parameters.draft_m,
+                parameters.keel_area_m2,
+                parameters.water_density_kg_m3,
+            ),
+    )
 }
 
 pub fn create_hull(
@@ -1095,19 +1141,7 @@ pub fn create_boat(
 ) -> Boat {
     let hull = create_hull(parameters.hull, bodies, colliders);
     let hull_body = &mut bodies[hull.body];
-    hull_body.set_additional_mass_properties(
-        MassProperties::new(
-            Vector::ZERO,
-            parameters.hull.mass_kg,
-            hull_body.mass_properties().local_mprops.principal_inertia()
-                + foil_spin_inertia_kg_m2(
-                    parameters.keel_area_m2 / parameters.draft_m,
-                    parameters.keel_area_m2,
-                    parameters.water_density_kg_m3,
-                ),
-        ),
-        true,
-    );
+    hull_body.set_additional_mass_properties(hull_mass_properties(parameters), true);
     hull_body.recompute_mass_properties_from_colliders(colliders);
     let sail = bodies.insert(
         RigidBodyBuilder::dynamic().additional_mass_properties(sail_mass_properties(parameters)),
@@ -1607,6 +1641,21 @@ impl SharedSimulation {
         index
     }
 
+    /// Puts `load_kg` in all aboard a boat whose empty hull has `parameters`.
+    /// Compromise: what comes aboard already moves with the boat, so taking it
+    /// costs no way.
+    pub fn set_load(&mut self, boat: usize, parameters: BoatParameters, load_kg: f64) {
+        let parameters = laden(parameters, load_kg);
+        self.boats[boat].parameters = parameters;
+        let hull = &mut self.world.bodies[self.boats[boat].boat.hull.body];
+        hull.set_additional_mass_properties(hull_mass_properties(parameters), true);
+        hull.recompute_mass_properties_from_colliders(&self.world.colliders);
+    }
+
+    pub fn parameters(&self, boat: usize) -> BoatParameters {
+        self.boats[boat].parameters
+    }
+
     pub fn remove_boat(&mut self, boat_index: usize) {
         let boat = self.boats.remove(boat_index).boat;
         self.boat_indices_by_collider.remove(&boat.hull.collider);
@@ -1661,13 +1710,24 @@ impl SharedSimulation {
             set_rudder_target(&mut self.world, boat.boat, boat.parameters, None);
         }
         let substeps = self.prepare_contact_charts();
-        self.step_and_collect_contacts(substeps, environments, actuator_torques, None)
+        self.step_and_collect_contacts(substeps, environments, actuator_torques, &[])
     }
 
     pub fn advance_controlled_with_environments(
         &mut self,
         environments: &[Environment],
         targets: &[Option<SurfaceTargets>],
+    ) -> Vec<HullContact> {
+        self.advance_with_hull_loads(environments, targets, &[])
+    }
+
+    /// Advances with a force on each boat's hull beside the wind's and the
+    /// water's, such as its rowers', or with none.
+    pub fn advance_with_hull_loads(
+        &mut self,
+        environments: &[Environment],
+        targets: &[Option<SurfaceTargets>],
+        hull_loads: &[HullLoad],
     ) -> Vec<HullContact> {
         assert_eq!(environments.len(), self.boats.len());
         assert_eq!(targets.len(), self.boats.len());
@@ -1692,7 +1752,7 @@ impl SharedSimulation {
             });
         }
         let substeps = self.prepare_contact_charts();
-        self.step_and_collect_contacts(substeps, environments, &torques, None)
+        self.step_and_collect_contacts(substeps, environments, &torques, hull_loads)
     }
 
     /// Places the isolated playground boat at a diagnostic pose and measures
@@ -1769,7 +1829,7 @@ impl SharedSimulation {
                 sail_n_m,
                 rudder_n_m: 0.0,
             }],
-            hull_load,
+            hull_load.as_slice(),
         );
     }
 
@@ -1922,9 +1982,9 @@ impl SharedSimulation {
         substeps: usize,
         environments: &[Environment],
         actuator_torques: &[ActuatorTorques],
-        hull_load: Option<HullLoad>,
+        hull_loads: &[HullLoad],
     ) -> Vec<HullContact> {
-        debug_assert!(hull_load.is_none() || self.boats.len() == 1);
+        debug_assert!(hull_loads.is_empty() || hull_loads.len() == self.boats.len());
         let collision_maximum_step_seconds = DT_SECONDS / substeps as f64;
         let mut remaining_seconds = DT_SECONDS;
         let mut contacts_by_pair = HashMap::<(usize, usize), HullContact>::new();
@@ -1939,8 +1999,12 @@ impl SharedSimulation {
                 ));
             }
             self.world.integration_parameters.dt = step_seconds;
-            for ((boat, environment), torques) in
-                self.boats.iter().zip(environments).zip(actuator_torques)
+            for (index, ((boat, environment), torques)) in self
+                .boats
+                .iter()
+                .zip(environments)
+                .zip(actuator_torques)
+                .enumerate()
             {
                 apply_boat_forces(
                     &mut self.world,
@@ -1948,7 +2012,7 @@ impl SharedSimulation {
                     boat.boat,
                     *environment,
                     *torques,
-                    hull_load,
+                    hull_loads.get(index).copied(),
                 );
             }
             self.world.step();
