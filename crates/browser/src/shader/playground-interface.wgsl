@@ -100,10 +100,12 @@ fn scene_surface_light(
     return surface_light_at(canopy, receiver);
 }
 
-// Material colours hidden in the lab show black, so hiding any clears the air.
+// Lights and material colours hidden in the lab leave black, but the air would
+// send back the light of all sources, so hiding any clears the air.
 fn air_visibility() -> f32 {
     return f32(
-        all(playground.land_material_color_visibility == vec4<u32>(1u))
+        all(playground.light_contribution_visibility == vec4<u32>(1u))
+            && all(playground.land_material_color_visibility == vec4<u32>(1u))
             && all(playground.solid_material_color_visibility == vec4<u32>(1u))
             && all(playground.water_material_color_visibility.xyz == vec3<u32>(1u)),
     );
