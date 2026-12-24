@@ -2,7 +2,8 @@
 // `scene.environment_field_grid_m`: the first texel centre relative to the
 // camera, then the texel spacing. `scene.environment_field_texels.xy` counts
 // the texels written this frame; lookups clamp to them. Two further layers
-// hold the surface gusts' velocity and what raises the sea on the same lattice.
+// hold the surface gusts' velocity with the wind's share behind land, and what
+// raises the sea, on the same lattice.
 // The gusts are stored whole, weather terms included, because evaluating them
 // per pixel lowers the illumination pass's occupancy.
 // Three later layers hold the cumulus and deck drivers and the ground-sky
@@ -17,7 +18,7 @@ var environment_fields: texture_2d_array<f32>;
 // The scene lattice's layers, then the cloud weather lattice's; keep the total
 // synchronized with ENVIRONMENT_FIELD_LAYERS in field_grids.rs.
 const ENVIRONMENT_FIELD_LAYERS: u32 = 6u;
-// The gusts' velocity, then the deck's rain index.
+// The gusts' velocity, the deck's rain index, then the wind's share behind land.
 const SURFACE_GUST_FIELD: u32 = 6u;
 const SEA_FIELD: u32 = 7u;
 const CUMULUS_DRIVER_FIELD: u32 = 8u;
@@ -197,6 +198,15 @@ fn deck_rain_index_from_environment_fields(position_m: vec2<f32>) -> f32 {
         scene.environment_field_texels,
     );
     return environment_field_layer(lookup.texel, lookup.weight, SURFACE_GUST_FIELD).z;
+}
+
+fn land_wind_share_from_environment_fields(position_m: vec2<f32>) -> f32 {
+    let lookup = environment_field_lookup(
+        position_m,
+        scene.environment_field_grid_m,
+        scene.environment_field_texels,
+    );
+    return environment_field_layer(lookup.texel, lookup.weight, SURFACE_GUST_FIELD).w;
 }
 
 // What raises the sea at a point, as `OceanWaveForcing` in

@@ -1138,6 +1138,24 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
             0.0,
         )), 1.0);
     }
+    if LIGHTING_MODEL_REGRESSION_OUTPUT == 69u {
+        // The share land leaves of the gusting wind at points (53, 31) m apart
+        // from the view centre, by column, in units of 10⁻⁴, its high byte in
+        // red and its low in green.
+        _ = initialize_playground_scene(input);
+        let position_m = scene.camera_and_view_m.xy
+            + floor(input.position.x) * vec2<f32>(53.0, 31.0);
+        let wind_m_s = water_surface_wind_m_s(position_m, resolved_surface_wind_m_s_from_pressure(
+            position_m,
+            procedural_pressure_sample_without_surface_gust(position_m),
+        ));
+        let units = u32(round(1.0e4 * land_wind_share(position_m, wind_m_s)));
+        return vec4<f32>(linear_material_color(vec3<f32>(
+            f32(units / 256u) / 255.0,
+            f32(units % 256u) / 255.0,
+            0.0,
+        )), 1.0);
+    }
     if LIGHTING_MODEL_REGRESSION_OUTPUT == 54u {
         // The water's surface at points (53, 31) m apart from the view
         // centre, three columns to a point: its height in mm, then its slope
