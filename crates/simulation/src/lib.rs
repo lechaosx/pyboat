@@ -1310,9 +1310,12 @@ fn physics_world() -> PhysicsWorld {
 fn foil_force_slope_bound(base_drag: f64, lift: f64, lift_slope: f64) -> f64 {
     // For F = ½ρAv² Rθ(D,-L), radial and angular Jacobian columns are
     // bounded by 2a and a+b. Their Frobenius norm bounds the force derivative.
-    let a = (base_drag + 2.0).hypot(lift);
-    let b = 2.0_f64.hypot(lift_slope);
-    (2.0 * a).hypot(a + b)
+    // Every substep takes this. `hypot` is a slow software routine in
+    // WebAssembly, where `sqrt` is one instruction.
+    let length = |x: f64, y: f64| (x * x + y * y).sqrt();
+    let a = length(base_drag + 2.0, lift);
+    let b = length(2.0, lift_slope);
+    length(2.0 * a, a + b)
 }
 
 fn streamlined_force_slope_bound(base_drag: f64, stall_angle: f64, stall_lift: f64) -> f64 {
