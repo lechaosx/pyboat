@@ -1379,6 +1379,7 @@ pub(crate) fn sprite_vertices(
                 });
             }
         }
+        let line_start = hull.len() + mesh.len() + sock.len() + fixture.len() + stowed.len();
         for (local_index, sprite) in hull
             .into_iter()
             .chain(mesh)
@@ -1388,7 +1389,7 @@ pub(crate) fn sprite_vertices(
             .chain(line)
             .enumerate()
         {
-            let quads = rigging.contains(&local_index);
+            let quads = rigging.contains(&local_index) || local_index >= line_start;
             let index = vertices.len() as u32;
             if let Some(batch) = batches.last_mut().filter(|batch| {
                 batch.image == sprite.image && batch.sail == sprite.sail && batch.quads == quads
