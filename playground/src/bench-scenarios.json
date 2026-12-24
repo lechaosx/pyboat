@@ -50,7 +50,7 @@
     "exercises": "A boat at rest over a 3 m deep bed in the game's default 15 m view, the Sun 38 degrees high: its shadow on the bed and in the water column",
     "conditions": "depth=2..4 sun=30..45 rain=0 upper-cloud=..0.3",
     "seed": "0x5eed",
-    "cameraM": [-7872, 960],
+    "cameraM": [-7685, 891],
     "viewHeightM": 15,
     "worldTimeSeconds": 446400,
     "boats": [[0, 0, 30]]
@@ -71,7 +71,7 @@
     "exercises": "Floating kelp beside sandy shallows on a cool coast in the game's default 15 m view, the Sun 30 degrees high: the kelp layer, its sway reads and its shadow on the bed",
     "conditions": "depth=5..15 sun=25..35",
     "seed": "0x5eed",
-    "cameraM": [2066, -21355],
+    "cameraM": [985, -21400],
     "viewHeightM": 15,
     "worldTimeSeconds": 439200
   },
@@ -79,7 +79,7 @@
     "id": "kelp-coast-wide",
     "exercises": "Kelp mats along a cool coast in a 240 m view: the canopy at a coarse bake level and its shadow in the bed-light map",
     "seed": "0x5eed",
-    "cameraM": [2066, -21355],
+    "cameraM": [985, -21400],
     "viewHeightM": 240,
     "worldTimeSeconds": 439200
   },
@@ -115,7 +115,7 @@
     "exercises": "Island interior: land detail and micro relief, rock and forest materials, cloud shadows over land",
     "conditions": "land=1 sun=30.. upper-cloud=0.1..0.7",
     "seed": "0x5eed",
-    "cameraM": [-8950, 800],
+    "cameraM": [550, 8800],
     "viewHeightM": 300,
     "worldTimeSeconds": 1123237
   },
@@ -123,7 +123,7 @@
     "id": "land-interior-medium",
     "exercises": "Island interior at the medium tier: rock and land micro relief reduced",
     "seed": "0x5eed",
-    "cameraM": [-8950, 800],
+    "cameraM": [550, 8800],
     "viewHeightM": 300,
     "worldTimeSeconds": 1123237,
     "quality": "medium"
@@ -132,7 +132,7 @@
     "id": "land-interior-low",
     "exercises": "Island interior at the low tier: land and rock without micro relief",
     "seed": "0x5eed",
-    "cameraM": [-8950, 800],
+    "cameraM": [550, 8800],
     "viewHeightM": 300,
     "worldTimeSeconds": 1123237,
     "quality": "low"
@@ -225,7 +225,7 @@
     "exercises": "About 60 m view of a rocky shore: every material octave resolved, rock and intertidal detail, shallow water",
     "conditions": "land=0.2..0.8 shores=2.. sun=30..",
     "seed": "0x5eed",
-    "cameraM": [-8420, 60],
+    "cameraM": [-8410, 10],
     "viewHeightM": 60,
     "worldTimeSeconds": 37
   },
@@ -233,7 +233,7 @@
     "id": "close-shore-low-scale-0.5",
     "exercises": "About 60 m view of a rocky shore at the low tier from half scene resolution, the battery-friendly touch configuration",
     "seed": "0x5eed",
-    "cameraM": [-8420, 60],
+    "cameraM": [-8410, 10],
     "viewHeightM": 60,
     "worldTimeSeconds": 37,
     "renderScale": 0.5,
@@ -281,7 +281,7 @@
     "id": "land-interior-scale-0.5",
     "exercises": "Island interior upscaled from half scene resolution: cloud shadow rims and fine land detail",
     "seed": "0x5eed",
-    "cameraM": [-8950, 800],
+    "cameraM": [550, 8800],
     "viewHeightM": 300,
     "worldTimeSeconds": 1123237,
     "renderScale": 0.5
@@ -290,7 +290,7 @@
     "id": "land-interior-medium-scale-0.5",
     "exercises": "Island interior at the medium tier from half scene resolution",
     "seed": "0x5eed",
-    "cameraM": [-8950, 800],
+    "cameraM": [550, 8800],
     "viewHeightM": 300,
     "worldTimeSeconds": 1123237,
     "renderScale": 0.5,
@@ -300,7 +300,7 @@
     "id": "land-interior-low-scale-0.5",
     "exercises": "Island interior at the low tier from half scene resolution, the battery-friendly touch configuration",
     "seed": "0x5eed",
-    "cameraM": [-8950, 800],
+    "cameraM": [550, 8800],
     "viewHeightM": 300,
     "worldTimeSeconds": 1123237,
     "renderScale": 0.5,
@@ -405,7 +405,7 @@
     "exercises": "About 6 km view under a frontal deck edge with the Sun near 10 degrees: long cloud shadow projections",
     "conditions": "sun=5..15 upper-cloud-area=0.05..0.95",
     "seed": "0x5eed",
-    "cameraM": [28500, -16500],
+    "cameraM": [28500, -17000],
     "viewHeightM": 6000,
     "worldTimeSeconds": 237637
   },
