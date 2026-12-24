@@ -9,8 +9,9 @@ use std::{
 };
 
 use game::{
-    dinghy_parameters, match_start_m, procedural_match_environment, procedural_water_depth_m,
-    procedural_world_environment, sailor_targets, start_roughness,
+    SAFE_COLLISION_IMPULSE_N_S, dinghy_parameters, hull_damage, match_start_m,
+    procedural_match_environment, procedural_water_depth_m, procedural_world_environment,
+    sailor_targets, start_roughness,
 };
 use protocol::{
     BOAT_KEY_QUERY, BoatSnapshot, ClientMessage, CloseReason, PlayerSummary, ServerMessage,
@@ -100,11 +101,6 @@ const SPAWN_ROOM_M: f64 = 25.0;
 /// boat longer.
 const SPAWN_REACH_M: f64 = 1_000.0;
 const BOAT_MAX_HEALTH: f32 = 100.0;
-const SAFE_COLLISION_IMPULSE_N_S: f64 = 100.0;
-const COLLISION_IMPULSE_PER_DAMAGE_N_S: f64 = 8.0;
-const BOW_STRENGTH_MULTIPLIER: f64 = 2.0;
-const SIDE_STRENGTH_MULTIPLIER: f64 = 1.0;
-const STERN_STRENGTH_MULTIPLIER: f64 = 0.6;
 // A wall-sided hull holed low floods at a steady rate: the head across the
 // breach is the draft its dry weight alone sets, however much water it has
 // shipped, so it founders a fixed time after it is wrecked.
@@ -796,16 +792,7 @@ impl GameMatch {
         if player.wreck {
             return;
         }
-        let hull = self.parameters.hull;
-        let strength = if contact_x_m >= hull.length_m / 2.0 - hull.bow_length_m {
-            BOW_STRENGTH_MULTIPLIER
-        } else if contact_x_m <= -hull.length_m / 4.0 {
-            STERN_STRENGTH_MULTIPLIER
-        } else {
-            SIDE_STRENGTH_MULTIPLIER
-        };
-        let damage = (impulse_n_s - SAFE_COLLISION_IMPULSE_N_S).max(0.0)
-            / (COLLISION_IMPULSE_PER_DAMAGE_N_S * strength);
+        let damage = hull_damage(self.parameters.hull, impulse_n_s, contact_x_m);
         if damage == 0.0 {
             return;
         }

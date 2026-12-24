@@ -5460,6 +5460,8 @@ fn wind_hash(mut value: u64) -> u64 {
 pub mod angle_canvas;
 pub mod brig;
 pub mod controller;
+mod damage;
+pub use damage::{SAFE_COLLISION_IMPULSE_N_S, hull_damage};
 pub mod sailor_trial;
 pub mod salvage;
 
