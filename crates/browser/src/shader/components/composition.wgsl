@@ -865,18 +865,24 @@ fn lantern_scene_light(
     }
     var total = vec3<f32>(0.0);
     for (var entry = range.x; entry < range.y; entry++) {
-        let source = lantern_light(position, receiver, facet, lantern_cells[entry]);
-        if source.irradiance.x == 0.0 { continue; }
+        let index = lantern_cells[entry];
+        let source = lantern_light(position, facet, index);
+        if source.irradiance == 0.0 { continue; }
         var response = albedo * max(dot(normal, source.direction), 0.0);
         if water {
             response = vec3<f32>((1.0 - wake_foam_hiding(foam)) * water_material_color_visibility().z * water_glint(view, source.direction,
                 gradient, unresolved_slope_covariance(scene_surface.surface), sampled_water_slope_covariance,
-                LANTERN_RADIUS_M / max(distance(position, lantern_frame.sources[lantern_cells[entry]].light.xyz), LANTERN_RADIUS_M))
+                LANTERN_RADIUS_M / max(distance(position, lantern_frame.sources[index].light.xyz), LANTERN_RADIUS_M))
                 + wake_foam_white(foam) * max(dot(facet, source.direction), 0.0));
         }
-        total += source.irradiance * response;
+        // Water mirrors a lamp only around the spot below it, so this leaves
+        // most of the sea without a shadow lookup.
+        let returned = source.irradiance * response;
+        if max(returned.x, max(returned.y, returned.z)) > LANTERN_UNSEEN_LIGHT || EVALUATE_ALL_BRANCHES {
+            total += returned * lantern_visibility(position, receiver, facet, index);
+        }
     }
-    return total;
+    return LANTERN_COLOR * total;
 }
 
 // The colour of a rendered surface, or with `illumination` the light reaching

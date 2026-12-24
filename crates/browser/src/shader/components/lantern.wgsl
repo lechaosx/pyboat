@@ -150,40 +150,50 @@ fn lantern_terrain_visibility(receiver: CelestialReceiverLight, delta: vec3<f32>
 // horizontal receivers at fleet spacing. Fade distant lamps before culling.
 struct LanternLight {
     direction: vec3<f32>,
-    irradiance: vec3<f32>,
+    // On a surface that faces the lamp with nothing in between, in lux over
+    // `ZENITH_DAYLIGHT_LUX`.
+    irradiance: f32,
 };
 
-fn lantern_light(position: vec3<f32>, receiver: CelestialReceiverLight, normal: vec3<f32>, index: u32) -> LanternLight {
+fn lantern_light(position: vec3<f32>, normal: vec3<f32>, index: u32) -> LanternLight {
     let source = lantern_frame.sources[index].light;
     let delta = source.xyz - position;
-    let squared = dot(delta, delta);
-    if squared >= LANTERN_REACH_M * LANTERN_REACH_M {
-        return LanternLight(vec3<f32>(0.0), vec3<f32>(0.0));
-    }
-    let distance = max(sqrt(squared), LANTERN_RADIUS_M);
+    let distance = max(length(delta), LANTERN_RADIUS_M);
     let direction = delta / distance;
-    if dot(normal, direction) <= 0.0 {
-        return LanternLight(direction, vec3<f32>(0.0));
-    }
-    let visibility = lantern_boat_visibility(-delta, normal, index);
-    if visibility == 0.0 || lantern_terrain_visibility(receiver, delta) == 0.0 {
-        return LanternLight(direction, vec3<f32>(0.0));
+    if distance >= LANTERN_REACH_M || dot(normal, direction) <= 0.0 {
+        return LanternLight(direction, 0.0);
     }
     let reach = 1.0 - smoothstep(8.0, LANTERN_REACH_M, distance);
-    return LanternLight(direction, LANTERN_COLOR * (reach * visibility
-        * lantern_irradiance_lux(delta, LANTERN_RADIUS_M, source.w) / ZENITH_DAYLIGHT_LUX));
+    return LanternLight(direction, reach
+        * lantern_irradiance_lux(delta, LANTERN_RADIUS_M, source.w) / ZENITH_DAYLIGHT_LUX);
+}
+
+// A thousandth of the darkest night's light. What a surface returns of a lamp
+// below this no eye tells from nothing, so its shadow isn't looked up.
+const LANTERN_UNSEEN_LIGHT: f32 = 1e-3 * NIGHT_SKY_LIGHT;
+
+// The share of lamp `index`'s light that boats and land leave at `position`.
+fn lantern_visibility(position: vec3<f32>, receiver: CelestialReceiverLight, normal: vec3<f32>, index: u32) -> f32 {
+    let delta = lantern_frame.sources[index].light.xyz - position;
+    let visibility = lantern_boat_visibility(-delta, normal, index);
+    if visibility == 0.0 { return 0.0; }
+    return visibility * lantern_terrain_visibility(receiver, delta);
 }
 
 fn lantern_matte_light(receiver: CelestialReceiverLight, normal: vec3<f32>) -> vec3<f32> {
     if lantern_frame.metadata.x == 0u { return vec3<f32>(0.0); }
     let position = vec3<f32>(camera_relative_position_m(receiver.position_m), receiver.height_m);
     let entries = lantern_cell_range(position.xy);
-    var total = vec3<f32>(0.0);
+    var total = 0.0;
     for (var entry = entries.x; entry < entries.y; entry++) {
-        let light = lantern_light(position, receiver, normal, lantern_cells[entry]);
-        total += light.irradiance * max(dot(normal, light.direction), 0.0);
+        let index = lantern_cells[entry];
+        let light = lantern_light(position, normal, index);
+        let returned = light.irradiance * max(dot(normal, light.direction), 0.0);
+        if returned > LANTERN_UNSEEN_LIGHT || EVALUATE_ALL_BRANCHES {
+            total += returned * lantern_visibility(position, receiver, normal, index);
+        }
     }
-    return total;
+    return LANTERN_COLOR * total;
 }
 
 // Integrate each cockpit's incident flux over the illumination texel.
