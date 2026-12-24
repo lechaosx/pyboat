@@ -1,4 +1,4 @@
-use std::{env, fs, path::PathBuf};
+use std::{env, fs, io::Write as _, path::PathBuf};
 
 #[cfg(test)]
 mod boat_depth_tests;
@@ -40,6 +40,7 @@ use wgpu::util::DeviceExt;
 mod bench;
 
 const MAXIMUM_CAPTURE_PIXELS: u64 = 4096 * 4096;
+const CLIP_FRAMES_PER_SECOND: f64 = 30.0;
 
 /// The scene's binding of the adapting field.
 const ADAPTING_FIELD_LAYOUT_ENTRY: wgpu::BindGroupLayoutEntry = wgpu::BindGroupLayoutEntry {
@@ -86,6 +87,8 @@ struct Options {
     world_time_seconds: f64,
     /// Further clocks at which to capture the same view with the same pipelines.
     also_at_seconds: Vec<f64>,
+    /// Films the view from its world time on for this long.
+    clip_seconds: Option<f64>,
     /// Seconds of renderer-local cloud transport accumulated before the capture.
     cloud_motion_seconds: f64,
     diagnostic: ShaderSelection,
@@ -949,6 +952,7 @@ fn default_options() -> Options {
         seed: 0x5eed,
         world_time_seconds: 37.0,
         also_at_seconds: Vec::new(),
+        clip_seconds: None,
         cloud_motion_seconds: 0.0,
         diagnostic: scene_selection(),
         detail: GraphicsQuality::High.detail(),
@@ -1056,6 +1060,7 @@ fn parse_options() -> Result<Command, String> {
             "--world-time" => {
                 options.world_time_seconds = parse(&value(&mut arguments)?, &argument)?
             }
+            "--clip" => options.clip_seconds = Some(parse(&value(&mut arguments)?, &argument)?),
             "--also-at" => options
                 .also_at_seconds
                 .push(parse(&value(&mut arguments)?, &argument)?),
@@ -1230,6 +1235,18 @@ fn parse_options() -> Result<Command, String> {
             "--bed-light and --terrain-elevations hold one capture, so not with --also-at"
                 .to_owned(),
         );
+    }
+    if let Some(seconds) = options.clip_seconds {
+        validate_time_seconds(options.world_time_seconds + seconds, "--clip")?;
+        if seconds < 1.0 / CLIP_FRAMES_PER_SECOND {
+            return Err("--clip must last at least a frame".to_owned());
+        }
+        if !options.also_at_seconds.is_empty()
+            || options.bed_light.is_some()
+            || options.terrain_elevations.is_some()
+        {
+            return Err("--clip writes nothing but its frames".to_owned());
+        }
     }
     let mut earliest_seconds = options.world_time_seconds;
     for &seconds in &options.also_at_seconds {
@@ -2115,6 +2132,9 @@ fn print_help() {
            --also-at SECONDS      capture the view at this world time too, much faster than a\n\
                                   run of its own; repeat for more. PATH.png gets the number\n\
                                   of the repeat, as in PATH.1.png\n\
+           --clip SECONDS         film SECONDS from --world-time on: --output receives raw 8-bit\n\
+                                  RGBA frames at 30 a second and no sidecar, and the camera\n\
+                                  sails along with the first --boat\n\
            --cloud-motion SECONDS  cloud transport an interactive view accumulates over the\n\
                                   SECONDS before --world-time at 1 s frames (default 0)\n\
            --diagnostic NAME      semantic diagnostic output (default scene, the lab composition;\n\
@@ -2707,6 +2727,36 @@ async fn render(options: &Options) -> Result<(), String> {
             options.detail.caustics,
         )
     });
+    let render = |options: &Options, kept: &mut Kept| {
+        render_world(
+            &device,
+            &queue,
+            &pipeline,
+            &scene_layout,
+            &fieldless_layout,
+            &playground_bind_group,
+            &vertex_buffer,
+            fields.as_ref(),
+            &terrain_depth,
+            bed_light.as_ref(),
+            &wave_tiles,
+            adaptation.as_ref(),
+            options,
+            kept,
+        )
+    };
+    if let Some(seconds) = options.clip_seconds {
+        let mut clip = fs::File::create(path)
+            .map_err(|error| format!("failed to create {}: {error}", path.display()))?;
+        let mut kept = Kept::new(options);
+        for frame in 0..(seconds * CLIP_FRAMES_PER_SECOND) as u32 {
+            let elapsed_seconds = f64::from(frame) / CLIP_FRAMES_PER_SECOND;
+            let (rgba, _) = render(&sailed_on(options, elapsed_seconds), &mut kept)?;
+            clip.write_all(&rgba)
+                .map_err(|error| format!("failed to write {}: {error}", path.display()))?;
+        }
+        return Ok(());
+    }
     let extension = path.extension().unwrap_or_default().to_string_lossy();
     let later = options.also_at_seconds.iter().zip(1..);
     let captures = std::iter::once((options.world_time_seconds, path.clone())).chain(later.map(
@@ -2722,22 +2772,8 @@ async fn render(options: &Options) -> Result<(), String> {
             world_time_seconds,
             ..options.clone()
         };
-        let (rgba, adapting_field) = render_world(
-            &device,
-            &queue,
-            &pipeline,
-            &scene_layout,
-            &fieldless_layout,
-            &playground_bind_group,
-            &vertex_buffer,
-            fields.as_ref(),
-            &terrain_depth,
-            bed_light.as_ref(),
-            &wave_tiles,
-            adaptation.as_ref(),
-            &options,
-        )
-        .map_err(|error| format!("at {world_time_seconds} s: {error}"))?;
+        let (rgba, adapting_field) = render(&options, &mut Kept::new(&options))
+            .map_err(|error| format!("at {world_time_seconds} s: {error}"))?;
         if let (Some(path), Some(bed_light)) = (&options.bed_light, &bed_light) {
             let encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("bed light readback encoder"),
@@ -2839,6 +2875,51 @@ fn capture_open_water(
     ))
 }
 
+/// What the frames of one view hand on to the next.
+struct Kept {
+    terrain_cache: TerrainCache,
+    baked_surface: BakedSurface,
+    sprites: Option<BoatSprites>,
+}
+
+impl Kept {
+    fn new(options: &Options) -> Self {
+        Self {
+            terrain_cache: TerrainCache::default(),
+            baked_surface: BakedSurface::new(baked_surface_sizes(
+                (options.width, options.height),
+                options.bake_memory_bytes,
+            )),
+            sprites: None,
+        }
+    }
+}
+
+/// The view `seconds` later: its boats have sailed on, the camera with the
+/// first of them, and its clouds have drifted.
+fn sailed_on(options: &Options, seconds: f64) -> Options {
+    let mut later = options.clone();
+    later.world_time_seconds += seconds;
+    later.cloud_motion_seconds += seconds;
+    for (index, [x_m, y_m, heading_degrees]) in later
+        .boat
+        .iter_mut()
+        .chain(&mut later.extra_boats)
+        .enumerate()
+    {
+        let sailed_m = options.boat_speed_m_s
+            * seconds as f32
+            * Vector::from_angle(heading_degrees.to_radians());
+        *x_m += sailed_m.x;
+        *y_m += sailed_m.y;
+        if index == 0 {
+            later.camera_x_m += sailed_m.x;
+            later.camera_y_m += sailed_m.y;
+        }
+    }
+    later
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_world(
     device: &wgpu::Device,
@@ -2854,6 +2935,7 @@ fn render_world(
     wave_tiles: &WaveTiles,
     adaptation: Option<&CaptureAdaptation>,
     options: &Options,
+    kept: &mut Kept,
 ) -> Result<(Vec<u8>, Option<AdaptingFieldTexels>), String> {
     let open_water = capture_open_water(device, queue, options)?;
     let field_bindings = |fields: &CaptureFields, buffer: &wgpu::Buffer| {
@@ -2870,11 +2952,6 @@ fn render_world(
             wave_tiles,
         )
     };
-    let mut terrain_cache = TerrainCache::default();
-    let mut baked_surface = BakedSurface::new(baked_surface_sizes(
-        (options.width, options.height),
-        options.bake_memory_bytes,
-    ));
     let scene_bind_group = |terrain_cache_frame: &TerrainCacheFrame,
                             baked_surface_frame: &BakedSurfaceFrame,
                             options: &Options,
@@ -2955,15 +3032,15 @@ fn render_world(
         .chain(std::iter::repeat_with(|| (options.clone(), false, None)));
     let mut frames = None;
     for (view, prior, adaptation_seconds) in views {
-        let terrain_cache_frame = capture_terrain_cache_frame(&view, &mut terrain_cache)?;
-        terrain_cache.commit();
+        let terrain_cache_frame = capture_terrain_cache_frame(&view, &mut kept.terrain_cache)?;
+        kept.terrain_cache.commit();
         let baked_surface_frame = capture_baked_surface_frame(
             &view,
             visual_pixel_footprint_m(view.view_height_m, view.height),
-            &mut baked_surface,
+            &mut kept.baked_surface,
             false,
         )?;
-        baked_surface.commit();
+        kept.baked_surface.commit();
         if !prior && (fields.is_none() || !baked_surface_frame.has_fills()) {
             frames = Some((terrain_cache_frame, baked_surface_frame));
             break;
@@ -3052,17 +3129,20 @@ fn render_world(
         if options.boat_hull_only {
             images[1..].fill(&transparent);
         }
-        let sprites = BoatSprites::with_images(
-            device,
-            queue,
-            &fields.scene_layout,
-            if whole_view_vision {
-                wgpu::TextureFormat::Rgba16Float
-            } else {
-                wgpu::TextureFormat::Rgba8UnormSrgb
-            },
-            images,
-        )?;
+        let sprites = match &mut kept.sprites {
+            Some(sprites) => sprites,
+            none => none.insert(BoatSprites::with_images(
+                device,
+                queue,
+                &fields.scene_layout,
+                if whole_view_vision {
+                    wgpu::TextureFormat::Rgba16Float
+                } else {
+                    wgpu::TextureFormat::Rgba8UnormSrgb
+                },
+                images,
+            )?),
+        };
         let pairs: Vec<_> = options
             .boat
             .iter()
