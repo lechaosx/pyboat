@@ -25,6 +25,7 @@ const SCENE_COMPONENTS: &[&str] = &[
     "src/shader/components/terrain-depth.wgsl",
     "src/shader/components/vertex.wgsl",
     "src/shader/components/display.wgsl",
+    "src/shader/components/night-trial.wgsl",
     "src/shader/components/adapting-field.wgsl",
     "src/shader/components/noise.wgsl",
     "src/shader/components/environment.wgsl",
@@ -36,6 +37,7 @@ const SCENE_COMPONENTS: &[&str] = &[
     "src/shader/components/lightning.wgsl",
     "src/shader/components/lantern-photometry.wgsl",
     "src/shader/components/lantern.wgsl",
+    "src/shader/components/night-trial-lamps.wgsl",
     "src/shader/components/terrain.wgsl",
     "src/shader/components/sea-ice.wgsl",
     "src/shader/components/ocean-waves.wgsl",
@@ -179,6 +181,7 @@ fn main() {
         &read_components(&[
             "src/shader/components/scene-state.wgsl",
             "src/shader/components/display.wgsl",
+            "src/shader/components/night-trial.wgsl",
             "src/shader/components/adapting-field.wgsl",
             "src/shader/vision.wgsl",
         ]),
@@ -281,6 +284,7 @@ fn main() {
         "src/shader/components/scene-state.wgsl",
         "src/shader/components/vertex.wgsl",
         "src/shader/components/display.wgsl",
+        "src/shader/components/night-trial.wgsl",
         "src/shader/components/adapting-field.wgsl",
         "src/shader/playground-startup-entry.wgsl",
     ]);

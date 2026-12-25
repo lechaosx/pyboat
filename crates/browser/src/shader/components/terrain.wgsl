@@ -1721,13 +1721,17 @@ fn water_surface_response(
     var glint = vec2<f32>(0.0);
     for (var source_index = 0u; source_index < 2u; source_index++) {
         let source = celestial_source_light(direct_light, source_index);
+        var radius_rad = source.angular_radius_rad;
+        if NIGHT_TRIAL && source_index == 1u {
+            radius_rad = max(radius_rad, NIGHT_TRIAL_MOON_HALO_RAD * (1.0 - ambient_light.beam_transmittance.y));
+        }
         glint[source_index] = visibility * boat_shadow[source_index] * split.normal[source_index] * water_glint(
             view,
             source.direction,
             surface.detail_gradient,
             covariance,
             sampled_water_slope_covariance,
-            source.angular_radius_rad,
+            radius_rad,
         );
     }
     return SurfaceLightResponse(

@@ -463,7 +463,7 @@ impl ModeRenderer {
             .collect();
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("bench production scene shader"),
-            source: wgpu::ShaderSource::Wgsl(scene_source.into()),
+            source: wgpu::ShaderSource::Wgsl(browser::night_trial_shader(scene_source)),
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("bench production scene pipeline layout"),

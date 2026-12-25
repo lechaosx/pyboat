@@ -129,16 +129,19 @@ impl LanternMaps {
         }
         let count = lights.len();
         let columns = (count as u32 * 6).clamp(1, COLUMNS);
-        let resized = count > self.capacity || self.atlas.texture().width() == 1;
+        let shadows = !crate::night_trial::on();
+        let resized = count > self.capacity || shadows && self.atlas.texture().width() == 1;
         if resized {
             self.capacity = count.next_power_of_two();
             let face_count = self.capacity as u32 * 6;
-            self.atlas.texture().destroy();
-            self.atlas = depth_atlas(
-                device,
-                columns * SHADOW_TEXELS,
-                face_count.div_ceil(columns) * SHADOW_TEXELS,
-            );
+            if shadows {
+                self.atlas.texture().destroy();
+                self.atlas = depth_atlas(
+                    device,
+                    columns * SHADOW_TEXELS,
+                    face_count.div_ceil(columns) * SHADOW_TEXELS,
+                );
+            }
             self.sources = buffer(
                 device,
                 "Lantern sources",
@@ -159,12 +162,15 @@ impl LanternMaps {
             );
             self.input = projection_input(device, &self.layout, &self.projections);
         }
-        let columns = self.atlas.texture().width() / SHADOW_TEXELS;
         self.occupied = true;
         let (source_bytes, cell_indices) = light_lists(lights, view_size);
         queue.write_buffer(&self.sources, 0, &source_bytes);
         queue.write_buffer(&self.cells, 0, bytemuck::cast_slice(&cell_indices));
+        if !shadows {
+            return resized;
+        }
 
+        let columns = self.atlas.texture().width() / SHADOW_TEXELS;
         let matrices: Vec<_> = lights.iter().flat_map(face_projections).collect();
         queue.write_buffer(&self.projections, 0, &projection_rows(&matrices));
         let bounds: Vec<_> = batches
@@ -247,6 +253,11 @@ fn source_position(light: &LanternSource) -> Vec3 {
 
 pub(crate) fn light_lists(lights: &[LanternSource], view_size: Vec2) -> (Vec<u8>, Vec<u32>) {
     let half_view = view_size * 0.5 + Vec2::splat(1.0);
+    let reach_m = if crate::night_trial::on() {
+        crate::night_trial::NIGHT_TRIAL_REACH_M
+    } else {
+        LANTERN_REACH_M
+    };
     let cell_size = 2.0 * half_view / CELLS as f32;
     let mut sources = Vec::with_capacity(32 + size_of_val(lights));
     sources.extend_from_slice(bytemuck::bytes_of(&[
@@ -274,7 +285,7 @@ pub(crate) fn light_lists(lights: &[LanternSource], view_size: Vec2) -> (Vec<u8>
         let high = low + cell_size;
         let start = indices.len();
         for (index, &p) in positions.iter().enumerate() {
-            if (p - p.clamp(low, high)).length_squared() < LANTERN_REACH_M.powi(2) {
+            if (p - p.clamp(low, high)).length_squared() < reach_m.powi(2) {
                 indices.push(index as u32);
             }
         }

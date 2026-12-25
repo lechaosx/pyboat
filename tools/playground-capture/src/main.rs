@@ -1021,7 +1021,7 @@ fn parse_options() -> Result<Command, String> {
             | "--frame-budget" => {
                 bench_only_option.get_or_insert_with(|| argument.clone());
             }
-            "--width" | "--height" | "--help" | "-h" => {}
+            "--width" | "--height" | "--night-trial" | "--help" | "-h" => {}
             _ => {
                 capture_only_option.get_or_insert_with(|| argument.clone());
             }
@@ -1173,6 +1173,7 @@ fn parse_options() -> Result<Command, String> {
                 options.boat_speed_m_s = speed_m_s;
             }
             "--boat-hull-only" => options.boat_hull_only = true,
+            "--night-trial" => browser::start_night_trial(),
             "--boat-unhidden" => options.boat_unhidden = true,
             "--help" | "-h" => {
                 print_help();
@@ -2190,6 +2191,7 @@ fn print_help() {
            --lightning X,Y,Z,I   override flashes with one camera-relative flash whose light leaves\n\
                                   a cloud base Z metres up, with luminous intensity I in\n\
                                   scene light at 1 m\n\
+           --night-trial          draw as a page with the night trial does; with --bench too\n\
            --boat-hull-only       draw only the boat's hull\n\
            --boat-unhidden        draw the boat in front of every surface\n\n\
          The PNG gets a JSON sidecar containing world inputs, derived conditions,\n\
@@ -2510,7 +2512,7 @@ async fn render(options: &Options) -> Result<(), String> {
     );
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Scene shader"),
-        source: wgpu::ShaderSource::Wgsl(shader_source.into()),
+        source: wgpu::ShaderSource::Wgsl(browser::night_trial_shader(shader_source)),
     });
     let scene_layout = uniform_layout(&device, "scene uniforms layout");
     let playground_layout = uniform_layout(&device, "playground uniforms layout");

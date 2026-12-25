@@ -30,7 +30,7 @@ var adapting_field: texture_2d<f32>;
 fn adapting_light(light: vec3<f32>) -> vec4<f32> {
     let luminance = dot(light, vec3<f32>(0.2126, 0.7152, 0.0722));
     return vec4<f32>(
-        log2(max(luminance, NIGHT_SKY_LIGHT)),
+        log2(max(luminance, night_trial_darkest_light())),
         select(vec3<f32>(1.0), light / luminance, luminance > 0.0),
     );
 }

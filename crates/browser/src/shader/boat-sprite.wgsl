@@ -150,6 +150,9 @@ fn boat_light(position_m: vec3<f32>) -> BoatLight {
     );
 }
 
+// The lamps' part of `boat_illumination`, for `night_trial_lamplit_adaptation`.
+var<private> boat_lamplight: vec3<f32>;
+
 // The light on a surface at `position_m` from the view centre that faces
 // `normal`, in the `light` there, where the birds leave `bird_shadow` of the
 // Sun's beam.
@@ -180,10 +183,11 @@ fn boat_illumination(position_m: vec3<f32>, light: BoatLight, normal: vec3<f32>,
         * surface_cloud_shadows(
             receiver, vec2<f32>(light.sun_light.w, light.moon_light.w), light.sky_light.w, 1.0,
         );
+    boat_lamplight = lantern_matte_light(receiver, normal);
     return (0.5 + 0.5 * normal.z) * light.sky_light.xyz
         + shadow.x * max(dot(normal, receiver.sun_direction), 0.0) * light.sun_light.xyz
         + shadow.y * max(dot(normal, receiver.moon_direction), 0.0) * light.moon_light.xyz
-        + lightning_matte_light(receiver, normal) + lantern_matte_light(receiver, normal);
+        + lightning_matte_light(receiver, normal) + boat_lamplight;
 }
 
 struct SailDepth {
@@ -264,7 +268,7 @@ fn shade_boat_sprite(
         let gray = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
         color = mix(color, vec3<f32>(gray), 0.7) * 0.65;
     }
-    let adaptation = field_adaptation(input.css_position_px);
+    var adaptation = field_adaptation(input.css_position_px);
     var stimulus: vec3<f32>;
     if flame {
         stimulus = LANTERN_COLOR * (-input.color.z - 3.0);
@@ -274,6 +278,7 @@ fn shade_boat_sprite(
         stimulus = color * boat_illumination(
             input.world_position_m, light, normal, bird_shadow_transmittance(input.world_position_m),
         );
+        if NIGHT_TRIAL { adaptation = night_trial_lamplit_adaptation(adaptation, boat_lamplight); }
     }
     var opacity = 1.0;
     if foundering {

@@ -1185,11 +1185,18 @@ fn lit_scene_surface(
         boat_shadow.x = 1.0;
     }
     let terrain_shadow_transmittance = landform_shadow_transmittance(surface_direct_light);
-    if illumination {
+    if illumination && !NIGHT_TRIAL {
         lantern_illumination = dot(
             lantern_scene_light(surface_direct_light, scene_surface, albedo, view, illumination),
             LUMINANCE_WEIGHTS,
         );
+    }
+    var lamplight = vec3<f32>(0.0);
+    if !NIGHT_TRIAL {
+        lamplight = lantern_scene_light(surface_direct_light, scene_surface, albedo, view, illumination);
+    } else if !illumination && night_trial_shows_lamps {
+        lamplight = night_trial_lamp_light(
+            surface_direct_light, scene_surface, select(response.bounce, albedo, is_land), light, view);
     }
     return fragment_surface_light(
         surface_direct_light,
@@ -1202,7 +1209,7 @@ fn lit_scene_surface(
         cloud_shadow_visibility,
     ) + max(contribution.x, contribution.y) * lightning_scene_light(
         surface_direct_light, scene_surface, response.bounce, view, illumination)
-        + lantern_scene_light(surface_direct_light, scene_surface, albedo, view, illumination);
+        + lamplight;
 }
 
 // The surface water's horizontal excursion at camera-relative `relative_m`
@@ -1258,6 +1265,7 @@ fn final_scene_color(
     surface_circle_position: vec4<f32>,
 ) -> vec4<f32> {
     var fragment_color = vec3<f32>(0.0);
+    if NIGHT_TRIAL { night_trial_shows_lamps = input.veiled > 0.0; }
     if input.is_terrain > 0.5 {
         fragment_color = lit_scene_surface(
             input.world_position_m,
@@ -1381,7 +1389,8 @@ fn illumination_fragment(
     atmosphere: SurfaceAtmosphereSample,
     surface_circle_position: vec4<f32>,
 ) -> IlluminationFragment {
-    let deck = lantern_deck_irradiance(input.position.xy);
+    var deck = vec3<f32>(0.0);
+    if !NIGHT_TRIAL { deck = lantern_deck_irradiance(input.position.xy); }
     let light = scene_illumination(input.world_position_m, atmosphere, surface_circle_position) + deck;
     let luminance = dot(light, LUMINANCE_WEIGHTS);
     let lanterns = lantern_illumination + dot(deck, LUMINANCE_WEIGHTS);

@@ -186,6 +186,9 @@ proved to be fun.
 
 ### Weather and light
 
+- **Clearer night:** whether the trial of that name replaces the present night,
+  which hides coasts and unlit boats almost completely. Black basalt coasts stay
+  faint in it until surf shows them.
 - **Clouds have no depth.** Rain onset and thickness need cloud depth, mixing
   and the humidity of the upper air. This is behind several questions here; cold
   oceans, for one, rain too rarely.

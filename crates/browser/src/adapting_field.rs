@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use wgpu::util::DeviceExt;
 
 use crate::ADAPTING_FIELD_BLUR_SHADER;
@@ -126,7 +125,9 @@ impl AdaptingField {
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Adapting field shader"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(ADAPTING_FIELD_BLUR_SHADER)),
+            source: wgpu::ShaderSource::Wgsl(crate::night_trial::night_trial_shader(
+                ADAPTING_FIELD_BLUR_SHADER,
+            )),
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Adapting field pipeline layout"),
