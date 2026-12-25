@@ -123,8 +123,13 @@ fn sampled_ground_bounce_conditions(position_m: vec2<f32>) -> GroundBounceCondit
     );
 }
 
-fn sampled_cloud_transmittance_at(plane_position_m: vec2<f32>, source_index: u32) -> f32 {
+fn sampled_cloud_transmittance_at(
+    plane_position_m: vec2<f32>,
+    source_index: u32,
+    low_cloud: f32,
+) -> f32 {
     return cloud_shadow_field_transmittance(
         occluder_field(plane_position_m, CLOUD_SHADOW_FIELD + source_index),
+        low_cloud,
     );
 }

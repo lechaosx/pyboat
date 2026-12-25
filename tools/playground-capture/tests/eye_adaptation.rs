@@ -560,7 +560,7 @@ fn cone_background_follows_the_physical_neural_response_as_the_view_pans() {
 
 #[test]
 fn pigment_recovers_and_bleaches_with_the_physical_kinetics() {
-    let day = ["21500", "2800", "15"];
+    let day = ["22000", "2800", "15"];
     let night = ["-10500", "2800", "15"];
     let state = |name: &str, camera, extra: &[&str]| -> [f32; 4] {
         let capture = capture(

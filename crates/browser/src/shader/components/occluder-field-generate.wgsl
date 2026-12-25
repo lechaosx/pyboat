@@ -49,7 +49,13 @@ fn generate_occluder_fields(
     var field = vec4<f32>(0.0);
     if layer < 2u {
         field = cloud_shadow_field(position_m, layer);
-        field.z *= exp(-scud_optical_depth(invocation_id.xy, layer));
+        let sea_m = sea_below_cloud_shadow_plane(position_m, layer);
+        let sea_weather = cloud_weather_field_from_environment_fields(
+            sea_m,
+            environment_field_sample(sea_m),
+        ).weather;
+        field.z *= exp(-scud_optical_depth(invocation_id.xy, layer))
+            * shower_transmittance(sea_weather.rain);
     } else {
         let elevation_m = broad_landform_elevation_m(position_m);
         let coarse_elevation_m = floor(elevation_m / LANDFORM_FIELD_COARSE_STEP_M)

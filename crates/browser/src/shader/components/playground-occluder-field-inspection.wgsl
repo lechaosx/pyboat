@@ -14,7 +14,7 @@ fn occluder_field_inspection_color(layer: u32, field: vec4<f32>) -> vec3<f32> {
     if layer < LANDFORM_FIELD {
         // Cloud shadow depth, from the transmittance along the Sun or the Moon.
         let tint = select(vec3<f32>(0.55, 0.72, 1.0), vec3<f32>(1.0, 0.62, 0.22), layer == CLOUD_SHADOW_FIELD);
-        return tint * (0.08 + 0.92 * (1.0 - cloud_shadow_field_transmittance(field)));
+        return tint * (0.08 + 0.92 * (1.0 - cloud_shadow_field_transmittance(field, 1.0)));
     }
     let height_m = field.x + field.y;
     if layer >= LANDFORM_HORIZON_FIELD {

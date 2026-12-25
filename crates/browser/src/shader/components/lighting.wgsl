@@ -1130,6 +1130,14 @@ fn celestial_cloud_transmittance_at(direct_light: CelestialReceiverLight) -> vec
             // The legacy look takes shadows only above a sea-level cutoff.
             && (!LEGACY_SHADOW_LOOK || source.direction.z > 0.04);
         if shadowed || EVALUATE_ALL_BRANCHES {
+            // Compromise: raised land takes no shade from showers and scud under a
+            // light within about 6 degrees of the horizon. The shade shifts by
+            // ten times the land's height there, which drew thin stripes along
+            // steep shores.
+            let low_cloud = max(
+                smoothstep(0.1, 0.2, source.direction.z),
+                1.0 - smoothstep(5.0, 15.0, direct_light.height_m),
+            );
             let sampled = sampled_cloud_transmittance_at(
                 projected_cloud_position(
                     direct_light.position_m,
@@ -1138,6 +1146,7 @@ fn celestial_cloud_transmittance_at(direct_light: CelestialReceiverLight) -> vec
                     cloud_shadow_direction(direct_light, source),
                 ),
                 source_index,
+                low_cloud,
             );
             transmittance[source_index] = select(1.0, sampled, shadowed);
         }

@@ -11,8 +11,8 @@ use std::{
 
 use browser::{PlaceView, find_place};
 use game::{
-    celestial_lighting, procedural_terrain_elevation_m, procedural_world_environment,
-    world_celestial_conditions,
+    celestial_lighting, procedural_terrain_elevation_m, procedural_weather,
+    procedural_world_environment, world_celestial_conditions,
 };
 use rapier2d_f64::glamx::Vec2 as Vector;
 use simulation::{TICKS_PER_SECOND, WorldGeometry};
@@ -92,7 +92,7 @@ fn moonlit_coast() -> View {
     })
 }
 
-/// The view at the first hour whose night has a high, bright Moon.
+/// The view at the first dry hour whose night has a high, bright Moon.
 fn moonlit(view: View) -> View {
     let position_m = Vector::new(view.camera_m[0], view.camera_m[1]);
     let world_time_seconds = (0..28 * 24)
@@ -106,8 +106,16 @@ fn moonlit(view: View) -> View {
             light.sun_direction[2] < -0.2
                 && light.moon_direction[2] > 0.7
                 && light.moon_intensity > 0.65 * game::FULL_MOON_SUNLIGHT_RATIO
+                && procedural_weather(
+                    world(),
+                    SEED,
+                    (world_time_seconds * TICKS_PER_SECOND as f64) as u64,
+                    position_m,
+                )
+                .rain_intensity
+                    == 0.0
         })
-        .expect("a lunar month should have a moonlit night");
+        .expect("a lunar month should have a dry moonlit night");
     View {
         world_time_seconds,
         ..view

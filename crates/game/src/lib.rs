@@ -3400,7 +3400,9 @@ pub fn derive_weather(
     // pressure band and the zonal belts lift. They are broader than the sky
     // that a receiver sees beneath the deck, while the finer bands' lift
     // changes within minutes and a few hundred metres. Compromise: rain from
-    // the finer bands' lift can fall beneath a clear canopy. Compromise: the
+    // the finer bands' lift can fall beneath a clear canopy, where it dims the
+    // Sun and Moon alone (`shower_transmittance` in
+    // `crates/browser/src/shader/components/clouds.wgsl`). Compromise: the
     // resolved ascent stays in the lower troposphere, short of the deep ascent
     // that builds real decks, so the deck is the lifted air's cloud wherever it
     // forms, drawn at the canopy's height. Compromise: the climate band's
