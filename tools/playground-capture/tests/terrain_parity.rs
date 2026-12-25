@@ -4073,9 +4073,11 @@ fn the_game_tints_shallow_water_with_its_bottom() {
 /// The bake holds the bed's composition as deep as water shows it, so baked
 /// water keeps directly evaluated water's brightness in every patch of the
 /// view: at the bench's reef coast, over the shallows of a beach where sand and
-/// rock share the bed, and at a polar ice edge, whose submerged beds
-/// keep their ground rather than the shore's land ice. The wide views start at
-/// 4 m, below their coarse texels' mix across the shoreline. The 5% bound lies
+/// rock share the bed, at a polar ice edge, whose submerged beds keep their
+/// ground rather than the shore's land ice, and at the wall of a drowned
+/// valley, where one cell of a landform grid that a shadow reach of 8 km
+/// coarsens to 64 m holds both deep and shallow bed. The wide views start at 4 m,
+/// below their coarse texels' mix across the shoreline. The 5% bound lies
 /// beyond the 3.4% the bake's filtering and the field grids leave, and well
 /// within the 47% by which a bed composed without its land-surface noise
 /// departs at the beach.
@@ -4085,15 +4087,38 @@ fn baked_water_shows_the_bed_direct_evaluation_shows() {
     let world = WorldGeometry::default();
     let (width, height) = (256, 144);
     let patch_pixels = 32;
-    for (seed, view_m, view_height_m, world_time_seconds, shallowest_m) in [
-        (SEED, Vector::new(-8_500.0, 0.0), 240.0_f32, 37.0, 4.0),
-        (1, Vector::new(8_030.0, -9_380.0), 40.0, 11_483_872.0, 0.5),
+    for (seed, view_m, view_height_m, world_time_seconds, shallowest_m, shadow_reach_m) in [
+        (
+            SEED,
+            Vector::new(-8_500.0, 0.0),
+            240.0_f32,
+            37.0,
+            4.0,
+            320.0,
+        ),
+        (
+            1,
+            Vector::new(8_030.0, -9_380.0),
+            40.0,
+            11_483_872.0,
+            0.5,
+            320.0,
+        ),
         (
             SEED,
             Vector::new(6_600.0, 28_000.0),
             2_400.0,
             15_595_200.0,
             4.0,
+            320.0,
+        ),
+        (
+            4,
+            Vector::new(16_227.0, -13_216.0),
+            60.0,
+            67_000.0,
+            4.0,
+            8_000.0,
         ),
     ] {
         let render = |label, diagnostic| {
@@ -4118,6 +4143,8 @@ fn baked_water_shows_the_bed_direct_evaluation_shows() {
                     "1,1,1,0",
                     "--caustics",
                     "off",
+                    "--landform-lighting",
+                    &format!("1,1,{shadow_reach_m},0"),
                 ],
             )
         };
@@ -4163,6 +4190,78 @@ fn baked_water_shows_the_bed_direct_evaluation_shows() {
                 baked / direct,
             );
         }
+    }
+}
+
+/// Water keeps its colour across the depth where it stops reading its bed, also
+/// where a gale or a storm stirs sand from beds deeper still: the median colour
+/// over beds up to 4 m shallower than that lies within 8 of 255 of the one over
+/// beds up to 4 m deeper. A line of stirred sand ending there takes over 30.
+#[test]
+fn water_keeps_its_colour_where_its_bed_ends_in_strong_wind() {
+    let world = WorldGeometry::default();
+    let (width, height) = (256, 144);
+    let pixel_m = 40.0 / height as f32;
+    for (label, seed, view_m, world_time_seconds) in [
+        ("gale", SEED, Vector::new(-7_674.0, 2_492.0), 3_637.0),
+        ("storm", SEED, Vector::new(16_342.0, 11_912.0), 572_138.0),
+    ] {
+        let image = render_capture(
+            &format!("bed-end-{label}"),
+            &[
+                "--seed",
+                &seed.to_string(),
+                "--camera-x",
+                &view_m.x.to_string(),
+                "--camera-y",
+                &view_m.y.to_string(),
+                "--view-height",
+                "40",
+                "--world-time",
+                &world_time_seconds.to_string(),
+                "--cloud-shadows",
+                "0",
+            ],
+        );
+        let median = |depths_m: std::ops::Range<f32>| -> [u8; 3] {
+            let pixels: Vec<&[u8; 4]> = image
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| {
+                    let offset_m = Vector::new(
+                        (index % width) as f32 + 0.5 - 0.5 * width as f32,
+                        0.5 * height as f32 - (index / width) as f32 - 0.5,
+                    );
+                    depths_m.contains(&procedural_water_depth_m(
+                        world,
+                        seed,
+                        world_time_seconds,
+                        view_m + pixel_m * offset_m,
+                    ))
+                })
+                .map(|(_, pixel)| pixel)
+                .collect();
+            assert!(
+                pixels.len() >= 500,
+                "{label}: {} pixels {depths_m:?} m deep",
+                pixels.len()
+            );
+            [0, 1, 2].map(|channel| {
+                let mut values: Vec<u8> = pixels.iter().map(|pixel| pixel[channel]).collect();
+                values.sort_unstable();
+                values[values.len() / 2]
+            })
+        };
+        let (shallower, deeper) = (median(96.0..100.0), median(100.0..104.0));
+        assert!(
+            shallower
+                .iter()
+                .zip(deeper)
+                .all(|(&shallower, deeper)| shallower.abs_diff(deeper) <= 8),
+            "{label}: {shallower:?} up to 100 m deep, {deeper:?} beyond",
+        );
     }
 }
 

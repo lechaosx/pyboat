@@ -983,8 +983,8 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
         // median wind, then under 2.9 m/s; over a bed of fine sediment alone
         // 3 m deep under waves stressing it by 0.3 Pa; that bed 20 m deep
         // under the climate's 99th percentile wind, then its median; a sand
-        // bed 10 km deep under the 99th percentile; and a bare rock bed 5 m
-        // deep under it. Below, in 0.1 g/m², what a bed of fine sediment alone
+        // bed 10 km deep under the 99th percentile; a bare rock bed 5 m deep
+        // under it; and a bed all sand 80 m deep under 18 m/s. Below, in 0.1 g/m², what a bed of fine sediment alone
         // gives the column above it, by columns 2^(i/2 - 1) m deep, under
         // winds of 0, 3, 6, 9, 12, 15, 20 and 25 m/s by rows.
         let column = u32(input.position.x);
@@ -993,14 +993,16 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
         let storm_m_s = WIND_CLIMATE_WEIBULL.y * pow(log(100.0), 1.0 / WIND_CLIMATE_WEIBULL.x);
         var value = 0.0;
         if row == 0u {
-            var depths_m = array<f32, 15>(
+            var depths_m = array<f32, 16>(
                 2.0, 3.0, 5.0, 7.0, 10.0, 2.0, 3.0, 5.0, 7.0, 10.0, 3.0, 20.0, 20.0, 10000.0, 5.0,
+                80.0,
             );
-            var winds_m_s = array<f32, 15>(
+            var winds_m_s = array<f32, 16>(
                 median_m_s, median_m_s, median_m_s, median_m_s, median_m_s,
                 2.9, 2.9, 2.9, 2.9, 2.9, 0.0, storm_m_s, median_m_s, storm_m_s, storm_m_s,
+                18.0,
             );
-            let case_index = min(column, 14u);
+            let case_index = min(column, 15u);
             let depth_m = depths_m[case_index];
             let wind_m_s = winds_m_s[case_index];
             var speed_m_s = wave_orbital_speed_at_bed_m_s(
@@ -1015,7 +1017,7 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
             if case_index == 10u {
                 speed_m_s = sqrt(0.3 / (0.5 * SEAWATER_DENSITY_KG_M3 * WAVE_FRICTION_FACTOR));
             }
-            value = 100.0 * stirred_fine_sediment_g_m3(availability, speed_m_s, depth_m);
+            value = 100.0 * stirred_fine_sediment_g_m3(availability, speed_m_s, depth_m, wind_m_s);
         } else {
             var winds_m_s = array<f32, 8>(0.0, 3.0, 6.0, 9.0, 12.0, 15.0, 20.0, 25.0);
             let wind_m_s = winds_m_s[min(row - 1u, 7u)];
@@ -1025,7 +1027,7 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
                 wave_peak_wavelength_m(wind_sea(wind_m_s)),
                 depth_m,
             );
-            value = 10.0 * depth_m * stirred_fine_sediment_g_m3(1.0, speed_m_s, depth_m);
+            value = 10.0 * depth_m * stirred_fine_sediment_g_m3(1.0, speed_m_s, depth_m, wind_m_s);
         }
         let units = u32(round(clamp(value, 0.0, 65535.0)));
         return vec4<f32>(linear_material_color(vec3<f32>(
@@ -1052,6 +1054,7 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
                 depth_m,
             ),
             depth_m,
+            median_m_s,
         );
         var added = vec2<f32>(0.0);
         for (var index = 0u; index < 2u; index++) {

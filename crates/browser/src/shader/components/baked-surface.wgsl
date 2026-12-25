@@ -341,19 +341,22 @@ fn scene_surface_at(
     let climate = atmosphere.climate;
     // The landform grid's broad elevation bounds the bed: offshore the bed
     // deepens from it, and coastal and land detail vanish. Open water over a
-    // bed beyond what anything reads needs no bake. The 2 m margin covers the
-    // grid's interpolation.
-    let broad_depth_m = -sampled_broad_landform_elevation_m(position_m) - 2.0;
-    let bed_depth_m = min(shaped_bed_depth_m(broad_depth_m), OCEAN_FLOOR_DEPTH_M);
-    let offshore = broad_depth_m > 0.0;
+    // bed beyond `baked_bed_reach_m` needs no bake.
+    let least_broad_depth_m = -broad_landform_ceiling_m(position_m);
+    let least_depth_m = min(shaped_bed_depth_m(least_broad_depth_m), OCEAN_FLOOR_DEPTH_M);
+    let offshore = least_broad_depth_m > 0.0;
     var cluster = TerrainNoiseSample(0.0, vec2<f32>(0.0));
     var openness = FLOE_OPEN_WATER;
     if offshore || EVALUATE_ALL_BRANCHES {
         cluster = terrain_broad_noise(TERRAIN_CLUSTER_NOISE, position_m, circle_position);
-        openness = sea_ice_openness(climate, cluster.value, -bed_depth_m);
+        openness = sea_ice_openness(climate, cluster.value, -least_depth_m);
     }
-    let unseen = bed_depth_m + min(water_height_m, 0.0) > baked_bed_reach_m();
-    if offshore && unseen && openness >= FLOE_OPEN_WATER {
+    let unseen = least_depth_m + min(water_height_m, 0.0) > baked_bed_reach_m();
+    if offshore && unseen && openness >= FLOE_OPEN_WATER && !EVALUATE_ALL_BRANCHES {
+        let bed_depth_m = min(
+            shaped_bed_depth_m(-sampled_broad_landform_elevation_m(position_m)),
+            OCEAN_FLOOR_DEPTH_M,
+        );
         return SceneSurface(
             -bed_depth_m,
             vec2<f32>(0.0),

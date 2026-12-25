@@ -764,19 +764,48 @@ fn erodible_fine_sediment_g_m2(stress_pa: f32) -> f32 {
     return 1000.0 * min(1.43 * pow(max(stress_pa - 0.01, 0.0), 1.97), 0.5);
 }
 
-// Fine sediment held in suspension over a bed `depth_m` deep, of which
-// `availability` holds fine sediment, under waves moving the bed at
-// `orbital_speed_m_s`: in proportion to the excess of the squared speed over
-// the threshold's where erosion by an excess-stress law balances settling,
-// up to what the bed gives up to the waves' stress, τ = ρ f_w u² / 2, mixed
-// through the column. Compromises: the load follows the present waves
-// without settling lag; and the column is mixed from bed to surface.
-fn stirred_fine_sediment_g_m3(availability: f32, orbital_speed_m_s: f32, depth_m: f32) -> f32 {
+// The depth to which `wind_m_s` mixes a stratified sea from its surface:
+// Pollard, Rhines and Thompson's (1973, Geophys. Fluid Dyn. 4)
+// 2^(3/4) u* / √(N f), with the water's friction velocity u* from Large and
+// Pond's (1981, J. Phys. Oceanogr. 11) drag; 25 m at 12 m/s, 43 m at 18 m/s.
+// Compromise: a shelf's stratification in the warm season, N = 0.01 1/s, and
+// the turning rate f = 10⁻⁴ 1/s of 43° latitude stand for every place and
+// season, where a winter shelf may mix to its bed.
+fn wind_mixed_depth_m(wind_m_s: f32) -> f32 {
+    let drag = 1.0e-3 * max(1.2, 0.49 + 0.065 * wind_m_s);
+    let friction_velocity_m_s = wind_m_s * sqrt(1.22 / SEAWATER_DENSITY_KG_M3 * drag);
+    return 1.6817928 * friction_velocity_m_s / sqrt(0.01 * 1.0e-4);
+}
+
+// How far above a deep bed the waves of a storm lift its sediment: the plume
+// two hurricanes left over a bed 70 m deep topped 30 m (Dickey et al. 1998,
+// Geophys. Res. Lett. 25).
+const SEDIMENT_PLUME_HEIGHT_M: f32 = 30.0;
+
+// Fine sediment that the upper water, which returns the light, holds over a
+// bed `depth_m` deep, of which `availability` holds fine sediment, under waves
+// moving the bed at `orbital_speed_m_s` and `wind_m_s`: in proportion to the
+// excess of the squared speed over the threshold's where erosion by an
+// excess-stress law balances settling, up to what the bed gives up to the
+// waves' stress, τ = ρ f_w u² / 2, mixed through the column. Over deeper beds
+// it thins out as the wind's mixed layer ends within the plume above the bed
+// and then short of it, since a storm's sediment reaches the upper water only
+// once mixing from the surface and from the bed meet (Gentil et al. 2021,
+// EGU21-7239). Compromises: the load follows the present waves without settling
+// lag; and a plume beneath clear water is not drawn.
+fn stirred_fine_sediment_g_m3(
+    availability: f32,
+    orbital_speed_m_s: f32,
+    depth_m: f32,
+    wind_m_s: f32,
+) -> f32 {
     let squared_speed = orbital_speed_m_s * orbital_speed_m_s;
     let threshold = FINE_SEDIMENT_THRESHOLD_ORBITAL_SPEED_M_S;
     let excess = max(squared_speed / (threshold * threshold) - 1.0, 0.0);
     let stress_pa = 0.5 * SEAWATER_DENSITY_KG_M3 * WAVE_FRICTION_FACTOR * squared_speed;
-    return availability * min(
+    let mixed_depth_m = wind_mixed_depth_m(wind_m_s);
+    let risen_share = 1.0 - smoothstep(mixed_depth_m, mixed_depth_m + SEDIMENT_PLUME_HEIGHT_M, depth_m);
+    return risen_share * availability * min(
         FINE_SEDIMENT_RESUSPENSION_G_M3 * excess,
         erodible_fine_sediment_g_m2(stress_pa) / max(depth_m, 0.01),
     );
