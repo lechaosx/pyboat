@@ -3371,6 +3371,7 @@ impl BrowserGame {
         boat_key: String,
         simple_trial: bool,
         night_trial: bool,
+        bright_trial: bool,
     ) -> Result<BrowserGame, JsValue> {
         console_error_panic_hook::set_once();
         let window =
@@ -3428,6 +3429,9 @@ impl BrowserGame {
             } else {
                 if night_trial {
                     crate::start_night_trial();
+                }
+                if bright_trial {
+                    crate::start_bright_trial();
                 }
                 Box::new(
                     Renderer::new(

@@ -177,17 +177,18 @@ impl VisionPass {
             &[("FIRST_VISION_MIP", 1.0)],
         );
         let downsample = pipeline("vision_downsample", &input_layout, &mip_targets, &[]);
+        let bright_trial = ("BRIGHT_TRIAL", f64::from(crate::bright_trial::on()));
         let finish = pipeline(
             "vision_finish",
             &finish_layout,
             &[Some(output_format.into())],
-            &[],
+            &[bright_trial],
         );
         let unfiltered = pipeline(
             "vision_finish",
             &finish_layout,
             &[Some(output_format.into())],
-            &[("APPLY_ACUITY", 0.0)],
+            &[("APPLY_ACUITY", 0.0), bright_trial],
         );
         let no_boats = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("No boats"),
