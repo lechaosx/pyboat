@@ -2,12 +2,13 @@
 //! pass lays over the scene and its boats.
 
 use bytemuck::{Pod, Zeroable};
+use game::fog::{FOG_OCTAVES, fog_octave};
 use rapier2d_f64::glamx::Vec2;
 use simulation::WorldGeometry;
 
 use crate::{
-    OCCLUDER_FIELD_TEXELS, VISION_COLOR_FORMAT, VISION_LUMINANCE_FORMAT, noise_time_uniform,
-    scud::ScudField,
+    OCCLUDER_FIELD_TEXELS, VISION_COLOR_FORMAT, VISION_LUMINANCE_FORMAT, fog::fog_in_view,
+    noise_time_uniform, scud::ScudField,
 };
 
 /// Pixels of the scene along each side of one that the clouds are drawn with.
@@ -16,6 +17,8 @@ const SCALE: u32 = 3;
 const SHRED_VERTICES: u32 = 6 * 8 * 4;
 /// Room for the shreds of one view.
 const MOST_SHREDS: usize = 2_048;
+/// Six for each of FOG_CELLS in fog-layer.wgsl.
+const FOG_VERTICES: u32 = 6 * 16 * 9;
 const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 
 #[repr(C)]
@@ -30,6 +33,17 @@ struct ShredInstance {
 impl ShredInstance {
     const ATTRIBUTES: [wgpu::VertexAttribute; 4] =
         wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x2, 2 => Uint32x4, 3 => Float32];
+}
+
+/// `FogOctave` in fog-layer.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct FogOctaveUniform {
+    ages_s: [f32; 2],
+    weights: [f32; 2],
+    keys: [u32; 2],
+    wavelength_m: f32,
+    amplitude: f32,
 }
 
 struct Targets {
@@ -49,17 +63,23 @@ pub struct CloudLayerPass {
     no_shadows: wgpu::BindGroup,
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
+    fog_pipeline: wgpu::RenderPipeline,
+    fog_octaves: wgpu::Buffer,
+    evaluate_all_branches: bool,
+    fogged: bool,
     picture_layout: wgpu::BindGroupLayout,
     targets: Option<Targets>,
 }
 
 impl CloudLayerPass {
     /// `scene_uniforms_layout` holds the scene's uniforms alone, and
-    /// `scene_layout` all that the scene reads.
+    /// `scene_layout` all that the scene reads. `evaluate_all_branches` draws fog
+    /// where there is none, for benchmarks.
     pub fn new(
         device: &wgpu::Device,
         scene_uniforms_layout: &wgpu::BindGroupLayout,
         scene_layout: &wgpu::BindGroupLayout,
+        evaluate_all_branches: bool,
     ) -> Self {
         let layer_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Cloud layer"),
@@ -69,7 +89,19 @@ impl CloudLayerPass {
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Cloud layer"),
-            entries: &[texture_entry(0, false)],
+            entries: &[
+                texture_entry(0, false),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
         });
         let shadow_layout = cloud_shadow_layout(device);
         let (shadow_layers, shadows) = cloud_shadows(device, &shadow_layout, OCCLUDER_FIELD_TEXELS);
@@ -99,7 +131,11 @@ impl CloudLayerPass {
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &ShredInstance::ATTRIBUTES,
         })];
-        let pipeline = |label, entries: [&str; 2], layouts: &[_], targets: &[_], constants| {
+        let pipeline = |label, entries: [_; 2], layouts: &[_], targets: &[_], consts, buffers| {
+            let compilation_options = wgpu::PipelineCompilationOptions {
+                constants: consts,
+                ..Default::default()
+            };
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(
@@ -112,17 +148,14 @@ impl CloudLayerPass {
                 vertex: wgpu::VertexState {
                     module: &layer_shader,
                     entry_point: Some(entries[0]),
-                    buffers: &instances,
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants,
-                        ..Default::default()
-                    },
+                    buffers,
+                    compilation_options: compilation_options.clone(),
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &layer_shader,
                     entry_point: Some(entries[1]),
                     targets,
-                    compilation_options: Default::default(),
+                    compilation_options,
                 }),
                 primitive: Default::default(),
                 depth_stencil: None,
@@ -145,13 +178,34 @@ impl CloudLayerPass {
                 &[Some(scene_layout), Some(&layout)],
                 &layer_targets,
                 &[("IGNORE_SCUD_SHADOW", 1.0)],
+                &instances[..],
             ),
+            fog_pipeline: pipeline(
+                "Fog",
+                ["vertex_fog", "fragment_fog"],
+                &[Some(scene_layout), Some(&layout)],
+                &layer_targets,
+                &[(
+                    "EVALUATE_ALL_BRANCHES",
+                    f64::from(u8::from(evaluate_all_branches)),
+                )],
+                &[],
+            ),
+            fog_octaves: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Fog octaves"),
+                size: size_of::<[FogOctaveUniform; FOG_OCTAVES]>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            evaluate_all_branches,
+            fogged: false,
             shadow_pipeline: pipeline(
                 "Shadows of clouds below the camera",
                 ["vertex_shred_shadow", "fragment_shred_shadow"],
                 &[Some(scene_uniforms_layout)],
                 &[Some(shadow_target)],
                 &[],
+                &instances[..],
             ),
             shadow_layers,
             shadows,
@@ -233,6 +287,21 @@ impl CloudLayerPass {
                 body: shred.body,
             })
             .collect();
+        self.fogged = self.evaluate_all_branches
+            || fog_in_view(world_geometry, match_seed, camera_m, view_m, time_seconds);
+        if self.fogged {
+            let octaves: [_; FOG_OCTAVES] = std::array::from_fn(|octave| {
+                let octave = fog_octave(match_seed, octave, time_seconds);
+                FogOctaveUniform {
+                    ages_s: octave.ages_s,
+                    weights: octave.weights,
+                    keys: octave.keys,
+                    wavelength_m: octave.wavelength_m,
+                    amplitude: octave.amplitude,
+                }
+            });
+            queue.write_buffer(&self.fog_octaves, 0, bytemuck::cast_slice(&octaves));
+        }
         self.shred_count = shreds.len() as u32;
         if self.shred_count == 0 {
             return;
@@ -276,7 +345,7 @@ impl CloudLayerPass {
         scene: &wgpu::BindGroup,
         surface_height: &wgpu::TextureView,
     ) {
-        if self.shred_count == 0 {
+        if self.shred_count == 0 && !self.fogged {
             return;
         }
         let scene_size = surface_height.texture().size();
@@ -291,10 +360,16 @@ impl CloudLayerPass {
         let layer = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Cloud layer"),
             layout: &self.layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(surface_height),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(surface_height),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.fog_octaves.as_entire_binding(),
+                },
+            ],
         });
         let attachments = [&targets.color, &targets.luminance].map(|view| {
             Some(wgpu::RenderPassColorAttachment {
@@ -312,9 +387,17 @@ impl CloudLayerPass {
             color_attachments: &attachments,
             ..Default::default()
         });
-        pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, scene, &[]);
         pass.set_bind_group(1, &layer, &[]);
+        // Scud hangs above the fog.
+        if self.fogged {
+            pass.set_pipeline(&self.fog_pipeline);
+            pass.draw(0..FOG_VERTICES, 0..1);
+        }
+        if self.shred_count == 0 {
+            return;
+        }
+        pass.set_pipeline(&self.pipeline);
         pass.set_vertex_buffer(0, self.shreds.slice(..));
         pass.draw(0..SHRED_VERTICES, 0..self.shred_count);
     }
@@ -323,7 +406,7 @@ impl CloudLayerPass {
     pub fn picture(&self) -> Option<&wgpu::BindGroup> {
         self.targets
             .as_ref()
-            .filter(|_| self.shred_count > 0)
+            .filter(|_| self.shred_count > 0 || self.fogged)
             .map(|targets| &targets.picture)
     }
 }

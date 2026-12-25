@@ -10,6 +10,8 @@ struct SceneUniforms {
     world_size_m: vec2<f32>,
     inverse_world_size_m: vec2<f32>,
     css_view_height_px: f32,
+    // The share of the light on them that fog sends back over the view.
+    fog_reflectance: f32,
     world_phases_and_pixel_footprint_m: vec4<f32>,
     pressure_noise_times: array<vec4<u32>, 4>,
     ocean_current_noise_time: vec4<u32>,

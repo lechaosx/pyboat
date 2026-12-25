@@ -1128,6 +1128,53 @@ fn saturated_adiabatic_lapse_rate_c_per_m(temperature_c: f32, pressure_hpa: f32)
 const DRY_AIR_GAS_CONSTANT_J_KG_K: f32 = 287.05;
 const WATER_DENSITY_KG_M3: f32 = 1000.0;
 
+struct ParcelCondensation {
+    liquid_share: f32,
+    saturation_g_kg: f32,
+    // Relative growth of the saturation per kelvin.
+    saturation_growth_per_c: f32,
+    latent_heating_factor: f32,
+};
+
+fn parcel_condensation(temperature_c: f32, pressure_hpa: f32) -> ParcelCondensation {
+    let mixed_phase_ramp = clamp(1.0 + temperature_c / MIXED_PHASE_RANGE_C, 0.0, 1.0);
+    let liquid_share = mixed_phase_ramp * mixed_phase_ramp;
+    let liquid_share_growth_per_c = select(
+        0.0,
+        2.0 * mixed_phase_ramp / MIXED_PHASE_RANGE_C,
+        mixed_phase_ramp < 1.0,
+    );
+    let water_saturation_hpa = magnus_vapor_pressure_hpa(
+        WATER_MAGNUS_COEFFICIENTS,
+        temperature_c,
+    );
+    let ice_saturation_hpa = magnus_vapor_pressure_hpa(
+        ICE_MAGNUS_COEFFICIENTS,
+        temperature_c,
+    );
+    let saturation_hpa = liquid_share * water_saturation_hpa
+        + (1.0 - liquid_share) * ice_saturation_hpa;
+    let mixed_saturation_growth_per_c = (
+        liquid_share * water_saturation_hpa
+            * magnus_growth_per_c(WATER_MAGNUS_COEFFICIENTS, temperature_c)
+        + (1.0 - liquid_share) * ice_saturation_hpa
+            * magnus_growth_per_c(ICE_MAGNUS_COEFFICIENTS, temperature_c)
+        + liquid_share_growth_per_c * (water_saturation_hpa - ice_saturation_hpa)
+    ) / saturation_hpa;
+    let saturation_g_kg = specific_humidity_g_kg(saturation_hpa, pressure_hpa);
+    let latent_warming_c_per_g_kg = liquid_share * LATENT_WARMING_C_PER_G_KG
+        + (1.0 - liquid_share) * SUBLIMATION_WARMING_C_PER_G_KG;
+    let latent_heating_factor = 1.0 / (
+        1.0 + latent_warming_c_per_g_kg * mixed_saturation_growth_per_c * saturation_g_kg
+    );
+    return ParcelCondensation(
+        liquid_share,
+        saturation_g_kg,
+        mixed_saturation_growth_per_c,
+        latent_heating_factor,
+    );
+}
+
 // Low cloud cover, the rain index under it, and the optical depth of its
 // cloudy part.
 fn low_cloud(
@@ -1137,35 +1184,12 @@ fn low_cloud(
 ) -> vec3<f32> {
     let parcel_temperature_c = surface_air_temperature_c
         - DRY_ADIABATIC_LAPSE_RATE_C_PER_M * lifted_m;
-    let mixed_phase_ramp = clamp(1.0 + parcel_temperature_c / MIXED_PHASE_RANGE_C, 0.0, 1.0);
-    let liquid_share = mixed_phase_ramp * mixed_phase_ramp;
-    let liquid_share_growth_per_c = select(
-        0.0,
-        2.0 * mixed_phase_ramp / MIXED_PHASE_RANGE_C,
-        mixed_phase_ramp < 1.0,
-    );
-    let water_saturation_hpa = magnus_vapor_pressure_hpa(
-        WATER_MAGNUS_COEFFICIENTS,
-        parcel_temperature_c,
-    );
-    let ice_saturation_hpa = magnus_vapor_pressure_hpa(
-        ICE_MAGNUS_COEFFICIENTS,
-        parcel_temperature_c,
-    );
-    let saturation_hpa = liquid_share * water_saturation_hpa
-        + (1.0 - liquid_share) * ice_saturation_hpa;
-    let mixed_saturation_growth_per_c = (
-        liquid_share * water_saturation_hpa
-            * magnus_growth_per_c(WATER_MAGNUS_COEFFICIENTS, parcel_temperature_c)
-        + (1.0 - liquid_share) * ice_saturation_hpa
-            * magnus_growth_per_c(ICE_MAGNUS_COEFFICIENTS, parcel_temperature_c)
-        + liquid_share_growth_per_c * (water_saturation_hpa - ice_saturation_hpa)
-    ) / saturation_hpa;
     let parcel_pressure_hpa = pressure_at_height_hpa(
         lifted_m,
         0.5 * (surface_air_temperature_c + parcel_temperature_c),
     );
-    let saturation_g_kg = specific_humidity_g_kg(saturation_hpa, parcel_pressure_hpa);
+    let parcel = parcel_condensation(parcel_temperature_c, parcel_pressure_hpa);
+    let saturation_g_kg = parcel.saturation_g_kg;
     let critical_relative_humidity = SURFACE_CRITICAL_RELATIVE_HUMIDITY
         + (CLOUD_LEVEL_CRITICAL_RELATIVE_HUMIDITY - SURFACE_CRITICAL_RELATIVE_HUMIDITY)
             * min(lifted_m / CLOUD_LEVEL_HEIGHT_M, 1.0);
@@ -1185,12 +1209,7 @@ fn low_cloud(
         cover = 0.5 * rise * rise;
         condensate_per_spread = rise * rise * rise / 6.0;
     }
-    let latent_warming_c_per_g_kg = liquid_share * LATENT_WARMING_C_PER_G_KG
-        + (1.0 - liquid_share) * SUBLIMATION_WARMING_C_PER_G_KG;
-    let latent_heating_factor = 1.0 / (
-        1.0 + latent_warming_c_per_g_kg * mixed_saturation_growth_per_c * saturation_g_kg
-    );
-    let cloud_water_g_kg = latent_heating_factor * spread_g_kg * condensate_per_spread;
+    let cloud_water_g_kg = parcel.latent_heating_factor * spread_g_kg * condensate_per_spread;
     let bergeron_factor = 1.0 + BERGERON_GAIN_PER_SQRT_C * sqrt(
         clamp(BERGERON_ONSET_C - parcel_temperature_c, 0.0, BERGERON_RANGE_C),
     );
@@ -1211,12 +1230,12 @@ fn low_cloud(
     // which sets extinction per mass of water, weighted by the liquid share.
     // Compromise: the whole cloud takes its top's density and phase.
     let parcel_temperature_k = parcel_temperature_c + 273.15;
-    let condensate_gradient_kg_kg_m = 1.0e-3 * latent_heating_factor * saturation_g_kg * (
-        mixed_saturation_growth_per_c * DRY_ADIABATIC_LAPSE_RATE_C_PER_M
+    let condensate_gradient_kg_kg_m = 1.0e-3 * parcel.latent_heating_factor * saturation_g_kg * (
+        parcel.saturation_growth_per_c * DRY_ADIABATIC_LAPSE_RATE_C_PER_M
             - 1.0 / (DRY_AIR_SCALE_HEIGHT_M_PER_K * parcel_temperature_k)
     );
-    let inverse_effective_radius_per_m = liquid_share / 10.0e-6
-        + (1.0 - liquid_share) / 30.0e-6;
+    let inverse_effective_radius_per_m = parcel.liquid_share / 10.0e-6
+        + (1.0 - parcel.liquid_share) / 30.0e-6;
     let air_density_kg_m3 = 100.0 * parcel_pressure_hpa
         / (DRY_AIR_GAS_CONSTANT_J_KG_K * parcel_temperature_k);
     let in_cloud_water_kg_kg = 1.0e-3 * cloud_water_g_kg / max(cover, 1e-6);
