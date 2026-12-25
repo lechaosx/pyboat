@@ -19,9 +19,9 @@ use std::f64::consts::{PI, TAU};
 
 use bytemuck::{Pod, Zeroable};
 use game::{
-    NIGHT_SKY_LIGHT, ZENITH_DAYLIGHT_LUX, celestial_lighting, dinghy_parameters, ocean_wave_table,
-    procedural_ground_elevation_m, procedural_world_environment_interpolated, rain_rate_mm_h,
-    salvage::Goods, sea_orbital_displacement_m,
+    CelestialLighting, NIGHT_SKY_LIGHT, ZENITH_DAYLIGHT_LUX, celestial_lighting, dinghy_parameters,
+    ocean_wave_table, procedural_ground_elevation_m, procedural_world_environment_interpolated,
+    rain_rate_mm_h, salvage::Goods, sea_orbital_displacement_m,
 };
 use half::f16;
 use rapier2d_f64::glamx::Vec2 as Vector;
@@ -90,7 +90,7 @@ fn inked(ink: Ink, sun_height: f32, alpha: f32) -> [f32; 4] {
 }
 
 /// What the light lets an eye make out, as in the picture of the other levels.
-/// Compromise: it knows no clouds and adapts at once.
+/// Compromise: it knows no clouds but those of showers, and adapts at once.
 struct Sight {
     /// Sky, Sun and Moon on level ground, relative to the brightest daylight.
     light: f32,
@@ -104,7 +104,7 @@ impl Sight {
     fn new(
         world_geometry: WorldGeometry,
         frame: &SimpleTrialFrame,
-        sky: game::CelestialLighting,
+        sky: CelestialLighting,
     ) -> Self {
         let light = (sky.ambient_intensity
             + sky.sun_intensity * sky.sun_direction[2].max(0.0)
@@ -158,6 +158,16 @@ impl Sight {
 /// Nodes along each side of the view between which the fog is interpolated.
 /// Keep synchronized with simple-trial.wgsl.
 const FOG_NODES: usize = 9;
+
+/// `sky` without what a shower's cloud takes of the Sun's and the Moon's light,
+/// as `shower_transmittance` in clouds.wgsl works it out. Compromise: the rain
+/// at the view's centre stands for all of it.
+fn sky_under_rain(mut sky: CelestialLighting, rain_index: f32) -> CelestialLighting {
+    let passed = 1.0 - smoothstep(0.0, 0.6, rain_index);
+    sky.sun_intensity *= passed;
+    sky.moon_intensity *= passed;
+    sky
+}
 
 /// The share of the light from below that rain lets through, as `air_depths` in
 /// composition.wgsl works it out. Compromises: the rain at the view's centre
@@ -952,7 +962,11 @@ impl SimpleTrialPicture {
         });
 
         let sky = celestial_lighting(environment.celestial);
-        let sight = Sight::new(world_geometry, frame, sky);
+        let sight = Sight::new(
+            world_geometry,
+            frame,
+            sky_under_rain(sky, environment.weather.rain_intensity),
+        );
         let seen: Vec<u8> = (0..self.ground.size[0] * self.ground.size[1])
             .map(|index| {
                 let cell = [index % self.ground.size[0], index / self.ground.size[0]];
@@ -1257,6 +1271,33 @@ mod tests {
             Sight::new(world, &SimpleTrialFrame { scenes, ..frame }, sky(0.0)).of(beside)
         });
         assert_eq!(with_trader, alone);
+    }
+
+    #[test]
+    fn a_shower_hides_what_the_moon_shows() {
+        let world = WorldGeometry::default();
+        let mut sky = celestial_lighting(game::CelestialConditions {
+            geographic_latitude_degrees: 0.0,
+            celestial_latitude_degrees: 0.0,
+            season_phase: 0.0,
+            day_phase: 0.0,
+            lunar_longitude_phase: 0.5,
+        });
+        sky.moon_direction = [0.0, 0.0, 1.0];
+        sky.moon_intensity = game::FULL_MOON_SUNLIGHT_RATIO;
+        let frame = SimpleTrialFrame {
+            world_geometry: world,
+            match_seed: 0,
+            clock: (0, 0.0),
+            camera_m: Vector::ZERO,
+            view_height_m: 15.0,
+            scenes: &[],
+            flotsam: &[],
+            elapsed_seconds: 0.0,
+        };
+        let [dry, wet] = [0.0, 0.8]
+            .map(|rain| Sight::new(world, &frame, sky_under_rain(sky, rain)).of(Vector::ZERO));
+        assert!(wet < 0.7 * dry, "{wet} under a shower, {dry} beside it");
     }
 
     #[test]
