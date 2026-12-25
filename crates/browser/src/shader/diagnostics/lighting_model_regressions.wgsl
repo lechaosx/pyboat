@@ -484,6 +484,7 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
             elevation_m,
             sediment_share,
             select(0.0, ground_run_up_m(select(0.1, 0.0, row == 3u), sediment_share, weather), row >= 2u),
+            RUN_UP_SECONDS / wave_period_s(weather.wave_peak_wavelength_m),
             0.3,
             weather.air_temperature_c,
         );

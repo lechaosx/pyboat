@@ -342,12 +342,14 @@ fn ground_wet_share(
     weather: GroundWeather,
 ) -> f32 {
     let run_up_m = ground_run_up_m(slope, sediment_share, weather);
+    let waves = RUN_UP_SECONDS / wave_period_s(weather.wave_peak_wavelength_m);
     let albedo = dot(color, LUMINANCE_WEIGHTS);
     let tidal = tidal_wet_share(
         position_m,
         elevation_m,
         sediment_share,
         run_up_m,
+        waves,
         albedo,
         weather.air_temperature_c,
     );
@@ -488,13 +490,30 @@ const SAND_CAPILLARY_RISE_M: f32 = 0.33;
 // optically active top millimetre at a porosity of 0.4. A named estimate.
 const WET_SURFACE_WATER_MM: f32 = 0.4;
 
+// How long run-ups keep ground wet: about as long as `WET_SURFACE_WATER_MM`
+// lasts by day. A named estimate, to which the reach is not sensitive: over
+// three hours it lies 9% higher.
+const RUN_UP_SECONDS: f32 = 3600.0;
+
+// The share of ground `above_m` over the water that any of `waves` wets. Their
+// run-ups are Rayleigh-distributed, as on natural beaches (Nielsen and Hanslow
+// 1991, J. Coastal Res. 7), and 2% of them pass `run_up_m`. Half the ground is
+// wet at 1.25 times that height for 330 waves. Compromise: the share is even
+// along the shore, where each wave leaves its own tongues.
+fn run_up_wet_share(above_m: f32, run_up_m: f32, waves: f32) -> f32 {
+    let run_ups = max(above_m, 0.0) / max(run_up_m, 1e-3);
+    return 1.0 - exp(-waves * pow(0.02, run_ups * run_ups));
+}
+
 // The share of wettable ground at `elevation_m`, with `sediment_share` of it
 // sand, of linear luminance `albedo` under air at `air_temperature_c`, that
-// the tide leaves wet. Ground is wet
+// the tide and its `waves` leave wet. Ground is wet
 // where the water reaches it, sand to its capillary rise above the water, and
 // dries by first-stage evaporation at a constant rate of the clear-sky
 // sunlight it has received since the water last reached it, which the tide's
-// phase dates. Waves raise the reach by their `run_up_m`. Compromises: the
+// phase dates. Waves raise the reach by their `run_up_m`, and the few that run
+// higher wet a share of the ground above it now, and at high water a share that
+// has dried since. Compromises: the
 // phase advances at the lunar tide's rate, which drifts over the spring-neap
 // cycle; the present amplitude stands in for the last high water's, so toward
 // springs ground just above that water already counts as reached; a higher
@@ -505,18 +524,20 @@ fn tidal_wet_share(
     elevation_m: f32,
     sediment_share: f32,
     run_up_m: f32,
+    waves: f32,
     albedo: f32,
     air_temperature_c: f32,
 ) -> f32 {
-    let reach_m = elevation_m - SAND_CAPILLARY_RISE_M * sediment_share - run_up_m;
+    let level_m = elevation_m - SAND_CAPILLARY_RISE_M * sediment_share;
+    let reach_m = level_m - run_up_m;
     let tide = tide_amplitude_and_phase();
     // The phase at which the falling tide last left the reach, and the phase
     // since: the water stands above the reach until it turns past φ_z.
     let left = acos(clamp(reach_m / tide.x, -1.0, 1.0));
     let since = tide.y - TAU * floor(tide.y / TAU) - left;
-    let reached = reach_m < tide.x;
-    let exposed = reached && since >= 0.0 && since <= TAU - 2.0 * left;
-    var wet = select(0.0, 1.0, reached);
+    let at_high_water = run_up_wet_share(level_m - tide.x, run_up_m, waves);
+    let exposed = at_high_water > 0.001 && since >= 0.0 && since <= TAU - 2.0 * left;
+    var wet = 1.0;
     if exposed || EVALUATE_ALL_BRANCHES {
         let hour_angle = TAU * (surface_local_solar_phase_at(position_m) - 0.5);
         let sunlit_s = clear_sky_sunlit_seconds(
@@ -528,7 +549,7 @@ fn tidal_wet_share(
         let evaporated_mm = clear_sky_evaporation_mm(sunlit_s, albedo, air_temperature_c);
         wet = select(wet, clamp(1.0 - evaporated_mm / WET_SURFACE_WATER_MM, 0.0, 1.0), exposed);
     }
-    return wet;
+    return max(wet * at_high_water, run_up_wet_share(level_m - tide.x * cos(tide.y), run_up_m, waves));
 }
 
 // The terrain slope a pixel resolves, as it lights the surface.
