@@ -200,7 +200,7 @@ fn tidal_wetness_row(clocks: &[f64], row: usize) -> Vec<Vec<(f64, bool)>> {
             "--view-height",
             "0.01",
             "--width",
-            "200",
+            "320",
             "--height",
             "4",
         ],
@@ -208,7 +208,7 @@ fn tidal_wetness_row(clocks: &[f64], row: usize) -> Vec<Vec<(f64, bool)>> {
     )
     .iter()
     .map(|rgba| {
-        rgba.as_chunks::<4>().0[200 * row..200 * (row + 1)]
+        rgba.as_chunks::<4>().0[320 * row..320 * (row + 1)]
             .iter()
             .map(|pixel| (srgb_channel_to_linear(pixel[0]), pixel[1] > 127))
             .collect()
@@ -413,6 +413,28 @@ fn surf_wets_level_spots_of_rock() {
         band_m >= 2.542 - 0.04,
         "surf of 4 m wets level rock {band_m} m above the water at high water",
     );
+}
+
+/// Run-ups differ from wave to wave, so the wet ground surf leaves on sand and
+/// rock fades into the dry with height, whether the tide rises, turns or falls.
+#[test]
+fn the_reach_of_surf_fades_with_height() {
+    let (_, highs) = tide_turns(3.0);
+    let clocks = [highs[1] - 7_200.0, highs[1], highs[1] + 7_200.0];
+    for row in [2, 3] {
+        for (clock, steps) in clocks.iter().zip(tidal_wetness_row(&clocks, row)) {
+            let (top, _) = steps.last().unwrap();
+            assert!(*top < 0.01, "row {row}: the highest ground is {top} wet");
+            for (column, pair) in steps.windows(2).enumerate() {
+                let ((below, covered), (above, _)) = (pair[0], pair[1]);
+                assert!(
+                    covered || (below - above).abs() <= 0.1,
+                    "row {row} at {clock} s: wet shares {below} and {above} meet {} m up",
+                    step_elevation_m(column),
+                );
+            }
+        }
+    }
 }
 
 /// The world's clocks that sample its weather: eight, 3.37 days apart from
