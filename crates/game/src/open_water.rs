@@ -246,19 +246,18 @@ impl OpenWaterMapBuild {
             self.sample_longest_landforms(step);
         } else if step < sampled {
             self.sample_elevation(step - self.longest_landforms[1]);
-        } else if step < sampled + HEADINGS {
-            if step == sampled {
-                self.find_shores();
-            }
-            self.sweep_heading(step - sampled);
+        } else if step < sampled + rows {
+            self.find_shores(step - sampled);
+        } else if step < sampled + rows + HEADINGS {
+            self.sweep_heading(step - sampled - rows);
         } else {
-            self.spread_wind_sea(step - sampled - HEADINGS);
+            self.spread_wind_sea(step - sampled - rows - HEADINGS);
         }
         self.steps_taken < self.steps()
     }
 
     fn steps(&self) -> usize {
-        self.longest_landforms[1] + 2 * self.map.cells[1] + HEADINGS
+        self.longest_landforms[1] + 3 * self.map.cells[1] + HEADINGS
     }
 
     /// Keeps the map, once no steps remain, for `open_water_map`.
@@ -320,32 +319,29 @@ impl OpenWaterMapBuild {
 
     /// Finds the share of each cell that is land, by how far its coast lies from
     /// its centre along the slope there, and the cells that may hold a reef.
-    fn find_shores(&mut self) {
+    fn find_shores(&mut self, row: usize) {
         let [columns, rows] = self.map.cells;
         let at = |column: usize, row: usize| self.elevation_m[row * columns + column];
-        for row in 0..rows {
-            for column in 0..columns {
-                let rise_m = [
-                    0.5 * (at((column + 1) % columns, row)
-                        - at((column + columns - 1) % columns, row)),
-                    0.5 * (at(column, (row + 1).min(rows - 1)) - at(column, row.saturating_sub(1))),
-                ];
-                let fall_m = rise_m[0].abs() + rise_m[1].abs();
-                let elevation_m = at(column, row);
-                self.land
-                    .push((0.5 + elevation_m / fall_m.max(1.0e-3)).clamp(0.0, 1.0));
-                let [lowest_m, highest_m] = REEF_LANDFORM_M;
-                if elevation_m + 0.5 * fall_m > lowest_m && elevation_m - 0.5 * fall_m < highest_m {
-                    let position_m = self.middle_m(self.map.cells, [column, row]);
-                    let growth = coral_growth_at(self.world_geometry, self.match_seed, position_m);
-                    if growth > 0.0 {
-                        self.reefs.push(ReefCell {
-                            cell: row * columns + column,
-                            elevation_m,
-                            rise_m,
-                            growth: growth as f32,
-                        });
-                    }
+        for column in 0..columns {
+            let rise_m = [
+                0.5 * (at((column + 1) % columns, row) - at((column + columns - 1) % columns, row)),
+                0.5 * (at(column, (row + 1).min(rows - 1)) - at(column, row.saturating_sub(1))),
+            ];
+            let fall_m = rise_m[0].abs() + rise_m[1].abs();
+            let elevation_m = at(column, row);
+            self.land
+                .push((0.5 + elevation_m / fall_m.max(1.0e-3)).clamp(0.0, 1.0));
+            let [lowest_m, highest_m] = REEF_LANDFORM_M;
+            if elevation_m + 0.5 * fall_m > lowest_m && elevation_m - 0.5 * fall_m < highest_m {
+                let position_m = self.middle_m(self.map.cells, [column, row]);
+                let growth = coral_growth_at(self.world_geometry, self.match_seed, position_m);
+                if growth > 0.0 {
+                    self.reefs.push(ReefCell {
+                        cell: row * columns + column,
+                        elevation_m,
+                        rise_m,
+                        growth: growth as f32,
+                    });
                 }
             }
         }
