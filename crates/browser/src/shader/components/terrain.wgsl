@@ -1225,19 +1225,25 @@ fn deep_water_reflectance(backscattered: vec4<f32>) -> vec4<f32> {
     return (0.0949 + 0.0794 * backscattered) * backscattered;
 }
 
-// Whether a bed `depth_m` below the surface adds at least 1% to the body of
-// water of `inherent` optics in some band, for a bed of albedo one under a
-// light and view at the zenith, where it shows most. Sediment only hides the
-// bed sooner, so no bed deeper than seawater's shows.
+// The depths below the surface between which clear seawater's bed fades out.
+// Under the brightest sand, a clear sky and no glint, the bed changes the
+// drawn colour by a CIE 1976 ΔE of 1.3 at 80 m, 0.8 at 89 m, 0.5 at 98 m and
+// 0.2 at 110 m, where about 1 is just noticeable side by side. A low Sun's
+// longer path only hides the bed sooner.
+const BED_FADES_M: vec2<f32> = vec2<f32>(80.0, 100.0);
+
+fn drawn_bed_share(depth_m: f32) -> f32 {
+    return 1.0 - smoothstep(BED_FADES_M.x, BED_FADES_M.y, depth_m);
+}
+
+// Whether water of `inherent` optics shows a bed `depth_m` below the surface.
+// Sediment hides the bed sooner than clear seawater, from its
+// `bed_unseen_depth_m`.
 fn water_shows_bed(depth_m: f32, inherent: InherentOptics) -> bool {
-    var shows = false;
-    if depth_m < bed_unseen_depth_m(SEAWATER_OPTICS) || EVALUATE_ALL_BRANCHES {
-        var reach_m = bed_unseen_depth_m(SEAWATER_OPTICS);
-        let turbid = !is_seawater(inherent);
-        if turbid || EVALUATE_ALL_BRANCHES {
-            reach_m = select(reach_m, bed_unseen_depth_m(inherent), turbid);
-        }
-        shows = depth_m < bed_unseen_depth_m(SEAWATER_OPTICS) && depth_m < reach_m;
+    var shows = depth_m < BED_FADES_M.y;
+    let turbid = !is_seawater(inherent);
+    if (shows && turbid) || EVALUATE_ALL_BRANCHES {
+        shows = shows && (!turbid || depth_m < bed_unseen_depth_m(water_optics(inherent), 0.0));
     }
     return shows;
 }
@@ -1250,31 +1256,10 @@ fn is_seawater(inherent: InherentOptics) -> bool {
 }
 
 // The depth below the surface beyond which the bed adds less than 1% to the
-// body of water of `inherent` optics in every band, for a bed of albedo one
-// under a light and view at the zenith, where it shows most.
-fn bed_unseen_depth_m(inherent: InherentOptics) -> f32 {
-    // Seawater takes its optics from constants.
-    let turbid = !is_seawater(inherent);
-    var optics = water_optics(SEAWATER_OPTICS);
-    if turbid || EVALUATE_ALL_BRANCHES {
-        let turbid_optics = water_optics(inherent);
-        optics = WaterOptics(
-            WaterBands(
-                select(optics.attenuation.low, turbid_optics.attenuation.low, turbid),
-                select(optics.attenuation.high, turbid_optics.attenuation.high, turbid),
-            ),
-            WaterBands(
-                select(optics.backscattered.low, turbid_optics.backscattered.low, turbid),
-                select(optics.backscattered.high, turbid_optics.backscattered.high, turbid),
-            ),
-        );
-    }
-    return optics_bed_unseen_depth_m(optics, 0.0);
-}
-
-// As `bed_unseen_depth_m`, for water of `optics`, where the light also loses
-// `loss_per_m` on its way down.
-fn optics_bed_unseen_depth_m(optics: WaterOptics, loss_per_m: f32) -> f32 {
+// body of water of `optics` in every band, for a bed of albedo one under a
+// light and view at the zenith, where it shows most, and where the light also
+// loses `loss_per_m` on its way down.
+fn bed_unseen_depth_m(optics: WaterOptics, loss_per_m: f32) -> f32 {
     let u = optics.backscattered;
     let depth = max(
         -log(vec4<f32>(0.01 * PI) * deep_water_reflectance(u.low))
@@ -1286,10 +1271,10 @@ fn optics_bed_unseen_depth_m(optics: WaterOptics, loss_per_m: f32) -> f32 {
 }
 
 // The depth below the surface beyond which water reads nothing from the
-// bake: clear water hides its bed there, and coastal detail and depth-limited
-// waves end within 32 m of the surface.
+// bake: its bed and the sediment stirred from it have faded out, and coastal
+// detail and depth-limited waves end within 32 m of the surface.
 fn baked_bed_reach_m() -> f32 {
-    return max(32.0, bed_unseen_depth_m(SEAWATER_OPTICS));
+    return BED_FADES_M.y;
 }
 
 // A surface's unresolved slopes' mean squares along x and y, then their
@@ -1504,6 +1489,7 @@ fn water_body_response(
     }
     let bed_shows = water_shows_bed(depth_m, inherent);
     if bed_shows || EVALUATE_ALL_BRANCHES {
+        let bed_share = select(0.0, drawn_bed_share(depth_m), bed_shows);
         let bed = immersed_bed_bands(bed_albedo);
         let column = ShallowWater(
             deep,
@@ -1511,16 +1497,16 @@ fn water_body_response(
             optics.attenuation,
             depth_m / water_refracted_cosine(view_z),
         );
-        body.diffuse = select(
+        body.diffuse = mix(
             body.diffuse,
             light_transmittance.x
                 * shallow_water_rgb(column, depth_m / WATER_DIFFUSE_COSINE, bed_light.x, bed_light.x, 0.0, 1.0),
-            bed_shows,
+            bed_share,
         );
         // A light below the horizon passes none of its beam into the water.
         if (bed_shows && light_transmittance.y > 0.0) || EVALUATE_ALL_BRANCHES {
             let downward_m = depth_m / water_refracted_cosine(light_z.x);
-            body.sun = select(
+            body.sun = mix(
                 body.sun,
                 light_transmittance.y * shallow_water_rgb(
                     column,
@@ -1530,11 +1516,11 @@ fn water_body_response(
                     bed_light.y * (sun_bed_share - 1.0),
                     sun_column_light,
                 ),
-                bed_shows && light_transmittance.y > 0.0,
+                select(0.0, bed_share, light_transmittance.y > 0.0),
             );
         }
         if (bed_shows && light_transmittance.z > 0.0) || EVALUATE_ALL_BRANCHES {
-            body.moon = select(
+            body.moon = mix(
                 body.moon,
                 light_transmittance.z * shallow_water_rgb(
                     column,
@@ -1544,7 +1530,7 @@ fn water_body_response(
                     0.0,
                     1.0,
                 ),
-                bed_shows && light_transmittance.z > 0.0,
+                select(0.0, bed_share, light_transmittance.z > 0.0),
             );
         }
     }

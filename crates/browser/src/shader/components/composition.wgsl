@@ -251,12 +251,13 @@ fn composed_scene_surface(
 // surface at the same point first, as it does for every point under water.
 // Compromise: beds feel only the wind sea, as the mobility table and the
 // calibration of fine sediment's availability do, so they act as if sheltered
-// from swell.
+// from swell. Compromise: winds above about 20 m/s would mix sediment up from
+// beds below 80 m too; there it fades out with the bed it is read from.
 fn scene_stirred_sediment_g_m3(scene_surface: SceneSurface, water_height_m: f32) -> f32 {
     let depth_m = water_height_m - scene_surface.elevation_m;
     var sediment_g_m3 = 0.0;
     if scene_surface.sand_cover > 0.0 || EVALUATE_ALL_BRANCHES {
-        sediment_g_m3 = stirred_fine_sediment_g_m3(
+        sediment_g_m3 = drawn_bed_share(depth_m) * stirred_fine_sediment_g_m3(
             fine_sediment_availability(scene_surface.sand_cover, -scene_surface.elevation_m),
             wave_orbital_speed_at_bed_m_s(
                 wind_sea_height_m(
@@ -267,6 +268,7 @@ fn scene_stirred_sediment_g_m3(scene_surface: SceneSurface, water_height_m: f32)
                 depth_m,
             ),
             depth_m,
+            length(sampled_wave_forcing.sea_wind_m_s),
         );
     }
     return sediment_g_m3;
@@ -607,7 +609,7 @@ const OCEAN_PARTICLE_FORWARD_SCATTERING_531: f32 = (WATER_BACKSCATTERING.low.w -
 // caustics' contrast, a coefficient of variation of 0.4-0.5, stands at one,
 // which keeps the test conservative.
 fn caustics_unseen_depth_m() -> f32 {
-    return optics_bed_unseen_depth_m(
+    return bed_unseen_depth_m(
         water_optics(SEAWATER_OPTICS),
         (1.0 - PARTICLE_PEAK_SHARE) * OCEAN_PARTICLE_FORWARD_SCATTERING_531,
     );

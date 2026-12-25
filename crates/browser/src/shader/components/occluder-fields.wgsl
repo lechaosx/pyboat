@@ -10,7 +10,7 @@ var occluder_fields: texture_2d_array<f32>;
 @group(0) @binding(3)
 var occluder_field_sampler: sampler;
 
-fn occluder_field(position_m: vec2<f32>, layer: u32) -> vec4<f32> {
+fn occluder_field_uv(position_m: vec2<f32>, layer: u32) -> vec2<f32> {
     let grid = scene.occluder_field_grid_m[layer];
     let texel_position = (camera_relative_position_m(position_m) - grid.xy) / grid.zw;
     let last_texel = vec2<f32>(scene.occluder_field_texels[layer].xy - vec2<u32>(1u));
@@ -18,10 +18,14 @@ fn occluder_field(position_m: vec2<f32>, layer: u32) -> vec4<f32> {
         any(texel_position < vec2<f32>(0.0)) || any(texel_position > last_texel),
     );
     let texel = clamp(texel_position, vec2<f32>(0.0), last_texel);
+    return (texel + vec2<f32>(0.5)) / vec2<f32>(textureDimensions(occluder_fields));
+}
+
+fn occluder_field(position_m: vec2<f32>, layer: u32) -> vec4<f32> {
     return textureSampleLevel(
         occluder_fields,
         occluder_field_sampler,
-        (texel + vec2<f32>(0.5)) / vec2<f32>(textureDimensions(occluder_fields)),
+        occluder_field_uv(position_m, layer),
         layer,
         0.0,
     );
@@ -76,6 +80,21 @@ fn wave_grid_excursion_m(relative_m: vec2<f32>) -> vec2<f32> {
 fn sampled_broad_landform_elevation_m(position_m: vec2<f32>) -> f32 {
     let field = occluder_field(position_m, LANDFORM_FIELD);
     return field.x + field.y;
+}
+
+// An elevation that the broad landform at `position_m` stays below: the
+// highest of the landform grid's four texels around it, and 1/128 of their
+// spacing more for what rises between them. Interpolation would miss the walls
+// of drowned valleys, where one cell holds both deep and shallow bed. Of the
+// points it puts deeper than 100 m, in 240 000 cells with beds about 70 to
+// 230 m deep at each spacing, none had a shallower bed at spacings from 16 m
+// to 128 m; at 256 m 0.1% did, by 11 m at most.
+fn broad_landform_ceiling_m(position_m: vec2<f32>) -> f32 {
+    let uv = occluder_field_uv(position_m, LANDFORM_FIELD);
+    let corners = textureGather(0, occluder_fields, occluder_field_sampler, uv, LANDFORM_FIELD)
+        + textureGather(1, occluder_fields, occluder_field_sampler, uv, LANDFORM_FIELD);
+    let spacing_m = scene.occluder_field_grid_m[LANDFORM_FIELD].z;
+    return max(max(corners.x, corners.y), max(corners.z, corners.w)) + spacing_m / 128.0;
 }
 
 // The landform layer texel's sea-level offset from the camera, then its

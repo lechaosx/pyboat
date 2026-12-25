@@ -555,7 +555,10 @@ fn a_muddy_bed_holds_what_shallow_bays_measure() {
 /// a metre above the bed (Ferré et al. 2005, Cont. Shelf Res. 25). The median
 /// wind's fully developed sea moves that bed just past fine sediment's
 /// threshold, so it stirs no more than the fair-weather ceiling of clear
-/// coasts, 5.5 g/m³. Open ocean and bare rock hold none even in a storm.
+/// coasts, 5.5 g/m³. Open ocean and bare rock hold none even in a storm. Nor
+/// does the upper water over sand 80 m deep under 18 m/s, whose waves move that
+/// bed: a plume over a bed 70 m deep topped 30 m in two hurricanes (Dickey et
+/// al. 1998, Geophys. Res. Lett. 25).
 #[test]
 fn storms_stir_muddy_shelves_but_not_open_ocean_or_rock() {
     let (cases, _) = stirred_sediment();
@@ -571,6 +574,7 @@ fn storms_stir_muddy_shelves_but_not_open_ocean_or_rock() {
     );
     assert_eq!(cases[13], 0.0, "sand 10 km down in a storm");
     assert_eq!(cases[14], 0.0, "bare rock 5 m down in a storm");
+    assert_eq!(cases[15], 0.0, "sand 80 m down in a gale");
 }
 
 /// Waves lift no more than the bed holds, 500 g/m² of fine sediment, the

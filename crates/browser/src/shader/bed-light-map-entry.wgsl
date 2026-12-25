@@ -154,7 +154,7 @@ fn bed_light_may_show(reference_m: vec2<f32>, radius_m: f32) -> bool {
     let reach_m = length(height.yz) * radius_m;
     let water = depth_m + reach_m > 0.0;
     let caustics = bed_light_gathers_caustics() && water && depth_m - reach_m < caustics_unseen_depth_m();
-    let bed_shows = water && depth_m - reach_m < bed_unseen_depth_m(SEAWATER_OPTICS);
+    let bed_shows = water && depth_m - reach_m < BED_FADES_M.y;
     let kelp = bed_shows && height.w > 0.0 && height.x + reach_m > -KELP_DEEPEST_M.y;
     let coverage = boat_shadow_frame.coverage;
     var shadow = false;
