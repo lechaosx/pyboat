@@ -1,4 +1,4 @@
-@group(0) @binding(31) var wake_field: texture_2d<f32>;
+@group(0) @binding(31) var wake_field: texture_2d_array<f32>;
 @group(0) @binding(32) var wake_field_sampler: sampler;
 
 // Dense foam's reflectance, about 0.55 and grey across the visible
@@ -33,7 +33,7 @@ fn wake_foam_cover(offset_m: vec2<f32>) -> vec2<f32> {
     }
     let uv = (offset_m - field.xy) * field.zw;
     let inside = all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0));
-    let cover = textureSampleLevel(wake_field, wake_field_sampler, uv, 0.0).rg;
+    let cover = textureSampleLevel(wake_field, wake_field_sampler, uv, 0, 0.0).rg;
     return select(vec2<f32>(0.0), cover, drawn && inside);
 }
 

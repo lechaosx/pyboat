@@ -1,10 +1,9 @@
 use crate::wake::{WakeFieldFrame, WakeVertex};
 
-const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg8Unorm;
-
 /// The shares of the water's surface the boats' dense foam and thin film
 /// cover over the view, which the scene reads through
-/// `SCENE_LAYOUT_ENTRIES`.
+/// `SCENE_LAYOUT_ENTRIES`. Once fish have shown, a second layer holds them
+/// (`FishPass`): the boats' pipelines have no room for another texture.
 pub struct WakeField {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -14,13 +13,14 @@ pub struct WakeField {
 }
 
 impl WakeField {
+    pub(crate) const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg8Unorm;
     pub const SCENE_LAYOUT_ENTRIES: [wgpu::BindGroupLayoutEntry; 2] = [
         wgpu::BindGroupLayoutEntry {
             binding: 31,
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                view_dimension: wgpu::TextureViewDimension::D2,
+                view_dimension: wgpu::TextureViewDimension::D2Array,
                 multisampled: false,
             },
             count: None,
@@ -72,7 +72,7 @@ impl WakeField {
                 // White water passes the white water beneath it in the share
                 // of light it does not hide, its alpha.
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: FORMAT,
+                    format: Self::FORMAT,
                     blend: Some(wgpu::BlendState {
                         color: wgpu::BlendComponent {
                             src_factor: wgpu::BlendFactor::One,
@@ -91,7 +91,7 @@ impl WakeField {
             multiview_mask: None,
             cache: None,
         });
-        let (texture, view) = field_texture(device, [1, 1]);
+        let (texture, view) = field_texture(device, [1, 1], 1);
         Self {
             texture,
             view,
@@ -135,21 +135,57 @@ impl WakeField {
         if frame.vertices.is_empty() {
             return false;
         }
-        let size = self.texture.size();
-        let replaced = [size.width, size.height] != frame.texels;
-        if replaced {
-            self.texture.destroy();
-            (self.texture, self.view) = field_texture(device, frame.texels);
-        }
+        let replaced = self.make_room(device, frame.texels, 1);
         let bytes = std::mem::size_of_val(frame.vertices.as_slice()) as u64;
         if bytes > self.vertices.size() {
             self.vertices = vertex_buffer(device, bytes.next_power_of_two());
         }
         queue.write_buffer(&self.vertices, 0, bytemuck::cast_slice(&frame.vertices));
+        let mut pass = self.begin_layer(encoder, "Wake field", 0, frame.texels);
+        pass.set_pipeline(&self.pipeline);
+        pass.set_vertex_buffer(0, self.vertices.slice(..bytes));
+        pass.draw(0..frame.vertices.len() as u32, 0..1);
+        drop(pass);
+        replaced
+    }
+
+    /// Replaces the texture, unless it holds `texels` in `layers` already,
+    /// and returns whether it did.
+    pub(crate) fn make_room(
+        &mut self,
+        device: &wgpu::Device,
+        texels: [u32; 2],
+        layers: u32,
+    ) -> bool {
+        let size = self.texture.size();
+        let holds = size.width >= texels[0]
+            && size.height >= texels[1]
+            && size.depth_or_array_layers >= layers;
+        if !holds {
+            self.texture.destroy();
+            (self.texture, self.view) = field_texture(device, texels, layers);
+        }
+        !holds
+    }
+
+    /// Clears a layer and draws into its first `texels`.
+    pub(crate) fn begin_layer<'encoder>(
+        &self,
+        encoder: &'encoder mut wgpu::CommandEncoder,
+        label: &str,
+        layer: u32,
+        texels: [u32; 2],
+    ) -> wgpu::RenderPass<'encoder> {
+        let view = self.texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2),
+            base_array_layer: layer,
+            array_layer_count: Some(1),
+            ..Default::default()
+        });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Wake field"),
+            label: Some(label),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &self.view,
+                view: &view,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
@@ -162,31 +198,48 @@ impl WakeField {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.pipeline);
-        pass.set_vertex_buffer(0, self.vertices.slice(..bytes));
-        pass.draw(0..frame.vertices.len() as u32, 0..1);
-        replaced
+        pass.set_viewport(0.0, 0.0, texels[0] as f32, texels[1] as f32, 0.0, 1.0);
+        pass
+    }
+
+    /// The corner of a layer drawn from `corner_m` on at `texel_m`, then the
+    /// texture's inverse width and height in metres.
+    pub(crate) fn mapping(&self, corner_m: [f32; 2], texel_m: f32) -> [f32; 4] {
+        let size = self.texture.size();
+        [
+            corner_m[0],
+            corner_m[1],
+            (size.width as f32 * texel_m).recip(),
+            (size.height as f32 * texel_m).recip(),
+        ]
     }
 }
 
-fn field_texture(device: &wgpu::Device, texels: [u32; 2]) -> (wgpu::Texture, wgpu::TextureView) {
+fn field_texture(
+    device: &wgpu::Device,
+    texels: [u32; 2],
+    layers: u32,
+) -> (wgpu::Texture, wgpu::TextureView) {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Wake field"),
         size: wgpu::Extent3d {
             width: texels[0],
             height: texels[1],
-            depth_or_array_layers: 1,
+            depth_or_array_layers: layers,
         },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: FORMAT,
+        format: WakeField::FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
-    let view = texture.create_view(&Default::default());
+    let view = texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    });
     (texture, view)
 }
 

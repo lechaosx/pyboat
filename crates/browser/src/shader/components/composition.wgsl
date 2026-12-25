@@ -1048,7 +1048,7 @@ fn lit_scene_surface(
         let kelp_density = max(scene_surface.standing - 1.0, 0.0);
         // Kelp is drawn only with caustics; otherwise the bake holds none.
         let drawn = kelp_drawn();
-        let sun_shadow = underwater_sun_boat_shadow(
+        var sun_shadow = underwater_sun_boat_shadow(
             receiver_m,
             depth_m,
             bed_shows,
@@ -1076,6 +1076,17 @@ fn lit_scene_surface(
                 bed_shows && kelp_zone,
             );
         }
+        let fish_m = fish_depth_m(depth_m);
+        // Compromise: fish and their shadows are read straight beneath the
+        // pixel, as the bed's colour and the kelp are, so waves don't sway them.
+        // A pixel's own slope lacks the blur of the waves too small to draw and
+        // would tear a fish apart.
+        let fish = fish_cover(receiver_m.xy, depth_m);
+        sun_shadow.x *= fish_shadow_transmittance(
+            receiver_m.xy,
+            depth_m,
+            refracted_beam(surface_direct_light.sun_direction),
+        );
         // The canopy is read straight beneath the pixel, as the bed is, ahead
         // of the water's body, so that only its pose stays live across it.
         var canopy = KelpPose(0.0, 0.0, 0.0, 0.0);
@@ -1125,17 +1136,25 @@ fn lit_scene_surface(
                 sun_shadow.x,
             );
         }
-        if canopy.cover > 0.0 || (drawn && EVALUATE_ALL_BRANCHES) {
-            let canopy_depth_m = min(kelp_depth_m(canopy.density), max(depth_m - 0.1, 0.02));
+        if canopy.cover + fish.y > 0.0 || (drawn && EVALUATE_ALL_BRANCHES) {
+            var canopy_depth_m = min(kelp_depth_m(canopy.density), max(depth_m - 0.1, 0.02));
             // The brown cover's sourced albedo, varied by blade and patch
             // (placeholder).
-            let kelp_albedo = linear_material_color(SUBTIDAL_BIOTA_COLOR) * (1.0 + canopy.brightness);
+            var kelp_albedo = linear_material_color(SUBTIDAL_BIOTA_COLOR) * (1.0 + canopy.brightness);
             // Lower blades showing between the top ones lie in their shade,
             // which covers about the top layer's share of the sky and the
             // beams; the mat's density stands in for that share. Compromise:
             // under a boat the kelp takes the column's share of the Sun's
             // beam.
-            let shade = canopy.under * smoothstep(0.2, 0.9, canopy.density);
+            var shade = canopy.under * smoothstep(0.2, 0.9, canopy.density);
+            // Fish stand in the water as the canopy does, and swim over it or
+            // below it.
+            let above = fish.y * select(1.0 - canopy.cover, 1.0, fish_m < canopy_depth_m);
+            let cover = above + canopy.cover * (1.0 - above);
+            let fish_share = above / max(cover, 1e-3);
+            canopy_depth_m = mix(canopy_depth_m, fish_m, fish_share);
+            kelp_albedo = mix(kelp_albedo, fish.x * FISH_ALBEDO, fish_share);
+            shade *= 1.0 - fish_share;
             let kelp_light = vec3<f32>(1.0 - 0.5 * shade, (1.0 - shade) * sun_shadow.y, 1.0 - shade);
             let kelp = kelp_body_response(
                 kelp_albedo,
@@ -1148,9 +1167,9 @@ fn lit_scene_surface(
                 sun_shadow.y,
             );
             body = WaterBodyResponse(
-                mix(body.diffuse, kelp.diffuse, canopy.cover),
-                mix(body.sun, kelp.sun, canopy.cover),
-                mix(body.moon, kelp.moon, canopy.cover),
+                mix(body.diffuse, kelp.diffuse, cover),
+                mix(body.sun, kelp.sun, cover),
+                mix(body.moon, kelp.moon, cover),
             );
         }
         // Dense foam toward the Sun casts its short shadow on the glint. The
