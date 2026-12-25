@@ -520,8 +520,9 @@ fn terrain_surface(
         // changes little across a stone, so few are cut. Compromise: how close
         // they gather is chosen.
         let stony = rock_patch * smoothstep(0.03, 0.4, rock_patch);
-        if (max(rock_share, stony) > 0.002 && ledge < 1.0 && sunk < 1.0) || EVALUATE_ALL_BRANCHES {
-            let stone_share = split_share(stony);
+        let stones_show = stony > 0.0 && ledge < 1.0 && sunk < 1.0;
+        if stones_show || EVALUATE_ALL_BRANCHES {
+            let stone_share = select(0.0, split_share(stony), stones_show);
             boulders = strewn(
                 STONE_NOISE_FIELD,
                 0u,

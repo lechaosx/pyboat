@@ -4018,6 +4018,35 @@ fn the_lab_default_scene_renders_like_the_game() {
     }
 }
 
+/// Benchmarks force the work a pixel or a baked texel normally skips. The
+/// picture must stay the same, or they time a scene the game never draws. The
+/// view holds loose stones and their shadows, solid rock and weed.
+#[test]
+fn forced_branches_leave_a_rocky_shore_as_it_is() {
+    let render = |diagnostic| {
+        render_capture(
+            diagnostic,
+            &[
+                "--camera-x",
+                "311",
+                "--camera-y",
+                "9601",
+                "--view-height",
+                "15",
+                "--diagnostic",
+                diagnostic,
+            ],
+        )
+    };
+    let shipped = render("scene_production");
+    let forced = render("scene_production_all_branches");
+    let largest = *pixel_differences(&shipped, &forced).iter().max().unwrap();
+    assert!(
+        largest <= 2,
+        "forced branches change a pixel by {largest} levels"
+    );
+}
+
 #[test]
 fn the_game_tints_shallow_water_with_its_bottom() {
     let world = WorldGeometry::default();
