@@ -1031,7 +1031,7 @@ fn parse_options() -> Result<Command, String> {
             | "--frame-budget" => {
                 bench_only_option.get_or_insert_with(|| argument.clone());
             }
-            "--width" | "--height" | "--night-trial" | "--help" | "-h" => {}
+            "--width" | "--height" | "--night-trial" | "--bright-trial" | "--help" | "-h" => {}
             _ => {
                 capture_only_option.get_or_insert_with(|| argument.clone());
             }
@@ -1184,6 +1184,7 @@ fn parse_options() -> Result<Command, String> {
             }
             "--boat-hull-only" => options.boat_hull_only = true,
             "--night-trial" => browser::start_night_trial(),
+            "--bright-trial" => browser::start_bright_trial(),
             "--boat-unhidden" => options.boat_unhidden = true,
             "--no-scud" => options.no_scud = true,
             "--help" | "-h" => {
@@ -2203,6 +2204,7 @@ fn print_help() {
                                   a cloud base Z metres up, with luminous intensity I in\n\
                                   scene light at 1 m\n\
            --night-trial          draw as a page with the night trial does; with --bench too\n\
+           --bright-trial         draw as a page with the bright trial does; with --bench too\n\
            --boat-hull-only       draw only the boat's hull\n\
            --boat-unhidden        draw the boat in front of every surface\n\
            --no-scud              leave the scud out of scene_production\n\n\

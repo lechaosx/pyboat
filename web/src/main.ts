@@ -416,7 +416,7 @@ try {
   if (missing) throw new Error(`${missing} unavailable`);
   await downloadEngine();
   const { BrowserGame } = await import("browser");
-  const game = await BrowserGame.create(canvas, savedGraphics.toString(), await boatKey(), trialOn("simple"), trialOn("night"));
+  const game = await BrowserGame.create(canvas, savedGraphics.toString(), await boatKey(), trialOn("simple"), trialOn("night"), trialOn("bright"));
   document.querySelector<HTMLFieldSetElement>("#graphics-controls")!.disabled = false;
   let previousTimeMs = performance.now();
   let lastPresentedFrames = game.presented_frames();

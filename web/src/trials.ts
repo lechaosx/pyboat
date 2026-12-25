@@ -41,4 +41,9 @@ export const trials = {
     question: "Can you make out coasts and unlit boats, and does it still feel like night?",
     begun: "2026-12-24",
   },
+  bright: {
+    name: "Brighter daylight",
+    question: "Does a sunny day look as bright as you remember one, and do snow, sails and foam keep their shapes?",
+    begun: "2026-12-25",
+  },
 } satisfies Record<string, Trial>;
