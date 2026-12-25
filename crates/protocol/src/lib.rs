@@ -8,13 +8,96 @@ pub use simulation::WorldGeometry;
 // the world `game` generates from a match seed, because clients predict and
 // render that world from the seed in Welcome. Predicted boat geometry must also
 // agree between clients and servers.
-pub const PROTOCOL_VERSION: u8 = 30;
+pub const PROTOCOL_VERSION: u8 = 31;
 const LEAVE_BOAT_SUPPORTED: u8 = 1;
 
 /// Precedes, in the address a page connects to, its secret key in hexadecimal.
 /// The key returns the boat that an ended connection left adrift. The server
 /// sends it to nobody, so only the browser that chose it can ask for that boat.
 pub const BOAT_KEY_QUERY: &str = "?boat_key=";
+
+/// How many streams carry the input or the snapshots of a page whose browser has
+/// no datagrams. Messages take turns on them, so a lost packet delays those
+/// behind it on its own stream and the others go on.
+///
+/// Streams stay open and carry many messages, each behind its length, because
+/// Safari stops receiving where each message has a stream of its own: after about
+/// a hundred streams on some systems, and after 16 MiB on all measured (WebKit
+/// bugs 317084 and 319818). One reporter saw a single stream that stayed open
+/// carry 92 MB (Safari 26 on macOS). Several such streams, and iPhones, are
+/// untested. If the data ends there as well, the page connects again after a few
+/// seconds of silence.
+pub const LANES: usize = 4;
+
+/// A message as streams carry it.
+pub fn stream_message(message: &[u8]) -> Vec<u8> {
+    let length = u16::try_from(message.len()).expect("messages are shorter than 64 KiB");
+    [&length.to_le_bytes(), message].concat()
+}
+
+/// Takes the next whole message out of what a stream has `received`.
+pub fn take_stream_message(
+    received: &mut Vec<u8>,
+    maximum_bytes: usize,
+) -> Result<Option<Vec<u8>>, ProtocolError> {
+    let Some((length, rest)) = received.split_first_chunk() else {
+        return Ok(None);
+    };
+    let length = usize::from(u16::from_le_bytes(*length));
+    if length > maximum_bytes {
+        return Err(ProtocolError::TooLong(length));
+    }
+    let Some(message) = rest.get(..length).map(<[u8]>::to_vec) else {
+        return Ok(None);
+    };
+    received.drain(..size_of::<u16>() + length);
+    Ok(Some(message))
+}
+
+/// Goes before each part of a snapshot: the snapshot's number, the part's index
+/// and the number of parts.
+const PART_HEADER_BYTES: usize = size_of::<u32>() + 2;
+
+/// The datagrams of at most `maximum_bytes` that carry a snapshot. Each one sent
+/// on a connection needs a higher `number` than those before.
+pub fn snapshot_datagrams(
+    number: u32,
+    snapshot: &[u8],
+    maximum_bytes: usize,
+) -> impl Iterator<Item = Vec<u8>> {
+    let parts = snapshot.chunks(maximum_bytes - PART_HEADER_BYTES);
+    let count = u8::try_from(parts.len()).expect("snapshots fit 255 datagrams");
+    (0..count)
+        .zip(parts)
+        .map(move |(index, part)| [&number.to_le_bytes(), &[index, count][..], part].concat())
+}
+
+/// Puts snapshots together from their datagrams. A newer one replaces one that
+/// still misses parts, because waiting for them would only show older boats.
+#[derive(Default)]
+pub struct SnapshotParts {
+    number: u32,
+    parts: Vec<Option<Vec<u8>>>,
+}
+
+impl SnapshotParts {
+    /// Returns the snapshot that `datagram` completes.
+    pub fn accept(&mut self, datagram: &[u8]) -> Option<Vec<u8>> {
+        let (number, rest) = datagram.split_first_chunk()?;
+        let number = u32::from_le_bytes(*number);
+        let (&[index, count], part) = rest.split_first_chunk()?;
+        if number < self.number {
+            return None;
+        }
+        if number > self.number || self.parts.is_empty() {
+            self.number = number;
+            self.parts = vec![None; count.into()];
+        }
+        *self.parts.get_mut(usize::from(index))? = Some(part.to_vec());
+        let parts = self.parts.iter().flatten();
+        (parts.clone().count() == self.parts.len()).then(|| parts.flatten().copied().collect())
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ClientMessage {
@@ -34,6 +117,8 @@ pub enum ClientMessage {
     LeaveBoat {
         boat_id: String,
     },
+    /// The browser has no datagrams, so snapshots have to come in streams.
+    NoDatagrams,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -119,6 +204,7 @@ pub enum ProtocolError {
     Codec(String),
     UnsupportedVersion(u8),
     MissingVersion,
+    TooLong(usize),
     InvalidMotionIntent,
     InvalidNickname,
     InvalidJoinSequence,
@@ -132,6 +218,7 @@ impl fmt::Display for ProtocolError {
                 write!(formatter, "unsupported protocol version {version}")
             }
             Self::MissingVersion => formatter.write_str("protocol message is missing its version"),
+            Self::TooLong(bytes) => write!(formatter, "protocol message of {bytes} bytes"),
             Self::InvalidMotionIntent => {
                 formatter.write_str("motion intent values must be finite and between -1 and 1")
             }

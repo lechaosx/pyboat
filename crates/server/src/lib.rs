@@ -14,8 +14,9 @@ use game::{
     sailor_targets, start_roughness,
 };
 use protocol::{
-    BOAT_KEY_QUERY, BoatSnapshot, ClientMessage, CloseReason, PlayerSummary, ServerMessage,
-    VISIBILITY_RADIUS_M, decode_client_message, encode_server_message,
+    BOAT_KEY_QUERY, BoatSnapshot, ClientMessage, CloseReason, LANES, PlayerSummary, ServerMessage,
+    VISIBILITY_RADIUS_M, decode_client_message, encode_server_message, snapshot_datagrams,
+    stream_message, take_stream_message,
 };
 use rapier2d::prelude::Vector;
 use simulation::{
@@ -28,8 +29,8 @@ use wtransport::{
     Connection, Endpoint, Identity, ServerConfig, VarInt,
     config::QuicTransportConfig,
     endpoint::{IncomingSession, endpoint_side::Server},
-    error::{SendDatagramError, StreamReadError},
-    stream::RecvStream,
+    error::StreamReadError,
+    stream::{RecvStream, SendStream},
 };
 
 type ConnectionResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
@@ -63,9 +64,12 @@ const MAX_PENDING_CONNECTION_EVENTS: usize = 256;
 // that keeps leaving and joining again gets it each time, for a boat each.
 const MAX_JOIN_FLIGHT_VISIBILITY_RADIUS_M: f64 = 200.0;
 const JOIN_FLIGHT_TICKS: u64 = 3 * TICKS_PER_SECOND;
-// Room for the largest snapshot a datagram can hold, so that newer snapshots
-// push out those the connection has not taken yet.
-const DATAGRAM_SEND_BUFFER_BYTES: usize = 2048;
+// Room for the datagrams of the largest snapshot that clients accept, 32 KiB. The
+// next one is sent only once the connection has taken all of the last.
+const DATAGRAM_SEND_BUFFER_BYTES: usize = 40 * 1024;
+// Every network that carries QUIC has room for datagrams of this size. A client
+// that takes only smaller ones gets its snapshots in streams.
+const MINIMUM_DATAGRAM_BYTES: usize = 1000;
 // Counts wrecks until they founder and boats adrift until they are removed. A
 // view takes in every boat it covers, so only this count bounds the simulation,
 // the snapshots and what clients draw.
@@ -150,11 +154,6 @@ enum ConnectionEvent {
     Disconnected {
         player_id: String,
     },
-}
-
-enum IncomingMessage {
-    Datagram(ClientMessage),
-    Reliable(ClientMessage),
 }
 
 #[derive(Clone)]
@@ -1237,9 +1236,9 @@ async fn handle_connection(
         world_geometry,
     })?;
     // A client can give no credit for the stream and leave this waiting.
-    timeout(
+    let stream = timeout(
         WEBTRANSPORT_HANDSHAKE_TIMEOUT,
-        send_reliable_message(&connection, &welcome),
+        open_stream(&connection, &welcome),
     )
     .await??;
     let (outbound, mut outbound_updates) = watch::channel(None);
@@ -1261,17 +1260,24 @@ async fn handle_connection(
     let result: ConnectionResult<()> = async {
         let mut sent_players: Option<Arc<Vec<PlayerSummary>>> = None;
         let mut sent_boat_free = true;
-        let mut streamed_snapshots = tokio::task::JoinSet::new();
-        let mut unacknowledged_bytes = 0;
+        // The streams that nothing is being written to.
+        let mut idle_streams = VecDeque::from([stream]);
+        let mut writes = tokio::task::JoinSet::new();
+        let mut in_datagrams = connection
+            .quic_connection()
+            .max_datagram_size()
+            .is_some_and(|bytes| bytes >= MINIMUM_DATAGRAM_BYTES);
+        let datagram_room = connection.quic_connection().datagram_send_buffer_space();
+        let mut snapshot_number = 0;
         let mut sent_at = Instant::now();
         loop {
             tokio::select! {
                 incoming = incoming_messages.recv() => match incoming {
-                    Some(Ok(IncomingMessage::Datagram(ClientMessage::Input {
+                    Some(Ok(ClientMessage::Input {
                         sequence,
                         forward,
                         turn,
-                    }))) => {
+                    })) => {
                         if events.send(ConnectionEvent::Input {
                             player_id: player_id.clone(),
                             sequence,
@@ -1280,20 +1286,20 @@ async fn handle_connection(
                             break Ok(());
                         }
                     }
-                    Some(Ok(IncomingMessage::Reliable(ClientMessage::Join { nickname, input_sequence }))) => {
+                    Some(Ok(ClientMessage::Join { nickname, input_sequence })) => {
                         if events.send(ConnectionEvent::Join(Join { player_id: player_id.clone(), nickname, input_sequence })).await.is_err() {
                             break Ok(());
                         }
                     }
-                    Some(Ok(IncomingMessage::Reliable(ClientMessage::LeaveBoat { boat_id }))) => {
+                    Some(Ok(ClientMessage::LeaveBoat { boat_id })) => {
                         if events.send(ConnectionEvent::LeaveBoat { player_id: player_id.clone(), boat_id }).await.is_err() {
                             break Ok(());
                         }
                     }
-                    Some(Ok(IncomingMessage::Reliable(ClientMessage::Viewport {
+                    Some(Ok(ClientMessage::Viewport {
                         sequence,
                         spectator_target,
-                    }))) => {
+                    })) => {
                         if events.send(ConnectionEvent::Viewport {
                             player_id: player_id.clone(),
                             sequence,
@@ -1302,12 +1308,15 @@ async fn handle_connection(
                             break Ok(());
                         }
                     }
-                    Some(Ok(_)) => {}
+                    Some(Ok(ClientMessage::NoDatagrams)) => in_datagrams = false,
                     Some(Err(error)) => break Err(error),
                     None => break Ok(()),
                 },
-                Some(streamed) = streamed_snapshots.join_next() => {
-                    unacknowledged_bytes -= streamed?;
+                Some(written) = writes.join_next() => {
+                    // The receiving side reports a lost connection.
+                    if let Ok(stream) = written? {
+                        idle_streams.push_back(stream);
+                    }
                 }
                 changed = outbound_updates.changed() => {
                     if changed.is_err() {
@@ -1316,16 +1325,6 @@ async fn handle_connection(
                     let message = outbound_updates.borrow_and_update().clone();
                     match message {
                         Some(OutboundMessage::Snapshot { mut snapshot, players, boat_free }) => {
-                            if boat_free != sent_boat_free && let ServerMessage::Snapshot { tick, .. } = snapshot {
-                                sent_boat_free = boat_free;
-                                let message = encode_server_message(&ServerMessage::Places { tick, boat_free })?;
-                                unacknowledged_bytes += message.len();
-                                let connection = connection.clone();
-                                streamed_snapshots.spawn(async move {
-                                    drop(send_reliable_message(&connection, &message).await);
-                                    message.len()
-                                });
-                            }
                             // Snapshots that a line is too slow for queue up
                             // within the network, which lengthens the round
                             // trip. Leaving a quarter of that wait between
@@ -1339,36 +1338,50 @@ async fn handle_connection(
                                 continue;
                             }
                             sent_at = Instant::now();
+                            // What must arrive goes in a stream, as soon as
+                            // one is idle, and so does every snapshot for a
+                            // client without datagrams.
                             let roster_changed = sent_players.as_deref() != Some(players.as_ref());
-                            if roster_changed && let ServerMessage::Snapshot { players: roster, .. } = &mut snapshot {
-                                *roster = Some(players.as_ref().clone());
+                            let places_changed = boat_free != sent_boat_free;
+                            if !in_datagrams && idle_streams.len() + writes.len() < LANES {
+                                let connection = connection.clone();
+                                writes.spawn(async move { open_stream(&connection, &[]).await });
                             }
-                            let message = encode_server_message(&snapshot)?;
-                            if !roster_changed {
-                                match connection.send_datagram(&message) {
-                                    Ok(()) => continue,
-                                    Err(SendDatagramError::TooLarge) => {}
-                                    // The receiving side reports why.
-                                    Err(SendDatagramError::NotConnected) => continue,
-                                    Err(error) => break Err(error.into()),
+                            let stream = if roster_changed || places_changed || !in_datagrams {
+                                idle_streams.pop_front()
+                            } else {
+                                None
+                            };
+                            if let Some(mut stream) = stream {
+                                let mut messages = Vec::new();
+                                if let ServerMessage::Snapshot { tick, players: roster, .. } = &mut snapshot {
+                                    if places_changed {
+                                        messages = stream_message(&encode_server_message(&ServerMessage::Places { tick: *tick, boat_free })?);
+                                    }
+                                    *roster = roster_changed.then(|| players.as_ref().clone());
+                                }
+                                messages.extend(stream_message(&encode_server_message(&snapshot)?));
+                                (sent_players, sent_boat_free) = (Some(players), boat_free);
+                                // Once what is on its way fills what the
+                                // connection can carry, writing waits, and with
+                                // all streams waiting a snapshot gives way to
+                                // the next tick's.
+                                connection.quic_connection().set_send_window(path.cwnd);
+                                writes.spawn(async move {
+                                    stream.write_all(&messages).await?;
+                                    Ok(stream)
+                                });
+                            } else if in_datagrams && connection.quic_connection().datagram_send_buffer_space() == datagram_room {
+                                snapshot_number += 1;
+                                let message = encode_server_message(&snapshot)?;
+                                let room = connection.max_datagram_size().unwrap_or(MINIMUM_DATAGRAM_BYTES);
+                                for datagram in snapshot_datagrams(snapshot_number, &message, room) {
+                                    // The next snapshot makes up for a failure,
+                                    // and the receiving side reports a lost
+                                    // connection.
+                                    drop(connection.send_datagram(datagram));
                                 }
                             }
-                            // Each snapshot has a stream of its own, so a lost
-                            // packet delays no other. Once those on their way
-                            // fill what the connection can carry, more would
-                            // only queue behind them, so this one gives way to
-                            // the next tick's.
-                            if unacknowledged_bytes >= path.cwnd as usize {
-                                continue;
-                            }
-                            unacknowledged_bytes += message.len();
-                            sent_players = Some(players);
-                            let connection = connection.clone();
-                            streamed_snapshots.spawn(async move {
-                                // The receiving side reports a lost connection.
-                                drop(send_reliable_message(&connection, &message).await);
-                                message.len()
-                            });
                         }
                         Some(OutboundMessage::Close(reason)) => {
                             end_session(&connection, reason).await;
@@ -1401,7 +1414,7 @@ async fn end_session(connection: &Connection, reason: CloseReason) {
     drop(
         timeout(CONNECTION_SHUTDOWN_TIMEOUT, async {
             let message = encode_server_message(&ServerMessage::Closing(reason))?;
-            send_reliable_message(connection, &message).await?;
+            let _stream = open_stream(connection, &message).await?;
             connection.closed().await;
             ConnectionResult::Ok(())
         })
@@ -1420,7 +1433,7 @@ async fn end_session(connection: &Connection, reason: CloseReason) {
 fn receive_messages(
     connection: &Connection,
 ) -> (
-    mpsc::Receiver<ConnectionResult<IncomingMessage>>,
+    mpsc::Receiver<ConnectionResult<ClientMessage>>,
     [tokio::task::JoinHandle<()>; 2],
 ) {
     let (messages, receiver) = mpsc::channel(MAX_PENDING_CONNECTION_MESSAGES);
@@ -1428,12 +1441,10 @@ fn receive_messages(
     let datagram_messages = messages.clone();
     let datagram_task = tokio::spawn(async move {
         loop {
-            let message: ConnectionResult<IncomingMessage> =
+            let message: ConnectionResult<ClientMessage> =
                 match datagram_connection.receive_datagram().await {
                     Ok(message) if message.len() <= MAX_CLIENT_MESSAGE_BYTES => {
-                        decode_client_message(&message)
-                            .map(IncomingMessage::Datagram)
-                            .map_err(|error| error.into())
+                        decode_client_message(&message).map_err(|error| error.into())
                     }
                     Ok(_) => Err(io::Error::new(
                         io::ErrorKind::InvalidData,
@@ -1460,14 +1471,9 @@ fn receive_messages(
                 Ok(stream) => {
                     let messages = messages.clone();
                     reads.spawn(async move {
-                        let message = match receive_reliable_message(stream).await {
-                            Ok(Some(message)) => decode_client_message(&message)
-                                .map(IncomingMessage::Reliable)
-                                .map_err(|error| error.into()),
-                            Ok(None) => return,
-                            Err(error) => Err(error),
-                        };
-                        drop(messages.send(message).await);
+                        if let Err(error) = receive_stream(stream, &messages).await {
+                            drop(messages.send(Err(error)).await);
+                        }
                     });
                 }
                 Err(error) => {
@@ -1480,33 +1486,32 @@ fn receive_messages(
     (receiver, [datagram_task, stream_task])
 }
 
-async fn send_reliable_message(connection: &Connection, message: &[u8]) -> ConnectionResult<()> {
+/// Opens a stream, which begins with `message` unless that is empty.
+async fn open_stream(connection: &Connection, message: &[u8]) -> ConnectionResult<SendStream> {
     let mut stream = connection.open_uni().await?.await?;
-    stream.write_all(message).await?;
-    stream.finish().await?;
-    Ok(())
+    if !message.is_empty() {
+        stream.write_all(&stream_message(message)).await?;
+    }
+    Ok(stream)
 }
 
-async fn receive_reliable_message(mut stream: RecvStream) -> ConnectionResult<Option<Vec<u8>>> {
-    let mut message = Vec::new();
+/// Passes on the messages of a stream as they come.
+async fn receive_stream(
+    mut stream: RecvStream,
+    messages: &mpsc::Sender<ConnectionResult<ClientMessage>>,
+) -> ConnectionResult<()> {
+    let mut received = Vec::new();
     let mut buffer = [0; 256];
     loop {
-        let read = match stream.read(&mut buffer).await {
-            Ok(Some(read)) => read,
-            Ok(None) => break,
-            Err(StreamReadError::Reset(_)) => return Ok(None),
+        match stream.read(&mut buffer).await {
+            Ok(Some(read)) => received.extend_from_slice(&buffer[..read]),
+            Ok(None) | Err(StreamReadError::Reset(_)) => return Ok(()),
             Err(error) => return Err(error.into()),
-        };
-        if message.len() + read > MAX_CLIENT_MESSAGE_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "client stream exceeds message limit",
-            )
-            .into());
         }
-        message.extend_from_slice(&buffer[..read]);
+        while let Some(message) = take_stream_message(&mut received, MAX_CLIENT_MESSAGE_BYTES)? {
+            messages.send(Ok(decode_client_message(&message)?)).await?;
+        }
     }
-    Ok(Some(message))
 }
 
 fn new_match_seed() -> u64 {

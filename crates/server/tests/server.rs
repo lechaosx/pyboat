@@ -1,23 +1,27 @@
 use std::{
     collections::{HashMap, VecDeque},
     net::Ipv4Addr,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+    },
 };
 
 use protocol::{
     BOAT_KEY_QUERY, BoatSnapshot, ClientMessage, CloseReason, PROTOCOL_VERSION, ServerMessage,
-    decode_server_message, encode_client_message,
+    SnapshotParts, decode_server_message, encode_client_message, stream_message,
+    take_stream_message,
 };
 use simulation::WorldGeometry;
 use tokio::net::UdpSocket;
-use tokio::sync::oneshot;
+use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Duration, Instant, sleep_until, timeout};
 use wtransport::config::QuicTransportConfig;
 use wtransport::endpoint::{Endpoint, endpoint_side::Client};
 use wtransport::error::ConnectionError;
 use wtransport::tls::Sha256Digest;
-use wtransport::{ClientConfig, Connection, Identity};
+use wtransport::{ClientConfig, Connection, Identity, SendStream};
 
 // Tests name boats by join order and rely on where each spawns. Under this
 // seed, players 2 to 5 spawn about 8, 16, 24 and 32 m from player-1
@@ -39,6 +43,7 @@ struct TestServer {
 struct TestClient {
     _endpoint: Endpoint<Client>,
     connection: Connection,
+    messages: Mutex<mpsc::UnboundedReceiver<ServerMessage>>,
 }
 
 fn server_endpoint() -> (
@@ -69,14 +74,28 @@ fn start_server_with_world_geometry(world_geometry: WorldGeometry) -> TestServer
     }
 }
 
+// How many streams Safari lets the server open on some systems. It never allows
+// more, however many end (WebKit bug 319818).
+const SAFARI_STREAMS: u32 = 98;
+
 // At an address of its own, because the server limits connections per address.
 fn client_config(certificate_hash: Sha256Digest) -> ClientConfig {
     static ADDRESSES: AtomicU32 = AtomicU32::new(u32::from_be_bytes([127, 1, 0, 1]));
     let address = Ipv4Addr::from(ADDRESSES.fetch_add(1, Ordering::Relaxed));
-    ClientConfig::builder()
+    let mut config = ClientConfig::builder()
         .with_bind_address((address, 0).into())
         .with_server_certificate_hashes([certificate_hash])
-        .build()
+        .build();
+    config
+        .quic_config_mut()
+        .transport_config(transport(SAFARI_STREAMS).into());
+    config
+}
+
+fn transport(streams: u32) -> QuicTransportConfig {
+    let mut transport = QuicTransportConfig::default();
+    transport.max_concurrent_uni_streams(streams.into());
+    transport
 }
 
 fn client_endpoint(certificate_hash: Sha256Digest) -> Endpoint<Client> {
@@ -92,26 +111,73 @@ fn server_url(address: std::net::SocketAddr) -> String {
 }
 
 async fn connect_to(url: &str, certificate_hash: Sha256Digest) -> (TestClient, ServerMessage) {
-    let endpoint = client_endpoint(certificate_hash);
+    connect_with(url, client_config(certificate_hash), true).await
+}
+
+// Without `datagrams` the client ignores them, as a page does whose browser has
+// none.
+async fn connect_with(
+    url: &str,
+    config: ClientConfig,
+    datagrams: bool,
+) -> (TestClient, ServerMessage) {
+    let endpoint = Endpoint::client(config).unwrap();
     let connection = endpoint.connect(url).await.unwrap();
-    let welcome = receive_reliable(&connection).await;
-    (
-        TestClient {
-            _endpoint: endpoint,
-            connection,
-        },
-        decode_server_message(&welcome).unwrap(),
-    )
+    // The client never gives back what streams have used up: their number and the
+    // bytes in them. Safari does the same where each message has a stream of its
+    // own (WebKit bug 319818).
+    let quic = connection.quic_connection();
+    quic.set_max_concurrent_uni_streams(0_u32.into());
+    quic.set_receive_window(0_u32.into());
+    let client = TestClient {
+        messages: Mutex::new(receive_messages(&connection, datagrams)),
+        _endpoint: endpoint,
+        connection,
+    };
+    let welcome = next_message(&client).await;
+    (client, welcome)
+}
+
+fn receive_messages(
+    connection: &Connection,
+    datagrams: bool,
+) -> mpsc::UnboundedReceiver<ServerMessage> {
+    let (sender, messages) = mpsc::unbounded_channel();
+    if datagrams {
+        let (connection, sender) = (connection.clone(), sender.clone());
+        tokio::spawn(async move {
+            let mut parts = SnapshotParts::default();
+            while let Ok(datagram) = connection.receive_datagram().await {
+                if let Some(snapshot) = parts.accept(&datagram) {
+                    drop(sender.send(decode_server_message(&snapshot).unwrap()));
+                }
+            }
+        });
+    }
+    let connection = connection.clone();
+    tokio::spawn(async move {
+        while let Ok(mut stream) = connection.accept_uni().await {
+            let sender = sender.clone();
+            tokio::spawn(async move {
+                let mut received = Vec::new();
+                let mut buffer = [0; 512];
+                while let Ok(Some(read)) = stream.read(&mut buffer).await {
+                    received.extend_from_slice(&buffer[..read]);
+                    while let Some(message) =
+                        take_stream_message(&mut received, usize::MAX).unwrap()
+                    {
+                        drop(sender.send(decode_server_message(&message).unwrap()));
+                    }
+                }
+            });
+        }
+    });
+    messages
 }
 
 async fn connect(server: &TestServer) -> (TestClient, ServerMessage) {
     let (client, welcome) = connect_spectator(server).await;
-    let join = encode_client_message(&ClientMessage::Join {
-        input_sequence: 1,
-        nickname: "Sailor".into(),
-    })
-    .unwrap();
-    send_reliable(&client.connection, &join).await;
+    send_reliable(&client.connection, &join_message()).await;
     loop {
         let (_, boats, _) = next_snapshot(&client).await;
         if boats.iter().any(|boat| boat.acknowledged_input.is_some()) {
@@ -121,28 +187,15 @@ async fn connect(server: &TestServer) -> (TestClient, ServerMessage) {
     (client, welcome)
 }
 
-async fn receive_reliable(connection: &Connection) -> Vec<u8> {
-    let mut stream = timeout(Duration::from_secs(1), connection.accept_uni())
-        .await
-        .unwrap()
-        .unwrap();
-    let mut message = Vec::new();
-    let mut buffer = [0; 256];
-    while let Some(read) = stream.read(&mut buffer).await.unwrap() {
-        message.extend_from_slice(&buffer[..read]);
-    }
-    message
-}
-
 async fn send_reliable(connection: &Connection, message: &[u8]) {
     let mut stream = connection.open_uni().await.unwrap().await.unwrap();
-    stream.write_all(message).await.unwrap();
+    stream.write_all(&stream_message(message)).await.unwrap();
     stream.finish().await.unwrap();
 }
 
 async fn next_snapshot(client: &TestClient) -> (u64, Vec<BoatSnapshot>, Vec<String>) {
     loop {
-        match receive_snapshot(client).await {
+        match next_message(client).await {
             ServerMessage::Snapshot {
                 tick,
                 boats,
@@ -155,32 +208,55 @@ async fn next_snapshot(client: &TestClient) -> (u64, Vec<BoatSnapshot>, Vec<Stri
     }
 }
 
-async fn receive_snapshot(client: &TestClient) -> ServerMessage {
-    let message = timeout(Duration::from_secs(1), async {
-        tokio::select! {
-            datagram = client.connection.receive_datagram() => datagram.unwrap().to_vec(),
-            stream = client.connection.accept_uni() => {
-                let mut stream = stream.unwrap();
-                let mut message = Vec::new();
-                let mut buffer = [0; 512];
-                while let Some(read) = stream.read(&mut buffer).await.unwrap() {
-                    message.extend_from_slice(&buffer[..read]);
-                }
-                message
-            }
-        }
+async fn next_message(client: &TestClient) -> ServerMessage {
+    timeout(Duration::from_secs(1), async {
+        client.messages.lock().await.recv().await
     })
     .await
-    .unwrap();
-    decode_server_message(&message).unwrap()
+    .expect("the server must send something within a second")
+    .expect("the session must stay open")
 }
 
 async fn close_reason(client: &TestClient) -> CloseReason {
     loop {
-        if let ServerMessage::Closing(reason) = receive_snapshot(client).await {
+        if let ServerMessage::Closing(reason) = next_message(client).await {
             return reason;
         }
     }
+}
+
+// Connects a client whose browser has no datagrams, and gives the stream that
+// carries its input.
+async fn connect_without_datagrams(url: &str, config: ClientConfig) -> (TestClient, SendStream) {
+    let (client, _) = connect_with(url, config, false).await;
+    let mut stream = client.connection.open_uni().await.unwrap().await.unwrap();
+    let message = encode_client_message(&ClientMessage::NoDatagrams).unwrap();
+    stream.write_all(&stream_message(&message)).await.unwrap();
+    (client, stream)
+}
+
+fn join_message() -> Vec<u8> {
+    encode_client_message(&ClientMessage::Join {
+        nickname: "Sailor".into(),
+        input_sequence: 1,
+    })
+    .unwrap()
+}
+
+async fn controlled_boat(client: &TestClient) -> String {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if let ServerMessage::Snapshot {
+                controlled_boat_id: Some(id),
+                ..
+            } = next_message(client).await
+            {
+                break id;
+            }
+        }
+    })
+    .await
+    .expect("the player must get a boat")
 }
 
 fn watch_message(sequence: i64, boat_id: &str) -> Vec<u8> {
@@ -193,7 +269,7 @@ fn watch_message(sequence: i64, boat_id: &str) -> Vec<u8> {
 
 // The boat in the middle of a client's next snapshot.
 async fn watched_boat(client: &TestClient) -> Option<String> {
-    let ServerMessage::Snapshot { focus_m, boats, .. } = receive_snapshot(client).await else {
+    let ServerMessage::Snapshot { focus_m, boats, .. } = next_message(client).await else {
         panic!("expected snapshot message");
     };
     boats
@@ -235,7 +311,7 @@ async fn leaving_detaches_the_boat_keeps_the_wreck_and_allows_a_new_join() {
                 boats,
                 players,
                 ..
-            } = receive_snapshot(&client).await
+            } = next_message(&client).await
                 && tick > joined_tick
             {
                 if let Some(players) = players {
@@ -518,7 +594,7 @@ async fn a_client_sees_no_further_than_the_game_shows() {
                 focus_m,
                 boats,
                 ..
-            } = receive_snapshot(client).await
+            } = next_message(client).await
             else {
                 panic!("expected snapshot message");
             };
@@ -565,14 +641,13 @@ async fn stale_viewport_stream_cannot_overwrite_a_newer_update() {
         .unwrap()
         .await
         .unwrap();
-    stale_stream
-        .write_all(&watch_message(-1, "player-1"))
-        .await
-        .unwrap();
+    let stale = stream_message(&watch_message(-1, "player-1"));
+    let (last, first) = stale.split_last().unwrap();
+    stale_stream.write_all(first).await.unwrap();
     send_reliable(&spectator.connection, &watch_message(0, "player-2")).await;
     wait_until_watching(&spectator, "player-2").await;
 
-    stale_stream.finish().await.unwrap();
+    stale_stream.write_all(&[*last]).await.unwrap();
     for _ in 0..30 {
         assert_eq!(
             watched_boat(&spectator).await.as_deref(),
@@ -656,6 +731,156 @@ async fn unfinished_reliable_stream_does_not_block_input_datagrams() {
 
     drop(unfinished);
     close(&client);
+    server.task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_player_without_datagrams_watches_and_steers() {
+    let server = start_server();
+    let (_other, _) = connect(&server).await;
+    let url = server_url(server.address);
+    let config = client_config(server.certificate_hash.clone());
+    let (client, mut inputs) = connect_without_datagrams(&url, config).await;
+    for _ in 0..60 {
+        assert!(!next_snapshot(&client).await.1.is_empty());
+    }
+
+    let join = encode_client_message(&ClientMessage::Join {
+        nickname: "Sailor".into(),
+        input_sequence: 1,
+    })
+    .unwrap();
+    send_reliable(&client.connection, &join).await;
+    let mut rudders = Vec::new();
+    for (sequences, turn) in [(1..=180, 1.0), (181..=360, -1.0)] {
+        let mut rudder = 0.0;
+        for sequence in sequences {
+            let input = encode_client_message(&ClientMessage::Input {
+                sequence,
+                forward: 1.0,
+                turn,
+            })
+            .unwrap();
+            inputs.write_all(&stream_message(&input)).await.unwrap();
+            let (_, boats, _) = next_snapshot(&client).await;
+            if let Some(boat) = boats
+                .iter()
+                .find(|boat| boat.acknowledged_input.is_some_and(|input| input > 0))
+            {
+                let behind = sequence - boat.acknowledged_input.unwrap();
+                assert!(behind < 10, "the server is {behind} commands behind");
+                rudder = boat.rudder;
+            }
+        }
+        rudders.push(rudder);
+    }
+    assert!(
+        rudders[0].min(rudders[1]) < -0.1 && rudders[0].max(rudders[1]) > 0.1,
+        "steering left, then right turned the rudder to {rudders:?}"
+    );
+    server.task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_that_refuses_datagrams_gets_its_snapshots_in_streams() {
+    let server = start_server();
+    let mut transport = transport(SAFARI_STREAMS);
+    transport.datagram_receive_buffer_size(None);
+    let mut config = client_config(server.certificate_hash.clone());
+    config.quic_config_mut().transport_config(transport.into());
+    let (client, _) = connect_with(&server_url(server.address), config, false).await;
+    for _ in 0..200 {
+        next_snapshot(&client).await;
+    }
+    server.task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_player_whose_browser_takes_no_more_from_streams_returns_to_their_boat() {
+    let server = start_server();
+    let url = format!("{}{BOAT_KEY_QUERY}7", server_url(server.address));
+    let config = || {
+        let mut transport = transport(SAFARI_STREAMS);
+        // Stands in for the 16 MiB that Safari took with a stream for each message.
+        transport.receive_window(100_000_u32.into());
+        let mut config = client_config(server.certificate_hash.clone());
+        config.quic_config_mut().transport_config(transport.into());
+        config
+    };
+    let (player, _inputs) = connect_without_datagrams(&url, config()).await;
+    send_reliable(&player.connection, &join_message()).await;
+    let boat = controlled_boat(&player).await;
+    let mut messages = player.messages.lock().await;
+    while let Ok(Some(_)) = timeout(Duration::from_secs(5), messages.recv()).await {}
+    assert!(player.connection.quic_connection().close_reason().is_none());
+
+    let (returned, _inputs) = connect_without_datagrams(&url, config()).await;
+    assert_eq!(controlled_boat(&returned).await, boat);
+    server.task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn messages_that_arrive_together_all_count() {
+    let server = start_server();
+    let config = client_config(server.certificate_hash.clone());
+    let (client, _) = connect_with(&server_url(server.address), config, false).await;
+    let mut stream = client.connection.open_uni().await.unwrap().await.unwrap();
+    let no_datagrams = encode_client_message(&ClientMessage::NoDatagrams).unwrap();
+    let together = [
+        stream_message(&no_datagrams),
+        stream_message(&join_message()),
+    ];
+    stream.write_all(&together.concat()).await.unwrap();
+    controlled_boat(&client).await;
+    server.task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_list_of_players_arrives_after_changing_while_the_stream_was_blocked() {
+    let server = start_server();
+    let mut transport = transport(SAFARI_STREAMS);
+    // Room for the welcome and the first list, which is empty.
+    transport.stream_receive_window(200_u32.into());
+    let mut config = client_config(server.certificate_hash.clone());
+    config.quic_config_mut().transport_config(transport.into());
+    let endpoint = Endpoint::client(config).unwrap();
+    let watching = endpoint.connect(server_url(server.address)).await.unwrap();
+    let _players = [connect(&server).await, connect(&server).await];
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let mut messages = receive_messages(&watching, true);
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if let ServerMessage::Snapshot {
+                players: Some(players),
+                ..
+            } = messages.recv().await.unwrap()
+                && players.len() == 2
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the newest list must arrive");
+    server.task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_long_message_ends_the_session() {
+    let server = start_server();
+    let (client, _) = connect_spectator(&server).await;
+    let mut message = encode_client_message(&ClientMessage::Input {
+        sequence: 1,
+        forward: 1.0,
+        turn: 0.0,
+    })
+    .unwrap();
+    message.resize(1025, 0);
+    send_reliable(&client.connection, &message).await;
+    timeout(Duration::from_secs(5), client.connection.closed())
+        .await
+        .unwrap();
     server.task.abort();
 }
 
@@ -776,19 +1001,14 @@ async fn shutdown_flushes_close_before_server_runtime_stops() {
             })
     });
     let (address, certificate_hash) = address_receiver.recv().unwrap();
-    let endpoint = client_endpoint(certificate_hash);
-    let connection = endpoint
-        .connect(&format!("https://127.0.0.1:{}/game", address.port()))
-        .await
-        .unwrap();
-    receive_reliable(&connection).await;
+    let (client, _) = connect_to(&server_url(address), certificate_hash).await;
     // The first snapshot shows that the match knows the session and ends it too.
-    receive_reliable(&connection).await;
+    next_snapshot(&client).await;
 
     shutdown.send(()).unwrap();
     server.join().unwrap().unwrap();
 
-    let close = timeout(Duration::from_secs(1), connection.closed())
+    let close = timeout(Duration::from_secs(1), client.connection.closed())
         .await
         .unwrap();
     let ConnectionError::ApplicationClosed(close) = close else {
@@ -842,17 +1062,12 @@ async fn sigterm_gracefully_stops_the_server_process() {
         .unwrap()
         .unwrap();
     let url = ready.strip_prefix("Server listening on ").unwrap();
-    let first_endpoint = client_endpoint(identity.certificate_chain().as_slice()[0].hash());
-    let connection = first_endpoint.connect(url).await.unwrap();
-    let first_welcome = decode_server_message(&receive_reliable(&connection).await).unwrap();
+    let certificate_hash = identity.certificate_chain().as_slice()[0].hash();
+    let (client, first_welcome) = connect_to(url, certificate_hash).await;
     let ServerMessage::Welcome { player_id, .. } = first_welcome else {
         panic!("expected welcome");
     };
     assert_eq!(player_id, "player-1");
-    let client = TestClient {
-        _endpoint: first_endpoint,
-        connection,
-    };
     let _snapshot = next_snapshot(&client).await;
     assert!(child.try_wait().unwrap().is_none());
     assert!(
@@ -914,13 +1129,19 @@ async fn unfinished_handshakes_give_their_places_back() {
     let mut handshakes = tokio::task::JoinSet::new();
     for _ in 0..16 {
         // The server's answers never arrive.
-        let address = relay(server.address, Duration::ZERO, 0.001).await;
+        let address = relay(server.address, Duration::ZERO, 0.001, Default::default()).await;
         let endpoint = client_endpoint(server.certificate_hash.clone());
         handshakes.spawn(async move { endpoint.connect(server_url(address)).await.is_ok() });
     }
     tokio::time::sleep(Duration::from_secs(1)).await;
     // From the address the relays share.
-    let address = relay(server.address, Duration::ZERO, f64::INFINITY).await;
+    let address = relay(
+        server.address,
+        Duration::ZERO,
+        f64::INFINITY,
+        Default::default(),
+    )
+    .await;
     let url = server_url(address);
     let endpoint = client_endpoint(server.certificate_hash.clone());
     assert!(endpoint.connect(&url).await.is_err());
@@ -1011,11 +1232,13 @@ async fn the_server_stores_little_that_it_has_not_read() {
 }
 
 // Carries UDP between one client and the server with `delay` each way. What
-// exceeds `bytes_per_second` towards the client queues without limit.
+// exceeds `bytes_per_second` towards the client queues without limit, and what
+// arrives while the line is `cut` is lost.
 async fn relay(
     server: std::net::SocketAddr,
     delay: Duration,
     bytes_per_second: f64,
+    cut: Arc<AtomicBool>,
 ) -> std::net::SocketAddr {
     let outer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let inner = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -1033,9 +1256,15 @@ async fn relay(
             tokio::select! {
                 Ok((size, sender)) = outer.recv_from(&mut from_client) => {
                     client = Some(sender);
+                    if cut.load(Ordering::Relaxed) {
+                        continue;
+                    }
                     up.push_back((Instant::now() + delay, from_client[..size].to_vec()));
                 }
                 Ok((size, _)) = inner.recv_from(&mut from_server) => {
+                    if cut.load(Ordering::Relaxed) {
+                        continue;
+                    }
                     line_free = line_free.max(Instant::now())
                         + Duration::from_secs_f64(size as f64 / bytes_per_second);
                     down.push_back((line_free + delay, from_server[..size].to_vec()));
@@ -1053,8 +1282,14 @@ async fn relay(
 }
 
 // How many ticks old each snapshot is as it reaches a player 40 ms away who
-// sees at least `boats` boats, over 2.5 s of the flight after joining.
-async fn snapshot_ages(boats: usize, bytes_per_second: f64) -> Vec<i64> {
+// sees at least `boats` boats. This begins with an outage, in the flight after
+// joining.
+async fn snapshot_ages(
+    boats: usize,
+    bytes_per_second: f64,
+    datagrams: bool,
+    outage: Duration,
+) -> Vec<i64> {
     let server = start_server();
     // The longest name, so that few boats exceed a datagram.
     let join = encode_client_message(&ClientMessage::Join {
@@ -1062,6 +1297,7 @@ async fn snapshot_ages(boats: usize, bytes_per_second: f64) -> Vec<i64> {
         input_sequence: 1,
     })
     .unwrap();
+    let cut = Arc::new(AtomicBool::new(false));
     let mut fleet = Vec::new();
     for _ in 1..boats {
         let client = connect_spectator(&server).await.0;
@@ -1076,8 +1312,20 @@ async fn snapshot_ages(boats: usize, bytes_per_second: f64) -> Vec<i64> {
             fleet.len() < boats + 8,
             "no player saw {boats} boats after joining"
         );
-        let address = relay(server.address, Duration::from_millis(40), bytes_per_second).await;
-        let (player, _) = connect_to(&server_url(address), server.certificate_hash.clone()).await;
+        let address = relay(
+            server.address,
+            Duration::from_millis(40),
+            bytes_per_second,
+            Arc::clone(&cut),
+        )
+        .await;
+        let url = server_url(address);
+        let player = if datagrams {
+            connect_to(&url, server.certificate_hash.clone()).await.0
+        } else {
+            let config = client_config(server.certificate_hash.clone());
+            connect_without_datagrams(&url, config).await.0
+        };
         let watched = format!("player-{}", fleet.len());
         send_reliable(&player.connection, &watch_message(1, &watched)).await;
         wait_until_watching(&player, &watched).await;
@@ -1102,7 +1350,18 @@ async fn snapshot_ages(boats: usize, bytes_per_second: f64) -> Vec<i64> {
     let start = Instant::now();
     let (start_tick, _, _) = next_snapshot(&nearby).await;
     let mut ages = Vec::new();
-    while start.elapsed() < Duration::from_millis(2500) {
+    while player.messages.lock().await.try_recv().is_ok() {}
+    if !outage.is_zero() {
+        cut.store(true, Ordering::Relaxed);
+        tokio::time::sleep(outage).await;
+        cut.store(false, Ordering::Relaxed);
+        // QUIC tries a silent line again only after about the time that it has
+        // been silent for.
+        let mut messages = player.messages.lock().await;
+        while messages.try_recv().is_ok() {}
+        timeout(2 * outage, messages.recv()).await.unwrap();
+    }
+    while start.elapsed() < 3 * outage + Duration::from_millis(2500) {
         let (tick, _, _) = next_snapshot(&player).await;
         let now_tick = start_tick as i64 + (start.elapsed().as_secs_f64() * 60.0) as i64;
         ages.push(now_tick - tick as i64);
@@ -1113,7 +1372,7 @@ async fn snapshot_ages(boats: usize, bytes_per_second: f64) -> Vec<i64> {
 
 #[tokio::test(start_paused = true)]
 async fn snapshots_over_one_datagram_keep_their_rate_over_a_distance() {
-    let ages = snapshot_ages(8, f64::INFINITY).await;
+    let ages = snapshot_ages(8, f64::INFINITY, true, Duration::ZERO).await;
     assert!(
         ages.len() > 125,
         "{} snapshots arrived in 150 ticks",
@@ -1125,12 +1384,26 @@ async fn snapshots_over_one_datagram_keep_their_rate_over_a_distance() {
 async fn a_slow_connection_receives_recent_snapshots() {
     // Snapshots of two boats fit a datagram, those of eight do not. Neither
     // connection carries sixty of them a second.
-    for (boats, bytes_per_second) in [(2, 10_000.0), (8, 40_000.0)] {
-        let ages = snapshot_ages(boats, bytes_per_second).await;
-        let oldest = ages.iter().max().unwrap();
+    for datagrams in [true, false] {
+        for (boats, bytes_per_second) in [(2, 10_000.0), (8, 40_000.0)] {
+            let ages = snapshot_ages(boats, bytes_per_second, datagrams, Duration::ZERO).await;
+            let oldest = ages.iter().max().unwrap();
+            assert!(
+                *oldest < 60,
+                "{boats} boats, datagrams {datagrams}: a snapshot arrived {oldest} ticks old"
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_outage_leaves_few_old_snapshots_waiting() {
+    for datagrams in [true, false] {
+        let ages = snapshot_ages(8, 40_000.0, datagrams, Duration::from_millis(1500)).await;
+        let old = ages.iter().filter(|age| **age > 60).count();
         assert!(
-            *oldest < 60,
-            "{boats} boats: a snapshot arrived {oldest} ticks old"
+            old < 30 && ages.len() > 60,
+            "datagrams {datagrams}: ages in ticks after an outage: {ages:?}"
         );
     }
 }
@@ -1273,7 +1546,7 @@ async fn players_who_join_at_once_each_get_one_boat_clear_of_the_others() {
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
     let (newcomer, _) = connect_spectator(&server).await;
-    let ServerMessage::Snapshot { players, .. } = receive_snapshot(&newcomer).await else {
+    let ServerMessage::Snapshot { players, .. } = next_message(&newcomer).await else {
         panic!("expected a snapshot");
     };
     assert_eq!(players.unwrap().len(), 6);
@@ -1289,7 +1562,7 @@ async fn a_visitor_to_a_full_match_watches_and_learns_when_a_boat_is_free() {
     let boat_free = async |client: &TestClient| {
         timeout(Duration::from_secs(1), async {
             loop {
-                if let ServerMessage::Places { boat_free, .. } = receive_snapshot(client).await {
+                if let ServerMessage::Places { boat_free, .. } = next_message(client).await {
                     break boat_free;
                 }
             }
@@ -1309,7 +1582,7 @@ async fn a_visitor_to_a_full_match_watches_and_learns_when_a_boat_is_free() {
     for _ in 0..30 {
         if let ServerMessage::Snapshot {
             controlled_boat_id, ..
-        } = receive_snapshot(&visitor).await
+        } = next_message(&visitor).await
         {
             assert_eq!(controlled_boat_id, None);
         }
@@ -1320,7 +1593,7 @@ async fn a_visitor_to_a_full_match_watches_and_learns_when_a_boat_is_free() {
     send_reliable(&visitor.connection, &join).await;
     timeout(Duration::from_secs(1), async {
         while !matches!(
-            receive_snapshot(&visitor).await,
+            next_message(&visitor).await,
             ServerMessage::Snapshot {
                 controlled_boat_id: Some(_),
                 ..

@@ -23,7 +23,7 @@ after(() => site?.close());
 const shorten = (text: string): string =>
   text.split("\n").map((line) => line.slice(0, 300)).join("\n");
 
-async function openPage(path: string, ready: (page: Page) => Promise<void>): Promise<void> {
+async function openPage(path: string, ready: (page: Page) => Promise<void>, datagrams = true): Promise<void> {
   const executablePath = process.env["CHROMIUM"];
   const browser = await chromium.launch({
     ...(executablePath ? { executablePath } : { channel: "chromium" }),
@@ -65,6 +65,29 @@ async function openPage(path: string, ready: (page: Page) => Promise<void>): Pro
         return device;
       };
     });
+    // After `silenceConnection` nothing more arrives on what is open, although the
+    // connection lives, and the next one refuses the page a stream, as Safari
+    // did with some servers (WebKit bug 326195).
+    await page.addInitScript(() => {
+      const read = ReadableStreamDefaultReader.prototype.read;
+      const readers = new Set<object>(), silent = new Set<object>();
+      ReadableStreamDefaultReader.prototype.read = async function () {
+        readers.add(this);
+        const result = await read.call(this);
+        return silent.has(this) ? new Promise<never>(() => {}) : result;
+      };
+      window.silenceConnection = () => {
+        for (const reader of readers) silent.add(reader);
+        const open = WebTransport.prototype.createUnidirectionalStream;
+        WebTransport.prototype.createUnidirectionalStream = function () {
+          WebTransport.prototype.createUnidirectionalStream = open;
+          const notice = () => { window.refusalNoticed = true; };
+          this.closed.then(notice, notice);
+          return Promise.reject(new Error("This stream is refused"));
+        };
+      };
+    });
+    if (!datagrams) await page.addInitScript(() => { Reflect.deleteProperty(WebTransport.prototype, "datagrams"); });
     const drawn = async () => {
       await page.goto(new URL(path, site.resolvedUrls!.local[0]).href);
       await ready(page);
@@ -95,7 +118,12 @@ async function openPage(path: string, ready: (page: Page) => Promise<void>): Pro
 }
 
 describe("the built pages", { concurrency: true }, () => {
-  for (const [picture, trial, resolution] of [["", "", 0.5], [" with the simple trial", "&trial=simple", 1]] as const) test(`Set sail pressed at once ends at sea on a local server${picture}`, async (t) => {
+  for (const [variant, trial, resolution, datagrams] of [
+    ["", "", 0.5, true],
+    [" with the simple trial", "&trial=simple", 1, true],
+    // As reported of Safari on iOS 26.6 (WebKit bug 322201).
+    [" without datagrams", "", 0.5, false],
+  ] as const) test(`Set sail pressed at once ends at sea, and a connection that carries nothing is replaced${variant}`, async (t) => {
     const server = spawn("cargo", ["run", "--locked", "-p", "server", "--", "127.0.0.1:0"], {
       cwd: join(web, ".."),
       stdio: ["ignore", "pipe", "inherit"],
@@ -118,6 +146,12 @@ describe("the built pages", { concurrency: true }, () => {
         const title = page.locator("#welcome-title");
         await title.and(page.getByText("Under sail")).waitFor({ state: "detached" });
         assert.equal(await title.textContent(), "At the helm");
+
+        await page.evaluate(() => window.silenceConnection());
+        await title.and(page.getByText("Connection lost")).waitFor({ state: "attached", timeout: 60_000 });
+        await page.waitForFunction(() => window.refusalNoticed);
+        await title.and(page.getByText("At the helm")).waitFor({ state: "attached" });
+
         await page.locator("#game.shown").waitFor();
         // Only the simple trial ignores the chosen resolution.
         const width = await page.evaluate(() => innerWidth);
@@ -125,6 +159,7 @@ describe("the built pages", { concurrency: true }, () => {
         await page.locator("#graphics-open").click();
         await page.locator("#graphics-drawn").filter({ hasText: `${resolution * width} × ` }).waitFor();
       },
+      datagrams,
     );
   });
 
