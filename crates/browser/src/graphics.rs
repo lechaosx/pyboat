@@ -222,8 +222,7 @@ impl GraphicsQuality {
     /// frame and its texture reads at every water pixel.
     pub fn wave_tile_layers(self) -> usize {
         match self {
-            Self::Low => 2,
-            Self::Medium => 3,
+            Self::Low | Self::Medium => 3,
             Self::High => usize::MAX,
         }
     }

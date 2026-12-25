@@ -824,8 +824,9 @@ fn a_calm_point_keeps_the_waves_its_tier_resolves() {
                 "-13898.8",
                 "--camera-y",
                 "6164.2",
+                // Close enough for the high tier to draw more layers than the low.
                 "--view-height",
-                "100",
+                "15",
             ],
         );
         // The calm point lies at the view centre.
