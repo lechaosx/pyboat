@@ -416,9 +416,8 @@ fn terrain_surface(
         material_elevation_m,
     );
     // Swash carries sand off all but gentle slopes. Its hold fades from the
-    // waterline to the beach's lower edge, below which slopes bare rock only
-    // beyond sand's angle of rest, which the bed's sand cover takes, rather
-    // than by the land's cliff rule.
+    // waterline to the beach's lower edge, below which slopes bare rock as the
+    // bed's sand thins out on them, rather than by the land's cliff rule.
     let swash = smoothstep(beach_bottom_m, 0.0, material_elevation_m);
     var rock_cover = clamp(
         1.0
@@ -449,13 +448,16 @@ fn terrain_surface(
     // same under water as in air (Carrigy 1970, Sedimentology 14): 30-35° for
     // natural sands, figures taken from the paper's body as others cite it
     // (unverified; Kleinhans et al. 2011 cite it for 25-45° by grain shape).
+    // Compromise: sand thins out from a slope of 0.3, a guess, since waves and
+    // rough rock shed it from gentler slopes too. A narrower range would end it
+    // along the smooth line where a reef's wall meets the bed.
     var sediment_capacity = clamp(
         beach_sediment * beach_elevation * (1.0 - smoothstep(
-            mix(0.577, 0.10, swash),
-            mix(0.700, 0.30, swash),
+            mix(0.3, 0.10, swash),
+            mix(0.7, 0.30, swash),
             slope,
         ))
-            + bed_sand * (1.0 - above_beach_bottom) * (1.0 - smoothstep(0.577, 0.700, slope)),
+            + bed_sand * (1.0 - above_beach_bottom) * (1.0 - smoothstep(0.3, 0.7, slope)),
         0.0,
         1.0,
     );
@@ -487,6 +489,10 @@ fn terrain_surface(
     var patch_depth = 0.0;
     var foot = 0.0;
     var sunk = 0.0;
+    // How far growth hides sunk rock's stones, its grain and most of its joints.
+    // Under growth, stones would show mainly as outlines: smooth arcs and rows
+    // of dots.
+    let overgrown = smoothstep(-0.5, 1.5, -material_elevation_m);
     if covers_broken {
         // Water blurs the bed's edges with depth. Compromise: the bake blurs
         // them, whatever the tide and the water's clarity.
@@ -509,20 +515,23 @@ fn terrain_surface(
             ROCK_COVER_NOISE_FIELD,
             position_m,
             70.0,
-            7u,
+            // Tufts fray the edge of growth more finely than rock breaks.
+            select(7u, 9u, overgrown > 0.0),
             0.68,
             mix(0.18, 0.8, sunk),
         );
-        rock_cover = rock_share;
         // Solid rock closes the gaps between its blocks, until none show.
         let ledge = smoothstep(0.75, 0.95, rock_share);
         // Loose stones gather about the rock they broke from. The coarse patch
         // changes little across a stone, so few are cut. Compromise: how close
         // they gather is chosen.
         let stony = rock_patch * smoothstep(0.03, 0.4, rock_patch);
-        let stones_show = stony > 0.0 && ledge < 1.0 && sunk < 1.0;
+        let stones_show = stony > 0.0 && ledge < 1.0 && overgrown < 1.0;
         if stones_show || EVALUATE_ALL_BRANCHES {
-            let stone_share = select(0.0, split_share(stony), stones_show);
+            // `strewn` keeps sparse stones by the square root of their share, so
+            // the square thins them out evenly.
+            let bare = 1.0 - overgrown;
+            let stone_share = select(0.0, bare * bare * split_share(stony), stones_show);
             boulders = strewn(
                 STONE_NOISE_FIELD,
                 0u,
@@ -531,13 +540,12 @@ fn terrain_surface(
                 stone_share,
             );
             cobbles = strewn(STONE_NOISE_FIELD, 1u, position_m, 0.6, stone_share);
-            rock_cover = mix(max(
-                1.0 - (1.0 - boulders.cover) * (1.0 - cobbles.cover),
-                ledge,
-            ), rock_share, sunk);
-        } else {
-            rock_cover = mix(ledge, rock_share, sunk);
         }
+        // Growth spreads from solid rock over all of the rock's share.
+        rock_cover = max(
+            1.0 - (1.0 - boulders.cover) * (1.0 - cobbles.cover),
+            smoothstep(mix(0.75, 0.0, overgrown), mix(0.95, 1.0, overgrown), rock_share),
+        );
         // Boulders lie sunk in the ground; solid rock stands out of it in low
         // ledges. Compromise: both are only drawn, so boats sail through them
         // and run aground on the terrain alone.
@@ -546,7 +554,7 @@ fn terrain_surface(
             0.75 * ledge,
         );
         // Ground at the foot of stones and ledges stays wet and shaded.
-        foot = max(max(boulders.foot, 0.7 * cobbles.foot), smoothstep(0.6, 0.85, rock_share)) * (1.0 - sunk);
+        foot = max(max(boulders.foot, 0.7 * cobbles.foot), smoothstep(0.6, 0.85, rock_share)) * (1.0 - overgrown);
         sediment_capacity = broken_share(
             sediment_capacity,
             SEDIMENT_COVER_NOISE_FIELD,
@@ -823,10 +831,8 @@ fn terrain_surface(
             let kind = visual_hash_unit_pair(stone.hash);
             let rim = smoothstep(0.45, 1.0, sqrt(max(1.0 - stone.dome, 0.0)));
             let solid = smoothstep(0.45, 0.9, rock_share);
-            let loose = stone.seen * (1.0 - solid);
+            let loose = stone.seen * (1.0 - solid) * (1.0 - overgrown);
             let slab = rock_slab(roughened(ROCK_JOINT_NOISE_FIELD, position_m, 3.0, 0.2));
-            // What grows on sunk rock hides its grain and most of its joints.
-            let overgrown = smoothstep(-0.5, 1.5, -material_elevation_m);
             let split = slab.shown * solid * (1.0 - 0.7 * overgrown);
             var grain = 0.0;
             if overgrown < 1.0 || EVALUATE_ALL_BRANCHES {
