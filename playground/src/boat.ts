@@ -386,7 +386,7 @@ export class BoatPass {
     this.bounds = device.createBuffer({ size: 32, usage: 0x40 | 0x08 });
     this.compositeLayout = device.createBindGroupLayout({ entries: boatPictureEntries });
     this.compositeShader = device.createShaderModule({ code: playground_boat_composite_shader_source() });
-    this.shadowFrame = device.createBuffer({ size: 208, usage: 0x40 | 0x08 });
+    this.shadowFrame = device.createBuffer({ size: 256, usage: 0x40 | 0x08 });
     this.shadowProjections = device.createBuffer({ size: (2 + 6) * 256, usage: 0x40 | 0x08 });
     const [texels, sourceBytes, cellBytes] = playground_lantern_layout();
     this.lanternTexels = texels!;

@@ -549,7 +549,8 @@ fn tidal_wet_share(
         let evaporated_mm = clear_sky_evaporation_mm(sunlit_s, albedo, air_temperature_c);
         wet = select(wet, clamp(1.0 - evaporated_mm / WET_SURFACE_WATER_MM, 0.0, 1.0), exposed);
     }
-    return max(wet * at_high_water, run_up_wet_share(level_m - tide.x * cos(tide.y), run_up_m, waves));
+    let share = max(wet * at_high_water, run_up_wet_share(level_m - tide.x * cos(tide.y), run_up_m, waves));
+    return surf_trial_tongues(position_m, share, sediment_share);
 }
 
 // The terrain slope a pixel resolves, as it lights the surface.
@@ -963,13 +964,15 @@ fn lit_scene_surface(
     cloud_shadow_visibility: f32,
 ) -> vec3<f32> {
     let ambient_sky = regional_canopy_conditions(surface_cloud_weather);
-    let water_height_m = tide_height_m();
+    let tide_m = tide_height_m();
+    sample_surf_trial(camera_relative_position_m(position_m));
     let scene_surface = scene_surface_at(
         position_m,
         surface_circle_position,
-        water_height_m,
+        tide_m,
         atmosphere,
     );
+    let water_height_m = surf_trial_water_height_m(tide_m, scene_surface.elevation_m);
     let is_land = scene_surface.is_land;
     let surface = scene_surface.surface;
     let albedo = select(linear_material_color(surface.color), vec3<f32>(1.0), illumination);
@@ -981,6 +984,10 @@ fn lit_scene_surface(
         is_land,
     );
     let surface_direct_light = celestial_receiver_light_at_height(drawn_surface_height_m);
+    if SURF_TRIAL && !is_land {
+        // Boats float on the sea without its surf, so it must not hide them.
+        drawn_surface_height_m = max(scene_surface.elevation_m, tide_m + surf_trial.sea_wave_height_m);
+    }
     let receiver_m = vec3<f32>(
         camera_relative_position_m(surface_direct_light.position_m),
         surface_direct_light.height_m,
@@ -1015,6 +1022,9 @@ fn lit_scene_surface(
                 albedo,
                 ground_weather(position_m, scene_surface.elevation_m, atmosphere),
             ), wettable);
+            if SURF_TRIAL && wettable {
+                wetness = max(wetness, scene_surface.sediment_share * min(surf_trial.wet, 1.0));
+            }
         }
         response = land_light_response(
             albedo,
@@ -1028,6 +1038,20 @@ fn lit_scene_surface(
             surface_direct_light.sun_direction,
         );
         response.moon *= split.normal.y;
+        if SURF_TRIAL {
+            let film = select(max(scene_surface.sediment_share * (surf_trial.wet - 1.0), 0.0), 0.0, illumination);
+            if film > 0.004 || EVALUATE_ALL_BRANCHES {
+                response = surf_trial_film_response(
+                    response,
+                    film,
+                    scene_surface.gradient,
+                    view,
+                    surface_direct_light,
+                    ambient_light,
+                    boat_shadow,
+                );
+            }
+        }
     } else if !illumination {
         let depth_m = water_height_m - scene_surface.elevation_m;
         let sediment_g_m3 = scene_stirred_sediment_g_m3(scene_surface, water_height_m);
@@ -1187,7 +1211,7 @@ fn lit_scene_surface(
             vec2<f32>(boat_shadow.x * (1.0 - wake_foam_cover(foam_offset_m + sunward_m).x), 1.0),
         );
         let foam = wake_foam_cover(foam_offset_m);
-        if foam.x + foam.y > 0.0 || EVALUATE_ALL_BRANCHES {
+        if foam.x + foam.y > 0.0 || (SURF_TRIAL && surf_trial.aerated > 0.0) || EVALUATE_ALL_BRANCHES {
             response = wake_foam_light_response(
                 response,
                 foam,

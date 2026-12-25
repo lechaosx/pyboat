@@ -125,8 +125,8 @@ impl AdaptingField {
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Adapting field shader"),
-            source: wgpu::ShaderSource::Wgsl(crate::night_trial::night_trial_shader(
-                ADAPTING_FIELD_BLUR_SHADER,
+            source: wgpu::ShaderSource::Wgsl(crate::surf_trial_shader(
+                crate::night_trial::night_trial_shader(ADAPTING_FIELD_BLUR_SHADER),
             )),
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

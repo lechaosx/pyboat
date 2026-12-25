@@ -120,6 +120,8 @@ mod lantern_maps;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 mod night_trial;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
+mod surf_trial;
+#[cfg(any(target_arch = "wasm32", feature = "playground"))]
 pub use adapting_field::{ADAPTING_FIELD_TEXELS, AdaptingField, ILLUMINATION_TEXELS};
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 pub use bed_light::{BedLightInput, BedLightMap, BedLightPass};
@@ -136,6 +138,10 @@ pub use bright_trial::start_bright_trial;
 pub use cloud_layer::{CloudLayerPass, cloud_shadow_layout, cloud_shadows};
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 pub use night_trial::{night_trial_shader, start_night_trial};
+#[cfg(any(target_arch = "wasm32", feature = "playground"))]
+pub use surf_trial::{
+    prepare_surf_trial, start_surf_trial, surf_trial_on, surf_trial_shader, surf_trial_slice_ms,
+};
 #[cfg(test)]
 mod diagnostics;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]

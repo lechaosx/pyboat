@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use physics::glamx::Vec2 as Vector;
 use simulation::WorldGeometry;
 
-use super::procedural_terrain_elevation_m;
+use super::procedural_terrain_surface_causes;
 
 /// About as long as this, for a whole number of tiles around the world. Longer
 /// cells would move the waterline visibly.
@@ -62,22 +62,40 @@ pub struct SurfArrivals {
     /// How many tiles go around the world.
     columns: i64,
     cell_m: f64,
-    beds_m: BTreeMap<Tile, Vec<f32>>,
+    grounds: BTreeMap<Tile, Ground>,
     /// By tile and tide level. Infinite where no deep water lies near.
     arrivals_s: BTreeMap<(Tile, i32), Vec<f32>>,
     work: Option<Work>,
 }
 
+/// A tile's cells.
+struct Ground {
+    bed_m: Vec<f32>,
+    /// `procedural_coastal_sediment_amount`, 0 where waves never break.
+    sand: Vec<f32>,
+}
+
+/// One cell of the map.
+#[derive(Clone, Copy, Debug)]
+pub struct SurfCell {
+    pub bed_m: f32,
+    /// As `procedural_coastal_sediment_amount`, 0 where waves never break.
+    pub sand: f32,
+    /// When a wave that set out at 0 reaches it, linear between the tide's levels.
+    /// Infinite where no deep water lies near.
+    pub arrival_s: f32,
+}
+
 enum Work {
-    Bed(BedBuild),
+    Ground(GroundBuild),
     Arrivals(ArrivalBuild),
 }
 
-struct BedBuild {
+struct GroundBuild {
     tile: Tile,
-    /// The ground at the blocks' corners.
+    /// The bed at the blocks' corners.
     corners_m: Vec<f32>,
-    bed_m: Vec<f32>,
+    ground: Ground,
     blocks_done: usize,
 }
 
@@ -101,7 +119,7 @@ impl SurfArrivals {
             match_seed,
             columns: columns as i64,
             cell_m: world_geometry.width_m() / (columns * TILE_CELLS as f64),
-            beds_m: BTreeMap::new(),
+            grounds: BTreeMap::new(),
             arrivals_s: BTreeMap::new(),
             work: None,
         }
@@ -118,20 +136,21 @@ impl SurfArrivals {
         }
         let done = match &mut self.work {
             None => return false,
-            Some(Work::Bed(build)) => {
+            Some(Work::Ground(build)) => {
                 let (geometry, seed, cell_m) = (self.world_geometry, self.match_seed, self.cell_m);
                 build.step(|cells| {
                     let place_m = geometry.wrap_position_m(cells.map(|cells| cells * cell_m));
                     let place_m = Vector::new(place_m[0] as f32, place_m[1] as f32);
-                    procedural_terrain_elevation_m(geometry, seed, place_m)
+                    let causes = procedural_terrain_surface_causes(geometry, seed, place_m);
+                    [causes.elevation_m, causes.coastal_sediment_amount]
                 })
             }
-            Some(Work::Arrivals(build)) => build.step(&self.beds_m, self.columns, self.cell_m),
+            Some(Work::Arrivals(build)) => build.step(&self.grounds, self.columns, self.cell_m),
         };
         if done {
             match self.work.take() {
-                Some(Work::Bed(build)) => {
-                    self.beds_m.insert(build.tile, build.bed_m);
+                Some(Work::Ground(build)) => {
+                    self.grounds.insert(build.tile, build.ground);
                 }
                 Some(Work::Arrivals(build)) => {
                     let first = MARGIN_TILES * TILE_CELLS;
@@ -151,28 +170,31 @@ impl SurfArrivals {
         true
     }
 
-    /// When a wave that set out at 0 reaches a place, bilinear between cells and
-    /// linear between tide levels. None where that is not worked out yet, and
-    /// where no deep water lies near.
-    pub fn arrival_s(&self, position_m: Vector, tide_m: f32) -> Option<f32> {
+    /// The cells' side.
+    pub fn cell_m(&self) -> f64 {
+        self.cell_m
+    }
+
+    /// A cell counted from the world's origin. None where that is not worked out
+    /// yet.
+    pub fn cell(&self, column: i64, row: i64, tide_m: f32) -> Option<SurfCell> {
+        let side = TILE_CELLS as i64;
+        let tile = self.wrapped([column.div_euclid(side), row.div_euclid(side)]);
+        let index = (row.rem_euclid(side) * side + column.rem_euclid(side)) as usize;
+        let ground = self.grounds.get(&tile)?;
         let level = f32::floor(tide_m / LEVEL_SPACING_M);
         let rise = tide_m / LEVEL_SPACING_M - level;
-        let [x, y] = [position_m.x, position_m.y].map(|m| f64::from(m) / self.cell_m - 0.5);
-        let (column, row) = (f64::floor(x), f64::floor(y));
-        let (x, y) = ((x - column) as f32, (y - row) as f32);
-        let mut arrival_s = 0.0;
-        for (level, z) in [(level as i32, 1.0 - rise), (level as i32 + 1, rise)] {
-            for (row, y) in [(row as i64, 1.0 - y), (row as i64 + 1, y)] {
-                for (column, x) in [(column as i64, 1.0 - x), (column as i64 + 1, x)] {
-                    let side = TILE_CELLS as i64;
-                    let tile = self.wrapped([column.div_euclid(side), row.div_euclid(side)]);
-                    let [column, row] = [column, row].map(|cell| cell.rem_euclid(side) as usize);
-                    arrival_s +=
-                        x * y * z * self.arrivals_s.get(&(tile, level))?[row * TILE_CELLS + column];
-                }
-            }
-        }
-        arrival_s.is_finite().then_some(arrival_s)
+        let at = |level: i32| Some(self.arrivals_s.get(&(tile, level))?[index]);
+        let [lower_s, upper_s] = [at(level as i32)?, at(level as i32 + 1)?];
+        Some(SurfCell {
+            bed_m: ground.bed_m[index],
+            sand: ground.sand[index],
+            arrival_s: if lower_s.is_finite() && upper_s.is_finite() {
+                lower_s + rise * (upper_s - lower_s)
+            } else {
+                f32::INFINITY
+            },
+        })
     }
 
     fn wrapped(&self, [column, row]: Tile) -> Tile {
@@ -197,7 +219,7 @@ impl SurfArrivals {
                 && (up.0..=up.1).contains(&tile[1])
         };
         // What a view turning back needs is kept a tile longer.
-        self.beds_m
+        self.grounds
             .retain(|&tile, _| near(tile, MARGIN_TILES as i64 + 1));
         self.arrivals_s
             .retain(|&(tile, level), _| near(tile, 1) && levels.contains(&level));
@@ -216,11 +238,11 @@ impl SurfArrivals {
                 if self.arrivals_s.contains_key(&(tile, level)) {
                     continue;
                 }
-                let Some(bed_m) = self.beds_m.get(&tile) else {
-                    return Some(Work::Bed(BedBuild::new(tile)));
+                let Some(ground) = self.grounds.get(&tile) else {
+                    return Some(Work::Ground(GroundBuild::new(tile)));
                 };
                 let from_m = level as f32 * LEVEL_SPACING_M - FROM_DEPTH_M[0];
-                if bed_m.iter().all(|&bed_m| bed_m <= from_m) {
+                if ground.bed_m.iter().all(|&bed_m| bed_m <= from_m) {
                     self.arrivals_s
                         .insert((tile, level), vec![0.0; TILE_CELLS * TILE_CELLS]);
                     continue;
@@ -228,10 +250,10 @@ impl SurfArrivals {
                 return Some(
                     region(tile)
                         .map(|near| self.wrapped(near))
-                        .find(|near| !self.beds_m.contains_key(near))
+                        .find(|near| !self.grounds.contains_key(near))
                         .map_or_else(
                             || Work::Arrivals(ArrivalBuild::new(tile, level)),
-                            |missing| Work::Bed(BedBuild::new(missing)),
+                            |missing| Work::Ground(GroundBuild::new(missing)),
                         ),
                 );
             }
@@ -247,26 +269,30 @@ fn region([column, row]: Tile) -> impl Iterator<Item = Tile> {
         .flat_map(move |row| (column - margin..=column + margin).map(move |column| [column, row]))
 }
 
-impl BedBuild {
+impl GroundBuild {
     fn new(tile: Tile) -> Self {
         Self {
             tile,
             corners_m: Vec::with_capacity((TILE_BLOCKS + 1) * (TILE_BLOCKS + 1)),
-            bed_m: vec![0.0; TILE_CELLS * TILE_CELLS],
+            ground: Ground {
+                bed_m: vec![0.0; TILE_CELLS * TILE_CELLS],
+                sand: vec![0.0; TILE_CELLS * TILE_CELLS],
+            },
             blocks_done: 0,
         }
     }
 
-    /// Samples a row of blocks' corners or one block, with `ground_m` at so many
-    /// cells from the world's origin, and tells whether that was the last.
-    fn step(&mut self, ground_m: impl Fn([f64; 2]) -> f32) -> bool {
+    /// Samples a row of blocks' corners or one block, with `ground` giving the
+    /// bed and sand so many cells from the world's origin, and tells whether
+    /// that was the last.
+    fn step(&mut self, ground: impl Fn([f64; 2]) -> [f32; 2]) -> bool {
         let origin = self.tile.map(|index| (index * TILE_CELLS as i64) as f64);
-        let at = |cells: [f64; 2]| ground_m([origin[0] + cells[0], origin[1] + cells[1]]);
+        let at = |cells: [f64; 2]| ground([origin[0] + cells[0], origin[1] + cells[1]]);
         let across = TILE_BLOCKS + 1;
         if self.corners_m.len() < across * across {
             let row = (self.corners_m.len() / across * BLOCK_CELLS) as f64;
             self.corners_m
-                .extend((0..across).map(|column| at([(column * BLOCK_CELLS) as f64, row])));
+                .extend((0..across).map(|column| at([(column * BLOCK_CELLS) as f64, row])[0]));
             return false;
         }
         let [column, row] = [
@@ -281,11 +307,13 @@ impl BedBuild {
         for cell in 0..BLOCK_CELLS * BLOCK_CELLS {
             let column = column * BLOCK_CELLS + cell % BLOCK_CELLS;
             let row = row * BLOCK_CELLS + cell / BLOCK_CELLS;
-            self.bed_m[row * TILE_CELLS + column] = if sampled {
+            let [bed_m, sand] = if sampled {
                 at([column as f64 + 0.5, row as f64 + 0.5])
             } else {
-                corners_m[0]
+                [corners_m[0], 0.0]
             };
+            self.ground.bed_m[row * TILE_CELLS + column] = bed_m;
+            self.ground.sand[row * TILE_CELLS + column] = sand;
         }
         self.blocks_done += 1;
         self.blocks_done == TILE_BLOCKS * TILE_BLOCKS
@@ -306,12 +334,13 @@ impl ArrivalBuild {
     }
 
     /// Reads a tile's bed or sweeps some rows, and tells whether the times stand.
-    fn step(&mut self, beds_m: &BTreeMap<Tile, Vec<f32>>, columns: i64, cell_m: f64) -> bool {
+    fn step(&mut self, grounds: &BTreeMap<Tile, Ground>, columns: i64, cell_m: f64) -> bool {
         const STEPS_PER_SWEEP: usize = REGION_CELLS / ROWS_PER_STEP;
         /// Further rounds would change no time by more than this.
         const SETTLED_S: f32 = 1.0e-3;
         if let Some([column, row]) = region(self.tile).nth(self.beds_read) {
-            self.read_bed(&beds_m[&[column.rem_euclid(columns), row]], cell_m as f32);
+            let ground = &grounds[&[column.rem_euclid(columns), row]];
+            self.read_bed(&ground.bed_m, cell_m as f32);
             self.beds_read += 1;
             return false;
         }

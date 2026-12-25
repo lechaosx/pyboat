@@ -31,7 +31,9 @@ Only the owner drops or reorders wanted items.
 
 ### Sea and shore
 
-- **Shore waves, surf and swash.**
+- **Shore waves, surf and swash.** Published as the trial "Surf on beaches" for
+  sandy ones. Before it can be on for everyone it must cost far less on the
+  lowest preset. Still missing: surf on rocks and reefs, and boats that feel it.
 - **Sheltered water, the rest.** Land and reefs already limit waves and swell.
   Still missing: sea ice that blocks waves, mud beds and brown water, whose hard
   sediment cap becomes a smooth saturation, and plants of sheltered shores.

@@ -24,9 +24,9 @@ use super::{
     CaptureFieldBindings, CaptureFields, Options, PlaygroundUniforms, Vertex, bind_group,
     capture_baked_surface_frame, capture_boat_scene, capture_camera, capture_field_grids,
     capture_open_water, capture_terrain_cache_frame, capture_texture, capture_wave_tile_uniforms,
-    default_options, fullscreen_vertices, hardware_device, parse_seed, read_texture,
-    scene_uniforms, uniform_layout, validate_capture_dimensions, validate_capture_spatial_inputs,
-    validate_time_seconds, vision_output_view, write_png,
+    default_options, fullscreen_vertices, hardware_device, parse_seed, prepare_surf_trial,
+    read_texture, scene_uniforms, uniform_layout, validate_capture_dimensions,
+    validate_capture_spatial_inputs, validate_time_seconds, vision_output_view, write_png,
 };
 
 const SCENARIOS: &str = include_str!("../../../playground/src/bench-scenarios.json");
@@ -463,7 +463,9 @@ impl ModeRenderer {
             .collect();
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("bench production scene shader"),
-            source: wgpu::ShaderSource::Wgsl(browser::night_trial_shader(scene_source)),
+            source: wgpu::ShaderSource::Wgsl(browser::surf_trial_shader(
+                browser::night_trial_shader(scene_source),
+            )),
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("bench production scene pipeline layout"),
@@ -929,6 +931,7 @@ impl Boats {
         output_size: (u32, u32),
         pixel_footprint_m: f32,
     ) -> bool {
+        prepare_surf_trial(options, self.geometry, output_size);
         self.sprites.prepare_shadows(
             device,
             queue,
@@ -1195,7 +1198,7 @@ pub async fn run(options: &BenchOptions) -> Result<(), String> {
                 scene_size,
                 scenario_options.detail.caustics,
             );
-            let boats = (!scenario.boats.is_empty())
+            let boats = (!scenario.boats.is_empty() || browser::surf_trial_on())
                 .then(|| {
                     Boats::new(
                         &device,

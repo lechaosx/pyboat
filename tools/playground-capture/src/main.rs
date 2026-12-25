@@ -1031,7 +1031,8 @@ fn parse_options() -> Result<Command, String> {
             | "--frame-budget" => {
                 bench_only_option.get_or_insert_with(|| argument.clone());
             }
-            "--width" | "--height" | "--night-trial" | "--bright-trial" | "--help" | "-h" => {}
+            "--width" | "--height" | "--night-trial" | "--bright-trial" | "--surf-trial"
+            | "--help" | "-h" => {}
             _ => {
                 capture_only_option.get_or_insert_with(|| argument.clone());
             }
@@ -1185,6 +1186,7 @@ fn parse_options() -> Result<Command, String> {
             "--boat-hull-only" => options.boat_hull_only = true,
             "--night-trial" => browser::start_night_trial(),
             "--bright-trial" => browser::start_bright_trial(),
+            "--surf-trial" => browser::start_surf_trial(),
             "--boat-unhidden" => options.boat_unhidden = true,
             "--no-scud" => options.no_scud = true,
             "--help" | "-h" => {
@@ -2205,6 +2207,7 @@ fn print_help() {
                                   scene light at 1 m\n\
            --night-trial          draw as a page with the night trial does; with --bench too\n\
            --bright-trial         draw as a page with the bright trial does; with --bench too\n\
+           --surf-trial           draw as a page with the surf trial does; with --bench too\n\
            --boat-hull-only       draw only the boat's hull\n\
            --boat-unhidden        draw the boat in front of every surface\n\
            --no-scud              leave the scud and the fog out of scene_production\n\n\
@@ -2526,7 +2529,9 @@ async fn render(options: &Options) -> Result<(), String> {
     );
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Scene shader"),
-        source: wgpu::ShaderSource::Wgsl(browser::night_trial_shader(shader_source)),
+        source: wgpu::ShaderSource::Wgsl(browser::surf_trial_shader(browser::night_trial_shader(
+            shader_source,
+        ))),
     });
     let scene_layout = uniform_layout(&device, "scene uniforms layout");
     let playground_layout = uniform_layout(&device, "playground uniforms layout");
@@ -2875,6 +2880,23 @@ fn bind_group(
     })
 }
 
+/// Works out all the surf of a view, if the trial is on.
+fn prepare_surf_trial(options: &Options, geometry: WorldGeometry, (width, height): (u32, u32)) {
+    if browser::surf_trial_on() {
+        browser::prepare_surf_trial(
+            geometry,
+            options.seed,
+            options.world_time_seconds,
+            Vector::new(options.camera_x_m, options.camera_y_m),
+            [
+                browser::view_width_m(width as f32 / height as f32, options.view_height_m),
+                options.view_height_m,
+            ],
+            || true,
+        );
+    }
+}
+
 /// The open water of the capture's world, as the shaders read it.
 fn capture_open_water(
     device: &wgpu::Device,
@@ -3140,7 +3162,8 @@ fn render_world(
             (options.width, options.height),
         )
     });
-    let mut boat = if let (Some(_), Some(fields)) = (options.boat, fields) {
+    let sprites_drawn = options.boat.is_some() || browser::surf_trial_on();
+    let mut boat = if let Some(fields) = fields.filter(|_| sprites_drawn) {
         let geometry = WorldGeometry::new(
             f64::from(options.world_width_m),
             f64::from(options.world_height_m),
@@ -3182,6 +3205,7 @@ fn render_world(
         label: Some("playground capture encoder"),
     });
     if let Some((sprites, geometry, scene, cloth)) = boat.as_mut() {
+        prepare_surf_trial(options, *geometry, (options.width, options.height));
         sprites.prepare_shadows(
             device,
             queue,

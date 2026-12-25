@@ -26,13 +26,21 @@ const WAKE_FOAM_SHADOW_REACH_M: f32 = 0.12;
 // The shares of the water's surface `offset_m` from the view centre that
 // the boats' dense foam and film cover.
 fn wake_foam_cover(offset_m: vec2<f32>) -> vec2<f32> {
+    if SURF_TRIAL {
+        return max(boat_wake_foam_cover(offset_m), surf_trial_foam_cover(offset_m));
+    }
+    return boat_wake_foam_cover(offset_m);
+}
+
+fn boat_wake_foam_cover(offset_m: vec2<f32>) -> vec2<f32> {
     let field = boat_shadow_frame.wake;
     let drawn = field.z != 0.0;
     if !drawn && !EVALUATE_ALL_BRANCHES {
         return vec2<f32>(0.0);
     }
     let uv = (offset_m - field.xy) * field.zw;
-    let inside = all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0));
+    // In the `surf` trial its surf has the other quarters of the layer.
+    let inside = all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(select(1.0, 0.5, SURF_TRIAL)));
     let cover = textureSampleLevel(wake_field, wake_field_sampler, uv, 0, 0.0).rg;
     return select(vec2<f32>(0.0), cover, drawn && inside);
 }
@@ -88,6 +96,19 @@ fn wake_foam_light_response(
     );
     let white = wake_foam_white(cover);
     let passes = 1.0 - wake_foam_hiding(cover);
+    if SURF_TRIAL {
+        let aerated = passes * surf_trial.aerated * SURF_TRIAL_AERATED_ALBEDO;
+        let diffuse = vec3<f32>(white * relief.x) + aerated;
+        return SurfaceLightResponse(
+            water.clear_sky * passes + diffuse,
+            water.canopy * passes + diffuse,
+            water.bounce * passes + diffuse,
+            water.sun * passes + (white * relief.y + aerated * max(direct_light.sun_direction.z, 0.0))
+                * normal_light.x * sun_boat_shadow,
+            water.moon * passes + (white * relief.z + aerated * max(direct_light.moon_direction.z, 0.0))
+                * normal_light.y,
+        );
+    }
     let diffuse = vec3<f32>(white * relief.x);
     return SurfaceLightResponse(
         water.clear_sky * passes + diffuse,

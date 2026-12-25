@@ -1005,6 +1005,21 @@ fn visual_water_slopes_from_surface(
         (unresolved.x - unresolved.y) * cross_term,
     );
     sampled_water_slope_covariance = resolved_covariance + unresolved_covariance;
+    if SURF_TRIAL {
+        // Surf's waves stand in for the sea's own where they are high for the
+        // depth, and a thin sheet carries no waves.
+        let thick = smoothstep(0.0, 0.5, select(10.0, surf_trial.sheet_m, surf_trial.sheet_m > 0.0 && surf_trial_drawn()));
+        let own = (1.0 - surf_trial.taken) * thick;
+        surf_trial.sea_wave_height_m = sampled_wave_height_m;
+        sampled_wave_height_m *= own;
+        // A front's small ripples break up its glint; the variance is chosen by eye.
+        let ripples = vec3<f32>(vec2<f32>(0.04 * surf_trial.rough), 0.0);
+        sampled_water_slope_covariance += ripples;
+        return WaterSurfaceSlopes(
+            own * waves.gradient + thick * mix(0.4, 1.0, own) * decorative.gradient + surf_trial.slope,
+            unresolved_covariance + ripples,
+        );
+    }
     return WaterSurfaceSlopes(waves.gradient + decorative.gradient, unresolved_covariance);
 }
 

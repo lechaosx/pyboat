@@ -58,7 +58,7 @@ impl FishPass {
                 module: &shader,
                 entry_point: Some("fragment_fish"),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: WakeField::FORMAT,
+                    format: WakeField::format(),
                     blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],

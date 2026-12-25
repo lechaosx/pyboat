@@ -39,6 +39,9 @@ pub struct BoatShadowUniforms {
     /// The fish layer's corner from the view centre and its inverse width and
     /// height in metres; zero while it holds no fish.
     pub fish: [f32; 4],
+    /// For the `surf` trial, as boat-shadows.wgsl has them; zero while no surf
+    /// shows.
+    pub surf_trial: [[f32; 4]; 3],
 }
 
 impl BoatShadowUniforms {

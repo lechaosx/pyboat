@@ -138,6 +138,7 @@ const FISH_VIEW_M: f32 = 80.0;
 pub struct BoatSprites {
     pub shadows: crate::boat_shadows::BoatShadowMaps,
     wake_tracks: crate::wake::WakeTracks,
+    surf_trial: Option<crate::surf_trial::SurfTrial>,
     /// The cargo adrift that `prepare_shadows` draws among the boats.
     pub flotsam: Vec<Flotsam>,
     pub(crate) gulls: crate::birds::Gulls,
@@ -309,9 +310,12 @@ impl BoatSprites {
         }
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Boat sprite shader"),
-            source: wgpu::ShaderSource::Wgsl(crate::night_trial::night_trial_shader(include_str!(
-                concat!(env!("OUT_DIR"), "/boat-sprite.wgsl")
-            ))),
+            source: wgpu::ShaderSource::Wgsl(crate::surf_trial_shader(
+                crate::night_trial::night_trial_shader(include_str!(concat!(
+                    env!("OUT_DIR"),
+                    "/boat-sprite.wgsl"
+                ))),
+            )),
         });
         let surface_height_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -483,6 +487,8 @@ impl BoatSprites {
             birds,
             shadows: crate::boat_shadows::BoatShadowMaps::new(device),
             wake_tracks: Default::default(),
+            surf_trial: crate::surf_trial::surf_trial_on()
+                .then(|| crate::surf_trial::SurfTrial::new(device)),
             prepared: None,
             sprite_pipeline: pipeline(
                 if vision {
@@ -679,10 +685,34 @@ impl BoatSprites {
             scene_footprint_m,
         );
         frame.fish = fish_mapping;
-        let wake_resized = shadows.wake.encode(device, queue, encoder, &wake);
+        let surf = self.surf_trial.as_mut().and_then(|surf| {
+            surf.view(
+                device,
+                queue,
+                world_geometry,
+                match_seed,
+                time_seconds,
+                camera_m,
+                view_m.into(),
+                scene_footprint_m,
+            )
+        });
+        let mut wake_resized = false;
+        if let Some(surf) = &surf {
+            frame.surf_trial = surf.scene;
+            // The wake and the surf's three regions take a quarter of the first
+            // layer each.
+            let layers = 1 + u32::from(!fish.is_empty());
+            let texels = wake.texels.map(|count| 2 * count);
+            wake_resized = shadows.wake.make_room(device, texels, layers);
+        }
+        wake_resized |= shadows.wake.encode(device, queue, encoder, &wake);
         if wake.mapping[2] != 0.0 {
             let corner_m = [wake.mapping[0], wake.mapping[1]];
             frame.wake = shadows.wake.mapping(corner_m, 2.0 * scene_footprint_m);
+        }
+        if let Some((pass, surf)) = self.surf_trial.as_mut().zip(surf) {
+            pass.encode(device, queue, encoder, &surf, shadows.wake.texture());
         }
         let resized = shadows.update(device, queue, &frame) || wake_resized || fish_resized;
         self.upload_geometry(device, queue, &vertices, &batches);

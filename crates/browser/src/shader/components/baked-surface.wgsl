@@ -335,7 +335,7 @@ fn ground_body_light(position_m: vec2<f32>, height_m: f32, light: vec3<f32>) -> 
 fn scene_surface_at(
     position_m: vec2<f32>,
     circle_position: vec4<f32>,
-    water_height_m: f32,
+    tide_m: f32,
     atmosphere: SurfaceAtmosphereSample,
 ) -> SceneSurface {
     let climate = atmosphere.climate;
@@ -351,7 +351,7 @@ fn scene_surface_at(
         cluster = terrain_broad_noise(TERRAIN_CLUSTER_NOISE, position_m, circle_position);
         openness = sea_ice_openness(climate, cluster.value, -least_depth_m);
     }
-    let unseen = least_depth_m + min(water_height_m, 0.0) > baked_bed_reach_m();
+    let unseen = least_depth_m + min(tide_m, 0.0) > baked_bed_reach_m();
     if offshore && unseen && openness >= FLOE_OPEN_WATER && !EVALUATE_ALL_BRANCHES {
         let bed_depth_m = min(
             shaped_bed_depth_m(-sampled_broad_landform_elevation_m(position_m)),
@@ -374,6 +374,7 @@ fn scene_surface_at(
     let baked_height = baked_height_at(cell);
     let baked_elevation = baked_height.elevation;
     var elevation = baked_elevation;
+    let water_height_m = surf_trial_water_height_m(tide_m, elevation.value);
     // Sea ice, as in `solid_ice_sample`.
     let below_ice = elevation.value < SEA_ICE_HEIGHT_M;
     if below_ice || EVALUATE_ALL_BRANCHES {
