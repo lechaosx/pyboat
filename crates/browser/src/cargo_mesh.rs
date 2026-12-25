@@ -1,13 +1,15 @@
-//! Crates and barrels, afloat and stowed, in the boats' own timber.
+//! Crates and barrels, afloat and stowed, and oars, in the boats' own timber.
 
 use game::salvage::Goods;
 use rapier2d_f64::glamx::{Vec2 as Vector, Vec3};
 
 use crate::BoatSpriteVertex;
 
-/// The smooth middle of the rigging image's spar, and its dark timber edge.
-const OAK: [f32; 4] = [150.0, 852.0, 500.0, 876.0];
-const DARK: [f32; 4] = [291.0, 585.0, 305.0, 594.0];
+/// The smooth middle of the rigging image's spar, its dark timber edge, and its
+/// sailcloth between two seams.
+pub(crate) const OAK: [f32; 4] = [150.0, 852.0, 500.0, 876.0];
+pub(crate) const DARK: [f32; 4] = [291.0, 585.0, 305.0, 594.0];
+pub(crate) const CANVAS: [f32; 4] = [205.0, 1040.0, 315.0, 1340.0];
 /// How far above the water line spray and swash keep the wood wet.
 const WET_ABOVE_WATER_M: f32 = 0.07;
 /// Wet wood reflects about half as much light as dry wood.
@@ -29,12 +31,31 @@ pub(crate) fn cargo_mesh(goods: Goods, wet_m: f32, roll_rad: f32) -> Vec<BoatSpr
     mesh.vertices
 }
 
-struct Mesh {
-    vertices: Vec<BoatSpriteVertex>,
+/// An oar along x from its rowlock at the origin, blade outboard.
+pub(crate) fn oar_mesh() -> Vec<BoatSpriteVertex> {
+    let mut mesh = Mesh::dry();
+    mesh.board(Vec3::new(-0.5, -0.02, 0.0), Vec3::new(1.4, 0.02, 0.04), 1.0);
+    mesh.board(
+        Vec3::new(1.4, -0.07, 0.0),
+        Vec3::new(1.95, 0.07, 0.03),
+        1.15,
+    );
+    mesh.vertices
+}
+
+pub(crate) struct Mesh {
+    pub(crate) vertices: Vec<BoatSpriteVertex>,
     wet_m: f32,
 }
 
 impl Mesh {
+    pub(crate) fn dry() -> Self {
+        Self {
+            vertices: Vec::new(),
+            wet_m: 0.0,
+        }
+    }
+
     /// A quad whose first edge follows the grain, split where it is wet.
     fn quad(&mut self, corners: [Vec3; 4], image: [f32; 4], shade: f32) {
         let [a, b, c, d] = corners;
@@ -49,7 +70,12 @@ impl Mesh {
         }
     }
 
-    fn face(&mut self, corners: [Vec3; 4], [left, top, right, bottom]: [f32; 4], shade: f32) {
+    pub(crate) fn face(
+        &mut self,
+        corners: [Vec3; 4],
+        [left, top, right, bottom]: [f32; 4],
+        shade: f32,
+    ) {
         let middle_m = corners.iter().map(|corner| corner.z).sum::<f32>() / 4.0;
         let shade = if self.wet_m > 0.0 && middle_m < self.wet_m + WET_ABOVE_WATER_M {
             shade * WET_SHADE
@@ -70,7 +96,7 @@ impl Mesh {
     }
 
     /// A box between two corners, without its bottom.
-    fn board(&mut self, low: Vec3, high: Vec3, shade: f32) {
+    pub(crate) fn board(&mut self, low: Vec3, high: Vec3, shade: f32) {
         let at = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
         let (l, h) = (low, high);
         self.quad(

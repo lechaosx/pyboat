@@ -114,9 +114,8 @@ Starts now, beside the work above. Each step starts only when the one before
 proved to be fun.
 
 - **Salvage Run:** an offline run without a clock. Laden computer boats cross
-  the sea, their accidents leave cargo adrift, and hauling it in weighs the boat
-  down. Next: ways to save a leaking boat, a trader to bank the cargo at,
-  throwing it out, and rowing.
+  the sea and their accidents leave cargo adrift. Hauling it in weighs the boat
+  down, and a trader at anchor buys it.
 - **Guns and cards:** weapons such as cannons and exploding barrels, and
   upgrades chosen during a run.
 - **Online:** the same rules on a shared sea.

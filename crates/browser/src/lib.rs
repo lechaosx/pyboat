@@ -43,6 +43,8 @@ pub use storm::{LightningEvent, StormField, lightning_sources};
 #[cfg(any(target_arch = "wasm32", test))]
 mod sound;
 mod terrain_cache;
+#[cfg(any(target_arch = "wasm32", feature = "playground"))]
+mod trader_mesh;
 pub use baked_surface::{
     BAKED_SURFACE_COLOR_LAYERS, BAKED_SURFACE_LEVELS, BakedSurface, BakedSurfaceFrame,
     BakedSurfaceResize, BakedSurfaceSizes, baked_surface_sizes,
@@ -562,6 +564,10 @@ pub struct BoatScene {
     pub heel: f32,
     /// How full of water it is, up to 1.
     pub flooded: f32,
+    /// Whether it is the salvage run's trader.
+    pub trader: bool,
+    /// How far its oars are through a stroke, up to 1, while they pull.
+    pub stroke: Option<f32>,
     pub hold: Vec<Goods>,
     /// How far the last piece of the hold has slid, forward and to port.
     pub slid_m: Vector,
@@ -1457,6 +1463,8 @@ pub fn boat_scene(parameters: BoatParameters, motion: BoatMotion) -> BoatScene {
         slid_m: Vector::ZERO,
         lift: None,
         hooked_m: None,
+        trader: false,
+        stroke: None,
     }
 }
 

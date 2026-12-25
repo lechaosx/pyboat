@@ -10,6 +10,8 @@ const MAXIMUM_CATCH_UP_SECONDS: f64 = 0.25;
 /// How high a piece flies that is thrown overboard.
 const THROW_HEIGHT_M: f32 = 0.7;
 
+const STROKES_PER_SECOND: f64 = 0.6;
+
 /// A piece of cargo to draw on the water.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Flotsam {
@@ -78,6 +80,11 @@ impl SalvageRun {
         );
     }
 
+    pub fn set_actions(&mut self, oars: bool, throw: bool) {
+        self.orders.oars = oars;
+        self.orders.throw = throw;
+    }
+
     pub fn advance(&mut self, elapsed_seconds: f64) {
         self.unsimulated_seconds += elapsed_seconds.clamp(0.0, MAXIMUM_CATCH_UP_SECONDS);
         while self.unsimulated_seconds >= DT_SECONDS {
@@ -141,7 +148,12 @@ impl SalvageRun {
                     simulation::sinkage_m(game::dinghy_parameters(), boat.load_kg()) as f32;
                 scene.heel = boat.heel as f32;
                 scene.flooded = (boat.water_kg / salvage::BUOYANCY_KG).min(1.0) as f32;
-                scene.hold.clone_from(&boat.hold);
+                scene.trader = boat.crew == salvage::Crew::Trader;
+                if boat.rowing && !boat.pushing {
+                    let seconds = self.run.tick() as f64 * DT_SECONDS + self.unsimulated_seconds;
+                    scene.stroke = Some((seconds * STROKES_PER_SECOND).fract() as f32);
+                }
+                scene.hold = boat.hold.iter().map(|piece| piece.goods).collect();
                 scene.slid_m = boat.slid_m.as_vec2();
                 scene.lift = boat.lift.map(|lift| {
                     let ticks = (self.run.tick() - lift.since) as f32;
@@ -202,7 +214,7 @@ impl SalvageRun {
             .boats()
             .iter()
             .enumerate()
-            .filter(|(_, boat)| boat.sunk_for(tick).is_none())
+            .filter(|(_, boat)| boat.sunk_for(tick).is_none() && boat.crew != salvage::Crew::Trader)
             // An id of 0 would mean no boat.
             .map(|(index, boat)| (boat.id as u32 + 1, self.motion(index)))
             .collect();

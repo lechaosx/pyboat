@@ -369,7 +369,14 @@ button.primary.waiting, button.primary.waiting:hover {
 .run-labels {
   display: flex;
   justify-content: space-between;
+  gap: .5rem;
   margin-top: .2rem;
+}
+#run-coins {
+  flex: none;
+}
+#run-trouble {
+  text-align: end;
 }
 #run-finish {
   display: block;
@@ -380,6 +387,58 @@ button.primary.waiting, button.primary.waiting:hover {
 /* The menu has the same button. */
 #menu-open[hidden] ~ .run #run-finish {
   display: none;
+}
+.trader {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: grid;
+  justify-items: center;
+  font-size: .75rem;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 3px #061019;
+  filter: drop-shadow(0 0 2px #061019);
+  pointer-events: none;
+}
+.trader.wanted {
+  color: var(--brass);
+}
+.trader svg {
+  width: 1.4rem;
+}
+.actions {
+  position: fixed;
+  right: .8rem;
+  bottom: .8rem;
+  display: flex;
+  gap: .5rem;
+}
+.actions button {
+  border-color: #eee9df59;
+  background: #08141e80;
+  font-size: .85rem;
+  touch-action: none;
+  user-select: none;
+}
+.actions button.held {
+  border-color: var(--brass);
+}
+#row {
+  background: linear-gradient(to right, #d5b47b4d calc(100% * var(--breath, 1)), #08141e80 0);
+}
+.actions kbd {
+  margin-right: .45rem;
+  color: var(--brass);
+  font: inherit;
+}
+.actions kbd:empty {
+  display: none;
+}
+@media (pointer: coarse) {
+  .actions button {
+    min-width: 5.5rem;
+    min-height: 4.5rem;
+  }
 }
 .steering-hint {
   position: fixed;

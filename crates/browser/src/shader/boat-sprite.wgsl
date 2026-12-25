@@ -229,6 +229,10 @@ fn fragment_sail_vision(input: BoatSpriteOutput, @builtin(front_facing) front_fa
     return VisionBoatFragment(output.color, boat_vision_auxiliary, output.coverage);
 }
 
+// Compromise: a matt colour between that of clear shallows and the sky they
+// mirror, since the sea's own shader draws only the sea.
+const BILGE_WATER = vec4<f32>(0.03, 0.12, 0.14, 1.0);
+
 fn shade_boat_sprite(
     input: BoatSpriteOutput,
     front_facing: bool,
@@ -241,7 +245,8 @@ fn shade_boat_sprite(
     // Perspective interpolation can round a constant shade across its exact value.
     let fixture = input.color.z < -1.5;
     let flame = input.color.z < -2.5;
-    let texel = select(paint, vec4<f32>(0.12, 0.10, 0.08, 1.0), fixture);
+    let bilge = fixture && input.color.z > -1.9;
+    let texel = select(paint, select(vec4<f32>(0.12, 0.10, 0.08, 1.0), BILGE_WATER, bilge), fixture);
     if flame && dot(input.color.xy, input.color.xy) > 1.0 { discard; }
     let depth_m = depth_below_surface_m(input);
     let foundering = input.remaining <= 1.0;

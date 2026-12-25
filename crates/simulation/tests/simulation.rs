@@ -473,6 +473,38 @@ fn a_hull_load_pushes_its_own_boat() {
 }
 
 #[test]
+fn a_hull_load_moves_a_boat_off_the_ground_when_it_outdoes_the_friction() {
+    let parameters = vacuum_parameters();
+    let weight_n = simulation::total_mass_kg(parameters) * 9.81;
+    let pushed_m = |share: f64| {
+        let start = BoatMotion {
+            velocity_m_s: Vector::ZERO,
+            ..motion()
+        };
+        let mut simulation = SharedSimulation::new();
+        simulation.add_boat(parameters, start);
+        let ashore = Environment {
+            water_depth_m: 0.0,
+            ..Environment::default()
+        };
+        for tick in 0..30 {
+            // It stands before anybody pushes.
+            let load_n = if tick < 10 { 0.0 } else { share * weight_n };
+            let load = simulation::HullLoad {
+                force_n: Vector::new(load_n, 0.0),
+                yaw_moment_n_m: 0.0,
+            };
+            simulation.advance_with_hull_loads(&[ashore], &[None], &[load]);
+        }
+        (simulation.motion(0).position_m - start.position_m).length()
+    };
+    let friction = parameters.ground_static_friction_coefficient;
+
+    assert_eq!(pushed_m(0.9 * friction), 0.0);
+    assert!(pushed_m(1.1 * friction) > 0.01);
+}
+
+#[test]
 fn lost_bottom_clearance_slows_the_boat_and_exposed_ground_stops_it() {
     fn speed_after_tick(water_depth_m: f64) -> f64 {
         let parameters = vacuum_parameters();

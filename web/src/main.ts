@@ -29,7 +29,11 @@ const runCargo = document.querySelector<HTMLElement>("#run-cargo")!;
 const runWater = document.querySelector<HTMLElement>("#run-water")!;
 const runTrouble = document.querySelector<HTMLElement>("#run-trouble")!;
 const runFinish = document.querySelector<HTMLButtonElement>("#run-finish")!;
-const runKilos = document.querySelector<HTMLElement>("#run-kilos")!;
+const runCoins = document.querySelector<HTMLElement>("#run-coins")!;
+const traderMark = document.querySelector<HTMLElement>("#trader")!;
+const actions = document.querySelector<HTMLElement>("#actions")!;
+const rowButton = document.querySelector<HTMLButtonElement>("#row")!;
+const throwButton = document.querySelector<HTMLButtonElement>("#throw")!;
 const copyLinkButton = document.querySelector<HTMLButtonElement>("#copy-link")!;
 const fps = document.querySelector<HTMLElement>("#fps")!;
 const graphicsForm = document.querySelector<HTMLFormElement>("#graphics-form")!;
@@ -204,7 +208,7 @@ function readGamepad(timeMs: number): void {
 // Browsers reveal a gamepad when the player first presses something on it.
 window.addEventListener("gamepadconnected", () => requestAnimationFrame(readGamepad), { once: true });
 
-const kilos = (mass: number): string => `${Math.round(mass)} kg`;
+const coins = (count: number): string => `${count} ${count === 1 ? "coin" : "coins"}`;
 
 type Input = "keys" | "touch" | "gamepad";
 let lastInput: Input = matchMedia("(pointer: coarse)").matches ? "touch" : "keys";
@@ -264,15 +268,16 @@ function takeBackPress(): void {
 }
 window.addEventListener("blur", takeBackPress);
 document.addEventListener("visibilitychange", takeBackPress);
-// A held Enter presses again with every repeat of the key.
-joinForm.addEventListener("keydown", event => { if (event.repeat && event.key === "Enter") event.preventDefault(); });
+// A held Enter presses again with every repeat of the key, and Space, which rows
+// in a run, presses a button that got the focus meanwhile when it is let go.
+joinForm.addEventListener("keydown", event => { if (event.repeat && [" ", "Enter"].includes(event.key)) event.preventDefault(); });
 let submit = pressEarly;
 joinForm.addEventListener("submit", event => { event.preventDefault(); submit(); });
 if ("pressed" in joinForm.dataset && document.hasFocus()) pressEarly();
 else if (matchMedia("(pointer: fine)").matches) joinButton.focus();
 function showFailure(title: string, message: string, detail: unknown, action = "Reload", act = (): void => location.reload()): void {
   showPanel("home");
-  for (const element of [course, captain, leaveButton, salvageOffer, copyLinkButton, watch, runBar, steeringHint]) element.hidden = true;
+  for (const element of [course, captain, leaveButton, salvageOffer, copyLinkButton, watch, runBar, traderMark, actions, steeringHint]) element.hidden = true;
   welcomeTitle.textContent = title; status.textContent = message;
   errorMessage.textContent = String(detail); errorDetails.hidden = false;
   sailWhenReady = false; joinButton.classList.remove("waiting");
@@ -557,12 +562,13 @@ try {
   };
   function showStart(): void {
     const run = game.salvage_state(), salvaging = currentState === "salvaging", salvaged = currentState === "salvaged";
-    runBar.hidden = !salvaging;
+    runBar.hidden = actions.hidden = !salvaging;
+    if (!salvaging) traderMark.hidden = true;
     salvageOffer.hidden = run !== undefined || currentState === "playing" || currentState === "leaving";
     if (run && (salvaging || salvaged)) {
-      const [cargoKg, , , , lost] = run;
+      const [aboard, earned, , , , lost] = run;
       welcomeTitle.textContent = salvaging ? "Salvage run" : lost ? "Your boat went down" : "Run finished";
-      status.textContent = salvaging ? "The run waits for you." : lost ? "Her cargo is adrift now, for someone else to find." : cargoKg ? `You brought in ${kilos(cargoKg)} of cargo.` : "You came back with an empty hold.";
+      status.textContent = salvaging ? "The run waits for you." : `${earned ? `You earned ${coins(earned)}.` : "You sold nothing."}${lost ? " What was aboard is adrift now, for someone else to find." : aboard ? ` Cargo for another ${aboard} was still aboard.` : ""}`;
       for (const element of [course, captain, copyLinkButton, errorDetails]) element.hidden = true;
       joinButton.disabled = false;
       joinButton.textContent = salvaging ? "Keep sailing" : "Sail again";
@@ -679,6 +685,20 @@ try {
   };
   leaveButton.addEventListener("click", leave);
   runFinish.addEventListener("click", leave);
+  // The run's two buttons, by what holds them: a key, a finger or the mouse.
+  const heldActions = new Set<string>();
+  const actionKeys = ["Space", "KeyE"];
+  for (const button of [rowButton, throwButton]) {
+    button.addEventListener("pointerdown", event => {
+      if (event.button !== 0 || !inputEnabled()) return;
+      event.preventDefault();
+      // The finger may slide off a button that it holds.
+      button.setPointerCapture(event.pointerId);
+      heldActions.add(button.id);
+    });
+    for (const end of ["pointerup", "pointercancel", "lostpointercapture"]) button.addEventListener(end, () => { heldActions.delete(button.id); });
+    button.addEventListener("contextmenu", event => event.preventDefault());
+  }
   let pointer: { id: number; x: number; y: number; vector: [number, number] } | undefined;
   const pointerRadiusPx = 64;
   const helm = document.createElement("div");
@@ -723,6 +743,7 @@ try {
 
   function clearInput(): void {
     keys.clear();
+    heldActions.clear();
     releasePointer();
     // After a panic inside a call into the engine, later calls throw.
     if (!renderingStopped) game.set_player_input(0, 0, 0, 0);
@@ -735,9 +756,14 @@ try {
       return;
     }
     if (inputEnabled() && keys.press(event)) event.preventDefault();
+    if (inputEnabled() && currentState === "salvaging" && actionKeys.includes(event.code) && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      heldActions.add(event.code);
+      event.preventDefault();
+    }
   });
   window.addEventListener("keyup", (event) => {
     if (keys.release(event.code) && inputEnabled()) event.preventDefault();
+    if (heldActions.delete(event.code)) event.preventDefault();
   });
   window.addEventListener("blur", clearInput);
   window.addEventListener("resize", clearInput);
@@ -784,15 +810,36 @@ try {
   };
 
   let shownRun = "";
-  function showRun([cargoKg, cargoShare, waterShare, full, , aground]: Iterable<number>): void {
-    if (shownRun === (shownRun = [cargoKg, waterShare!.toFixed(2), full, aground].join(" "))) return;
-    runFinish.hidden = !full && !aground;
-    runKilos.textContent = kilos(cargoKg!);
-    runTrouble.textContent = waterShare! > .02 ? "Taking on water" : aground ? "Aground" : full ? "Hold full" : "";
+  function showRun([aboard, earned, cargoShare, waterShare, full, , breath, traderEastM, traderNorthM, viewHeightM, aground, leaks, rising, unattended, pushing, ashore, heavy, mended, damaged]: Iterable<number>): void {
+    rowButton.style.setProperty("--breath", breath!.toFixed(2));
+    // The mark stands near the edge of the view, clear of the hold and the
+    // buttons, while the trader is beyond that, and by the trader while the hold
+    // is full.
+    const { clientWidth: width, clientHeight: height } = gameCanvas;
+    const x = traderEastM! * height / viewHeightM!, y = -traderNorthM! * height / viewHeightM!;
+    const beyond = Math.max(Math.abs(x) / (width / 2 - 40), Math.abs(y) / (height / 2 - (y < 0 ? 84 : 120)));
+    traderMark.hidden = beyond < 1 && !full;
+    traderMark.style.translate = `calc(${x / Math.max(beyond, 1)}px - 50%) calc(${y / Math.max(beyond, 1)}px - 50%)`;
+    const traderM = Math.round(Math.hypot(traderEastM!, traderNorthM!));
+    if (shownRun === (shownRun = [aboard, earned, waterShare!.toFixed(2), full, aground, leaks, rising, unattended, pushing, ashore, heavy, mended, damaged, traderM, lastInput].join(" "))) return;
+    runFinish.hidden = !aground;
+    throwButton.hidden = !aboard;
+    rowButton.lastElementChild!.textContent = aground || pushing ? "Push off" : "Row";
+    traderMark.classList.toggle("wanted", Boolean(full));
+    traderMark.lastElementChild!.textContent = full ? `Sell here · ${traderM} m` : `${traderM} m`;
+    const [rowKey, throwKey] = { keys: ["Space", "E"], gamepad: ["RT", "X"], touch: ["", ""] }[lastInput];
+    rowButton.firstElementChild!.textContent = rowKey!;
+    throwButton.firstElementChild!.textContent = throwKey!;
+    runCoins.textContent = coins(earned!);
+    runTrouble.textContent = mended ? damaged ? "Being mended" : "Hull mended"
+      : leaks ? unattended ? "Holed, nobody bailing" : "Holed, filling"
+      : ashore ? "Pushing ashore" : heavy ? "Too heavy to push" : pushing ? "Crew pushing"
+      : waterShare! > .02 ? unattended ? "Nobody bailing" : rising ? "Taking on water" : "Crew bailing"
+      : aground ? "Aground" : full ? "Hold full" : aboard ? `+${aboard} aboard` : "";
     runCargo.style.width = `${100 * cargoShare!}%`;
     runWater.style.width = `${100 * waterShare!}%`;
     runHold.ariaValueNow = String(Math.round(100 * (cargoShare! + waterShare!)));
-    runHold.ariaValueText = [runKilos.textContent, runTrouble.textContent].filter(Boolean).join(", ");
+    runHold.ariaValueText = [runCoins.textContent, runTrouble.textContent].filter(Boolean).join(", ");
   }
 
   function frame(timeMs: number): void {
@@ -809,6 +856,12 @@ try {
       const [worldX, worldY] = worldSteering(inputEnabled() && stickActs() ? stick() : undefined, pointer?.vector ?? [0, 0]);
       const forward = keys.axis("KeyW", "KeyS"), turn = keys.axis("KeyA", "KeyD");
       game.set_player_input(forward, turn, worldX, worldY);
+      const buttons = inputEnabled() ? firstGamepad()?.buttons : undefined;
+      const rows = heldActions.has("Space") || heldActions.has("row") || (buttons?.[7]?.pressed ?? false);
+      const throws = heldActions.has("KeyE") || heldActions.has("throw") || (buttons?.[2]?.pressed ?? false);
+      game.set_salvage_actions(rows, throws);
+      rowButton.classList.toggle("held", rows);
+      throwButton.classList.toggle("held", throws);
       hintSteering(inputEnabled(), [worldX, worldY, forward, turn].some(Boolean));
       // The run, unlike the match, waits while the menu is open.
       game.frame(elapsedSeconds, currentState === "salvaging" && Boolean(menuButton.hidden));

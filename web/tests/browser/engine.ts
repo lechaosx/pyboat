@@ -25,8 +25,10 @@ export class BrowserGame {
   supports_leaving_boat() { return true; }
   /** The kilos aboard, the shares that they and the water take, and whether the hold is full, the boat lost and aground. */
   run?: number[];
-  start_salvage() { this.calls.push("salvage"); this.run = [0, 0, 0, 0, 0, 0]; this.state = "loading"; }
+  actions = [false, false];
+  start_salvage() { this.calls.push("salvage"); this.run = [0, 0, 0, 0, 0, 0, 1, 80, 0, 40, 0]; this.state = "loading"; }
   prepare_salvage() {}
+  set_salvage_actions(oars: boolean, throws: boolean) { this.actions = [oars, throws]; }
   finish_salvage() { this.calls.push("finish"); }
   salvage_state() { return this.run; }
   graphics_settings() { return `quality=medium&resolution=${new URLSearchParams(location.search).get("resolution") ?? "auto"}&fps=${new URLSearchParams(location.search).get("fps") ?? 60}`; }
