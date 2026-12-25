@@ -42,9 +42,9 @@ const DRAWN_SHARE: f64 = 1.0e-3;
 const MIDDLE_WAVE_PER_VIEW: f64 = 0.035;
 /// How far, in layers, a zoom goes on while one layer fades out or in.
 ///
-/// Compromise: meanwhile a tier of two layers draws little more than one, and the
-/// Sun's flecks on it are larger. That saves drawing a third layer for a change
-/// that on a 16:9 screen a view of 15 m doesn't reach and one of 40 m barely.
+/// Compromise: meanwhile a tier of three layers draws little more than two, and
+/// the Sun's flecks on it are larger. That saves drawing a fourth layer for a
+/// change that on a 16:9 screen takes place between views of 20 and 30 m.
 const LAYER_FADE: f64 = 0.15;
 /// The least slope variance the water's glint leaves unresolved along an axis,
 /// per mean square of the change of that slope's two components between
