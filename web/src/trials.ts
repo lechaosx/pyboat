@@ -46,4 +46,9 @@ export const trials = {
     question: "Does a sunny day look as bright as you remember one, and do snow, sails and foam keep their shapes?",
     begun: "2026-12-25",
   },
+  surf: {
+    name: "Surf on beaches",
+    question: "Do waves that break on sandy beaches, and the dark wet sand they leave, look right and still run smoothly? Boats don’t feel them yet.",
+    begun: "2026-12-25",
+  },
 } satisfies Record<string, Trial>;

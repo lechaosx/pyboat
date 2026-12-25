@@ -15,6 +15,20 @@ fn arrivals(world: WorldGeometry, centre_m: Vector, tide_m: f32) -> SurfArrivals
 
 const VIEW_M: [f32; 2] = [40.0, 40.0];
 
+/// When waves reach the cell so many columns and rows from the one at `place_m`.
+/// None where that is not worked out yet.
+fn arrival_s(
+    arrivals: &SurfArrivals,
+    place_m: Vector,
+    [columns, rows]: [i64; 2],
+    tide_m: f32,
+) -> Option<f32> {
+    let [column, row] =
+        [place_m.x, place_m.y].map(|m| (f64::from(m) / arrivals.cell_m()).floor() as i64);
+    let cell = arrivals.cell(column + columns, row + rows, tide_m)?;
+    Some(cell.arrival_s)
+}
+
 fn speed_m_s(depth_m: f32) -> f32 {
     (9.81 * depth_m).sqrt()
 }
@@ -49,13 +63,10 @@ fn waves_cross_the_shallows_at_the_speed_of_their_depth() {
         .take(12)
         .map(|place_m| {
             let arrivals = arrivals(world, place_m, TIDE_M);
-            let at = |step_m: Vector| arrivals.arrival_s(place_m + step_m, TIDE_M).unwrap();
-            let rise_s = Vector::new(
-                at(Vector::new(4.0, 0.0)) - at(Vector::new(-4.0, 0.0)),
-                at(Vector::new(0.0, 4.0)) - at(Vector::new(0.0, -4.0)),
-            );
+            let at = |steps| arrival_s(&arrivals, place_m, steps, TIDE_M).unwrap();
+            let rise_s = Vector::new(at([1, 0]) - at([-1, 0]), at([0, 1]) - at([0, -1]));
             let depth_m = TIDE_M - procedural_terrain_elevation_m(world, SEED, place_m);
-            8.0 / rise_s.length() / speed_m_s(depth_m)
+            2.0 * arrivals.cell_m() as f32 / rise_s.length() / speed_m_s(depth_m)
         })
         .collect();
     ratios.sort_by(f32::total_cmp);
@@ -89,15 +100,15 @@ fn fronts_are_whole_where_tiles_meet() {
     }
     for (world, east_m, west_m) in crossings {
         let arrivals = arrivals(world, east_m, 0.0);
-        let before_s = arrivals.arrival_s(east_m - 2.5 * Vector::X, 0.0).unwrap();
-        let after_s = arrivals.arrival_s(west_m + 2.5 * Vector::X, 0.0).unwrap();
+        let before_s = arrival_s(&arrivals, east_m - 2.0 * Vector::X, [0, 0], 0.0).unwrap();
+        let after_s = arrival_s(&arrivals, west_m + 2.0 * Vector::X, [0, 0], 0.0).unwrap();
         // The slowest way across is over the shallowest water about, which on a
         // slope is shallower than between the two places.
         let shallowest_m = (0..81)
             .map(|index| 1.5 * Vector::new((index % 9 - 4) as f32, (index / 9 - 4) as f32))
             .map(|step_m| -procedural_terrain_elevation_m(world, SEED, east_m + step_m))
             .fold(f32::INFINITY, f32::min);
-        let longest_s = 5.0 / speed_m_s(shallowest_m.max(0.35));
+        let longest_s = arrivals.cell_m() as f32 / speed_m_s(shallowest_m.max(0.35));
         assert!(
             (after_s - before_s).abs() < longest_s,
             "{before_s} s and {after_s} s either side of {east_m}, at most {longest_s} s apart"
@@ -114,7 +125,7 @@ fn the_tide_never_makes_waves_jump() {
     let anywhere = |x: f32, y: f32| Vector::new(64_000.0 * x, 40_000.0 * y);
     for place_m in shallows(world, LEVEL_M, anywhere).take(4) {
         let arrivals = arrivals(world, place_m, LEVEL_M);
-        let at = |tide_m: f32| arrivals.arrival_s(place_m, tide_m).unwrap();
+        let at = |tide_m: f32| arrival_s(&arrivals, place_m, [0, 0], tide_m).unwrap();
         let hour_s = at(LEVEL_M - 0.1) - at(LEVEL_M + 0.1);
         let moment_s = at(LEVEL_M - 0.001) - at(LEVEL_M + 0.001);
         assert!(
@@ -146,16 +157,15 @@ fn a_wave_arrives_at_the_same_time_for_everyone() {
             }
             if step == 1 {
                 assert!(
-                    sailed.arrival_s(place_m, TIDE_M).is_some(),
+                    arrival_s(&sailed, place_m, [0, 0], TIDE_M).is_some(),
                     "the place is worked out only at the tide of the end"
                 );
             }
         }
         while sailed.step(place_m, VIEW_M, TIDE_M) {}
-        assert!(joined.arrival_s(place_m, TIDE_M).is_some());
-        assert_eq!(
-            joined.arrival_s(place_m, TIDE_M),
-            sailed.arrival_s(place_m, TIDE_M)
-        );
+        let [joined_s, sailed_s] =
+            [&joined, &sailed].map(|arrivals| arrival_s(arrivals, place_m, [0, 0], TIDE_M));
+        assert!(joined_s.is_some());
+        assert_eq!(joined_s, sailed_s);
     }
 }

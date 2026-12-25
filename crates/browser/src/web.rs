@@ -2088,7 +2088,9 @@ fn scene_pipelines(
 ) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Scene shader"),
-        source: wgpu::ShaderSource::Wgsl(crate::night_trial::night_trial_shader(SCENE_SHADER)),
+        source: wgpu::ShaderSource::Wgsl(crate::surf_trial_shader(crate::night_trial_shader(
+            SCENE_SHADER,
+        ))),
     });
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Scene pipeline layout"),
@@ -3311,6 +3313,49 @@ fn advance_open_water(
     true
 }
 
+/// Works out for one slice the surf where the page will open, for the `surf`
+/// trial, and tells whether more of it is left.
+fn prepare_first_surf(
+    (world_geometry, match_seed): (WorldGeometry, u64),
+    snapshot: Option<&ServerMessage>,
+) -> bool {
+    const SLICE_MS: f64 = 30.0;
+    let Some(&ServerMessage::Snapshot { tick, focus_m, .. }) = snapshot else {
+        return true;
+    };
+    let slice_end_ms = now_ms() + SLICE_MS;
+    crate::prepare_surf_trial(
+        world_geometry,
+        match_seed,
+        tick as f64 / TICKS_PER_SECOND as f64,
+        Vector::from(focus_m.map(|m| m as f32)),
+        [2.0 * DEFAULT_VIEW_HEIGHT_M, DEFAULT_VIEW_HEIGHT_M],
+        || now_ms() < slice_end_ms,
+    )
+}
+
+/// Works out a frame's share of the surf about the place the camera is at or
+/// flies to, for the `surf` trial.
+fn continue_surf(
+    (world_geometry, match_seed): (WorldGeometry, u64),
+    (tick, tick_fraction): (u64, f32),
+    camera_m: Vector,
+    [aspect_ratio, view_height_m]: [f32; 2],
+) {
+    if !crate::surf_trial_on() {
+        return;
+    }
+    let slice_end_ms = now_ms() + crate::surf_trial_slice_ms();
+    crate::prepare_surf_trial(
+        world_geometry,
+        match_seed,
+        (tick as f64 + f64::from(tick_fraction)) / TICKS_PER_SECOND as f64,
+        camera_m,
+        [view_width_m(aspect_ratio, view_height_m), view_height_m],
+        || now_ms() < slice_end_ms,
+    );
+}
+
 #[wasm_bindgen]
 pub struct BrowserGame {
     client: Rc<RefCell<MultiplayerClient>>,
@@ -3385,6 +3430,7 @@ impl BrowserGame {
         simple_trial: bool,
         night_trial: bool,
         bright_trial: bool,
+        surf_trial: bool,
     ) -> Result<BrowserGame, JsValue> {
         console_error_panic_hook::set_once();
         let window =
@@ -3422,6 +3468,7 @@ impl BrowserGame {
         )?;
         build_pipelines_asynchronously(touch_screen);
         let mut open_water_build = None;
+        let mut surf_left = surf_trial && !simple_trial;
         // The page's thread is mostly idle while the browser builds pipelines.
         let prepare_open_water = async {
             loop {
@@ -3429,8 +3476,13 @@ impl BrowserGame {
                     let client = client.borrow();
                     client.world_geometry().zip(client.match_seed())
                 };
-                if world.is_some_and(|world| advance_open_water(&mut open_water_build, world)) {
-                    break;
+                if let Some(world) = world
+                    && advance_open_water(&mut open_water_build, world)
+                {
+                    if !surf_left {
+                        break;
+                    }
+                    surf_left = prepare_first_surf(world, pending_snapshot.borrow().as_ref());
                 }
                 next_task().await;
             }
@@ -3445,6 +3497,9 @@ impl BrowserGame {
                 }
                 if bright_trial {
                     crate::start_bright_trial();
+                }
+                if surf_trial {
+                    crate::start_surf_trial();
                 }
                 Box::new(
                     Renderer::new(
@@ -3690,6 +3745,14 @@ impl BrowserGame {
         if client.tick().is_none() {
             return Ok(());
         }
+        if let (Some(match_seed), Some(clock)) = (client.match_seed(), client.render_clock()) {
+            continue_surf(
+                (world, match_seed),
+                clock,
+                target_m,
+                [aspect, view_height_m],
+            );
+        }
         let before = self.renderer.presented_frames();
         self.renderer.render(
             frame_permit,
@@ -3727,6 +3790,12 @@ impl BrowserGame {
         let Some(frame_permit) = frame_permit else {
             return Ok(());
         };
+        continue_surf(
+            (salvage.run().world(), game::salvage::MATCH_SEED),
+            salvage.render_clock(),
+            camera_m,
+            [self.renderer.aspect_ratio(), self.presented_view_height_m],
+        );
         let before = self.renderer.presented_frames();
         self.renderer.set_flotsam(salvage.flotsam());
         self.renderer.render(

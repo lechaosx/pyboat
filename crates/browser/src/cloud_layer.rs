@@ -83,9 +83,12 @@ impl CloudLayerPass {
     ) -> Self {
         let layer_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Cloud layer"),
-            source: wgpu::ShaderSource::Wgsl(crate::night_trial::night_trial_shader(include_str!(
-                concat!(env!("OUT_DIR"), "/cloud-layer.wgsl")
-            ))),
+            source: wgpu::ShaderSource::Wgsl(crate::surf_trial_shader(
+                crate::night_trial::night_trial_shader(include_str!(concat!(
+                    env!("OUT_DIR"),
+                    "/cloud-layer.wgsl"
+                ))),
+            )),
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Cloud layer"),

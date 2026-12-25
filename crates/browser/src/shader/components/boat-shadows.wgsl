@@ -12,6 +12,12 @@ struct BoatShadowFrame {
     // The fish layer's corner from the view centre and its inverse width and
     // height in metres. An inverse width of zero leaves it unread.
     fish: vec4<f32>,
+    // For the `surf` trial: its field's corner from the view centre and texels
+    // per metre, 0 while none shows; its foam's pattern, as `foam_water` in
+    // surf_trial.rs gives it; and the lattice of its tongues on the sand.
+    surf_trial: vec4<f32>,
+    surf_trial_water: vec4<f32>,
+    surf_trial_lobes: vec4<f32>,
 };
 @group(0) @binding(9) var boat_shadow_maps: texture_depth_2d_array;
 @group(0) @binding(10) var<uniform> boat_shadow_frame: BoatShadowFrame;

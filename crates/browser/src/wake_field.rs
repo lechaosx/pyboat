@@ -1,3 +1,4 @@
+use crate::surf_trial::surf_trial_on;
 use crate::wake::{WakeFieldFrame, WakeVertex};
 
 /// The shares of the water's surface the boats' dense foam and thin film
@@ -13,7 +14,6 @@ pub struct WakeField {
 }
 
 impl WakeField {
-    pub(crate) const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg8Unorm;
     pub const SCENE_LAYOUT_ENTRIES: [wgpu::BindGroupLayoutEntry; 2] = [
         wgpu::BindGroupLayoutEntry {
             binding: 31,
@@ -32,6 +32,14 @@ impl WakeField {
             count: None,
         },
     ];
+
+    pub(crate) fn format() -> wgpu::TextureFormat {
+        if surf_trial_on() {
+            crate::surf_trial::FIELD_FORMAT
+        } else {
+            wgpu::TextureFormat::Rg8Unorm
+        }
+    }
 
     pub fn new(device: &wgpu::Device) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -72,7 +80,7 @@ impl WakeField {
                 // White water passes the white water beneath it in the share
                 // of light it does not hide, its alpha.
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: Self::FORMAT,
+                    format: Self::format(),
                     blend: Some(wgpu::BlendState {
                         color: wgpu::BlendComponent {
                             src_factor: wgpu::BlendFactor::One,
@@ -230,10 +238,15 @@ fn field_texture(
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: WakeField::FORMAT,
+        format: WakeField::format(),
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_SRC,
+            | wgpu::TextureUsages::COPY_SRC
+            | if surf_trial_on() {
+                wgpu::TextureUsages::STORAGE_BINDING
+            } else {
+                wgpu::TextureUsages::empty()
+            },
         view_formats: &[],
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor {
