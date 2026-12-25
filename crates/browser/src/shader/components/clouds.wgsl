@@ -184,7 +184,7 @@ fn disc_cloud_edge(
 // varies smoothly where the transmittance turns sharply, so the scene applies
 // the disc's chord after reconstruction; the cumulus transmittance halfway into
 // the covered part; and the deck's and cirrus's transmittance. Its field holds
-// the last with the scud's in `z` and without in `w`.
+// the last with the scud's and showers' in `z` and without in `w`.
 struct CloudShadowTexel {
     cumulus_rim: f32,
     cumulus_inner_transmittance: f32,
@@ -207,9 +207,10 @@ fn cloud_shadow_texel_field(texel: CloudShadowTexel) -> vec4<f32> {
 // True for the scud itself, which its own shadow must not darken.
 override IGNORE_SCUD_SHADOW: bool = false;
 
-fn cloud_shadow_field_transmittance(field: vec4<f32>) -> f32 {
+// `low_cloud` is the share of the scud's and showers' shade that counts.
+fn cloud_shadow_field_transmittance(field: vec4<f32>, low_cloud: f32) -> f32 {
     return (1.0 - disc_cover(field.x) * (1.0 - field.y))
-        * select(field.z, field.w, IGNORE_SCUD_SHADOW);
+        * select(mix(field.w, field.z, low_cloud), field.w, IGNORE_SCUD_SHADOW);
 }
 
 struct CumulusShadow {
@@ -543,6 +544,52 @@ fn cirrus_transmittance(rays: CloudShadowRays, deck: vec4<f32>, grid_shortest_m:
     let mean = 1.0 - cover * (1.0 - exp(-extinction * 0.2));
     let resolved = clamp(log2(CIRRUS_WAVELENGTH_M / shortest_m), 0.0, 1.0);
     return select(1.0, mix(mean, detailed, resolved), cover > 0.0);
+}
+
+// Rain index, about 0.5 mm/h, from which a shower's cloud hides the light. Tuned
+// by eye for how softly the shade begins.
+const SHOWER_SHADE_RAIN_INDEX: f32 = 0.6;
+
+// Share of the light that passes the cloud above rain. The finer bands' lift
+// makes that cloud, which neither the deck nor the cumulus show.
+// Compromise: a shower shades the sea beneath it wherever the light stands.
+// Along the light, a cloud 1 km up would shade the sea 3 km away at a Sun 18
+// degrees high, past the few hundred metres that a shower covers here, and leave
+// the rain in sunshine. Land high above the sea finds the shade shifted along the
+// light, by the way the light still has down to sea level.
+// Compromise: scud takes no shade from a shower, so it stays bright above the
+// dark sea.
+// Compromise: the shade's outline is the rain's, which has nothing finer than
+// the lift's 960 m band, so from far away it looks cut out beside the ragged
+// shadows of cumulus.
+// Compromise: the sky's light keeps the canopy's cover, since a cloud this small
+// hides little of the sky.
+// Compromise: where cumulus or the deck partly cover a shower's edge, their shares
+// multiply as if the clouds were independent.
+fn shower_transmittance(rain: f32) -> f32 {
+    return 1.0 - tuning.cloud_shadows.x * smoothstep(0.0, SHOWER_SHADE_RAIN_INDEX, rain);
+}
+
+// The place at sea level that looks its cloud shadow up at `plane_position_m`.
+// Its own light decides where it looks, so the place is found in steps: the
+// light at the plane has another direction, since the world's latitudes lie
+// farther apart than on the sphere that rays cross.
+fn sea_below_cloud_shadow_plane(plane_position_m: vec2<f32>, source_index: u32) -> vec2<f32> {
+    let angles = scene.celestial_orbit_angles;
+    var sea_m = plane_position_m;
+    for (var step = 0; step < 5; step++) {
+        let hour_angle = TAU * (surface_local_solar_phase_at(sea_m) - 0.5);
+        var light = celestial_direction_at_position(sea_m, angles.x, hour_angle);
+        if source_index == 1u {
+            light = topocentric_moon_direction_for_geocentric(
+                0.0,
+                celestial_direction_at_position(sea_m, angles.z, hour_angle + angles.y - angles.w),
+            );
+        }
+        let met_m = projected_cloud_position(sea_m, 0.0, CLOUD_SHADOW_PLANE_HEIGHT_M, light);
+        sea_m = plane_position_m - (met_m - sea_m);
+    }
+    return canonical_world_position(sea_m);
 }
 
 // Every cloud type's shadow along one light from a plane position, with the

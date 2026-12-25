@@ -90,6 +90,9 @@ Only the owner drops or reorders wanted items.
 - **Cloud shadow edges are pixelated** in views of 3 km and wider. Decks and
   cirrus should store the distance to their rim, as cumulus do.
 - **Air over islands:** its humidity, and polar pressure (see Weather below).
+- **Rain begins softly everywhere.** In places it jumps from none to hard within
+  centimetres, where the lift of the air near the ground changes sign
+  (`surface_air_lift`), and a shower's shade then has a hard edge.
 
 ### Maybe
 
@@ -192,9 +195,8 @@ proved to be fun.
   rains about as often as summer at 40–60°, near the low end of what is
   observed.
 - **Deck scale:** whether the cloud deck also follows weather systems. It would
-  put rain under cloud, but cover would change about twice as fast. Now most
-  rain over 2 mm/h by day lets through more than half of the direct Sun, in 0.6%
-  of the daylight hours at sea.
+  put rain under the drawn deck, but cover would change about twice as fast.
+  Without it, showers bring only a shade of their own.
 - **Stratus thickness:** whether thick stratus and stratocumulus let through as
   much light as measured.
 - **Stratus height:** whether it moves down to its real 0.5–1.5 km, where it

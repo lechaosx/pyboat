@@ -13,7 +13,7 @@ use game::{
     hull_wave_fit, moon_phase, ocean_wave_state, procedural_ground_elevation_m,
     procedural_terrain_elevation_m, procedural_water_depth_m, procedural_water_height_m,
     procedural_weather, procedural_world_environment, procedural_world_environment_interpolated,
-    world_celestial_conditions,
+    rain_rate_mm_h, world_celestial_conditions,
 };
 use rapier2d_f64::glamx::Vec2 as Vector;
 use simulation::{TICKS_PER_SECOND, WorldGeometry};
@@ -4053,6 +4053,7 @@ fn the_game_tints_shallow_water_with_its_bottom() {
     let world = WorldGeometry::default();
     // A sand beach; seaweed darkens rock at this depth.
     let coast_m = Vector::new(-7_850.0, 880.0);
+    let dry_seconds = 1_040_437.0;
     let (width, height, view_height_m) = (256, 144, 240.0);
     let image = render_capture(
         "production-shallows",
@@ -4063,6 +4064,8 @@ fn the_game_tints_shallow_water_with_its_bottom() {
             &coast_m.y.to_string(),
             "--view-height",
             &view_height_m.to_string(),
+            "--world-time",
+            &dry_seconds.to_string(),
             "--diagnostic",
             "scene_production",
         ],
@@ -4075,7 +4078,7 @@ fn the_game_tints_shallow_water_with_its_bottom() {
                 column + 0.5 - 0.5 * width as f32,
                 0.5 * height as f32 - row - 0.5,
             );
-            procedural_water_depth_m(world, SEED, 37.0, coast_m + pixel_m * offset_m)
+            procedural_water_depth_m(world, SEED, dry_seconds, coast_m + pixel_m * offset_m)
         })
         .collect();
     let mean_luminance = |depths: std::ops::Range<f32>| {
@@ -5198,6 +5201,51 @@ fn projected_clouds_can_shadow_locally_clear_ground() {
         shadowed_clear_ground > 0,
         "no projected cloud crossed a clear-sky boundary"
     );
+}
+
+/// Rain falls from cloud, so hard rain falls in that cloud's shade.
+#[test]
+fn hard_rain_falls_in_shade() {
+    let world = WorldGeometry::default();
+    for position_m in [
+        Vector::new(7_500.0, 4_500.0),
+        Vector::new(-13_500.0, -5_000.0),
+        Vector::new(1_000.0, 16_000.0),
+    ] {
+        let times = (0..8_760)
+            .map(|hour| f64::from(hour) * 3_600.0)
+            .filter(|&seconds| {
+                let sun =
+                    celestial_lighting(world_celestial_conditions(world, seconds, position_m))
+                        .sun_direction;
+                let tick = (seconds * TICKS_PER_SECOND as f64) as u64;
+                sun[2] > 0.5
+                    && rain_rate_mm_h(
+                        procedural_weather(world, SEED, tick, position_m).rain_intensity,
+                    ) > 2.0
+            })
+            .take(24)
+            .collect::<Vec<_>>();
+        assert!(!times.is_empty(), "no hard rain at {position_m:?}");
+        let images = render_images_at_times(
+            world,
+            position_m,
+            &times,
+            16.0,
+            "lighting_cloud_transmittance",
+            1,
+            1,
+            &[],
+        );
+        for (seconds, image) in times.iter().zip(images) {
+            let transmittance = scalar_debug_amount(&image);
+            // The diagnostic reads up to 0.2 in full shade under a Sun this low.
+            assert!(
+                transmittance < 0.3,
+                "{transmittance} of the light passes at {position_m:?}, {seconds} s"
+            );
+        }
+    }
 }
 
 /// Over unstable air, convection organises the low cloud that rain falls

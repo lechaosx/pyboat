@@ -48,12 +48,19 @@ fn sampled_ground_bounce_conditions(position_m: vec2<f32>) -> GroundBounceCondit
     );
 }
 
-fn sampled_cloud_transmittance_at(plane_position_m: vec2<f32>, source_index: u32) -> f32 {
+fn sampled_cloud_transmittance_at(
+    plane_position_m: vec2<f32>,
+    source_index: u32,
+    low_cloud: f32,
+) -> f32 {
     let rays = cloud_shadow_rays(plane_position_m, source_index);
     if rays.amount <= 0.0 && !EVALUATE_ALL_BRANCHES {
         return 1.0;
     }
-    return cloud_shadow_field_transmittance(direct_cloud_shadow_texel(plane_position_m, rays));
+    let sea_m = sea_below_cloud_shadow_plane(plane_position_m, source_index);
+    var field = direct_cloud_shadow_texel(plane_position_m, rays);
+    field.z *= shower_transmittance(cloud_weather_at(sea_m).rain);
+    return cloud_shadow_field_transmittance(field, low_cloud);
 }
 
 // Cumulus drivers with their cover's central-difference gradient over one
