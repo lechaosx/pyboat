@@ -8,7 +8,7 @@
 // loudness wanders as in recordings, because the ear knows a texture by its
 // bands' envelopes (McDermott & Simoncelli 2011, Neuron 71, 926).
 
-const TAU = 2 * Math.PI, BLOCK = 128, RING = 1 << 17, MASK = RING - 1;
+const TAU = 2 * Math.PI, BLOCK = 128, HALF = BLOCK / 2, RING = 1 << 17, MASK = RING - 1;
 const clamp = (x, low = 0, high = 1) => Math.min(high, Math.max(low, x));
 const smoothstep = (from, to, x) => { const t = clamp((x - from) / (to - from)); return t * t * (3 - 2 * t); };
 
@@ -24,6 +24,9 @@ function ears(pan, gain) {
   return [Math.cos(angle) * gain, Math.sin(angle) * gain];
 }
 
+// Within 0.1 % of tanh up to 1, and cheaper.
+function bend(x) { const square = x * x; return clamp(x * (15 + square) / (15 + 6 * square), -1, 1); }
+
 class Random {
   constructor(seed) { this.state = seed >>> 0 || 1; }
   uniform() {
@@ -35,10 +38,13 @@ class Random {
   wait(rate) { return -Math.log(this.uniform() + 1e-12) / rate; }
 }
 
-/** A band of noise, different in each ear. A `soft` one falls off faster above. */
+/**
+ * A broad band of noise, different in each ear, whose loudness wanders. It
+ * holds little above 5 kHz, so half the rate is enough.
+ */
 class Band {
-  constructor(rate, hz, q, random, soft = false) {
-    this.rate = rate; this.random = random; this.soft = soft; this.tune(hz, q);
+  constructor(rate, hz, q, random) {
+    this.rate = rate; this.random = random; this.tune(hz, q);
     this.memory = new Float64Array(6); this.gain = 0; this.slow = 0; this.middle = 0; this.fast = 0;
   }
   tune(hz, q) {
@@ -55,9 +61,9 @@ class Band {
   }
   add(left, right, noiseLeft, noiseRight, gain, panLeft = 1, panRight = 1) {
     if (this.gain < 1e-7 && gain < 1e-7) { this.gain = gain; return; }
-    const { g, k, a, memory } = this, smooth = this.soft ? 1 - Math.exp(-4 * g) : 1, step = (gain - this.gain) / BLOCK;
+    const { g, k, a, memory } = this, smooth = 1 - Math.exp(-4 * g), step = (gain - this.gain) / HALF;
     let level = this.gain, [bandL, lowL, bandR, lowR, softL, softR] = memory;
-    for (let i = 0; i < BLOCK; i++) {
+    for (let i = 0; i < HALF; i++) {
       level += step;
       let high = (noiseLeft[i] - (k + g) * bandL - lowL) * a, band = g * high + bandL; bandL = g * high + band;
       let low = g * band + lowL; lowL = g * band + low; softL += (band * k - softL) * smooth; left[i] += softL * level * panLeft;
@@ -67,6 +73,24 @@ class Band {
     memory[0] = bandL; memory[1] = lowL; memory[2] = bandR; memory[3] = lowR; memory[4] = softL; memory[5] = softR; this.gain = gain;
   }
 }
+
+/** A narrow band of noise at the full rate, the same in both ears. */
+class Whistle extends Band {
+  add(left, right, noise, gain) {
+    if (this.gain < 1e-7 && gain < 1e-7) { this.gain = gain; return; }
+    const { g, k, a, memory } = this, step = (gain - this.gain) / BLOCK;
+    let level = this.gain, [wide, low] = memory;
+    for (let i = 0; i < BLOCK; i++) {
+      level += step;
+      const high = (noise[i] - (k + g) * wide - low) * a, band = g * high + wide; wide = g * high + band;
+      const below = g * band + low; low = g * band + below; const out = band * k * level; left[i] += out; right[i] += out;
+    }
+    memory[0] = wide; memory[1] = low; this.gain = gain;
+  }
+}
+
+// Blocks after which no wood here is heard any more: twice the longest ring.
+const RUNG_OUT = 100;
 
 /** Resonances of a wooden thing, fed by whatever strikes or rubs it. */
 class Wood {
@@ -82,7 +106,7 @@ class Wood {
     const { input, block } = this; let any = false;
     for (let i = 0; i < BLOCK; i++) { const p = (at + i) & MASK; block[i] = input[p]; input[p] = 0; any ||= block[i] !== 0; }
     this.quiet = any ? 0 : this.quiet + 1;
-    if (this.quiet > 400) return;
+    if (this.quiet > RUNG_OUT) return;
     for (const mode of this.modes) {
       const { a, b, c } = mode; let { y1, y2 } = mode, { x1, x2 } = this;
       for (let i = 0; i < BLOCK; i++) {
@@ -114,7 +138,8 @@ class Texture {
   add(recording, left, right, gainLeft, gainRight, lively) {
     const { random, left: fromLeft, right: fromRight } = this;
     this.left = gainLeft; this.right = gainRight;
-    if (Math.max(fromLeft, fromRight, gainLeft, gainRight) < 1e-6) { for (const stream of this.streams) stream.pieces.length = 0; return; }
+    // About 40 dB under a calm sea.
+    if (Math.max(fromLeft, fromRight, gainLeft, gainRight) < 1e-4) { for (const stream of this.streams) stream.pieces.length = 0; return; }
     this.streams.forEach((stream, index) => {
       if ((stream.wait -= BLOCK) <= 0) {
         stream.wait += HOP;
@@ -162,19 +187,21 @@ const CALM = { wind: 0, waves: 0, rain: 0, speed: 0, water: 0, attack: 1, load: 
 export class SeaSoundDSP {
   constructor(rate, seed = 1234567) {
     this.rate = rate; this.dt = BLOCK / rate; this.position = 0;
-    const random = this.random = new Random(seed), band = (hz, q, soft) => new Band(rate, hz, q, random, soft);
+    const random = this.random = new Random(seed), band = (hz, q) => new Band(rate / 2, hz, q, random);
     this.layers = { hull: 1, slap: 1, sail: 1, creak: 1, wind: 1, rain: 1, surf: 1, thunder: 1, impact: 1 };
     this.drift = Object.fromEntries(Object.keys(this.layers).map((name, i) => [name, { level: 1.6 * random.normal(), seconds: 41 + 9 * i }]));
     this.ring = [new Float32Array(RING), new Float32Array(RING)];
-    this.noise = [new Float32Array(BLOCK), new Float32Array(BLOCK)];
+    this.noise = [new Float32Array(HALF), new Float32Array(HALF)]; this.whistling = new Float32Array(BLOCK);
+    // What the bands add up to, and its last value in the block before.
+    this.bands = [new Float32Array(HALF), new Float32Array(HALF)]; this.bandsBefore = [0, 0];
     this.recordings = {};
     this.hullWater = new Texture(random); this.laps = new Texture(random); this.wash = new Texture(random, 1);
     this.rainOnSea = new Texture(random); this.rainOnDeck = new Texture(random);
-    this.windBands = [90, 180, 360, 720, 1440].map(hz => band(hz, 0.8, true));
+    this.windBands = [90, 180, 360, 720, 1440].map(hz => band(hz, 0.8));
     // Wires and ropes of 3 to 6 mm.
-    this.wires = [0.0032, 0.004, 0.0055].map(width => ({ width, band: band(400, 26), drift: 0 }));
-    this.leech = band(260, 0.7, true); this.rustle = band(1300, 0.8, true);
-    this.coast = [-0.75, 0, 0.75].map(pan => ({ pan, ears: ears(pan, 1.4), water: new Texture(random, 1), thump: band(150, 0.7, true) }));
+    this.wires = [0.0032, 0.004, 0.0055].map(width => ({ width, band: new Whistle(rate, 400, 26, random), drift: 0 }));
+    this.leech = band(260, 0.7); this.rustle = band(1300, 0.8);
+    this.coast = [-0.75, 0, 0.75].map(pan => ({ pan, ears: ears(pan, 1.4), water: new Texture(random, 1), thump: band(150, 0.7) }));
     // Hull planks and the air under a small foredeck; estimated, not measured.
     this.planks = new Wood(rate, [[118, 0.13, 0.5], [173, 0.12, 0.8], [248, 0.1, 1], [352, 0.08, 0.9], [505, 0.06, 0.7], [716, 0.045, 0.5]]);
     // Two joints that creak: a wooden one and a rope drawn round a block.
@@ -221,6 +248,7 @@ export class SeaSoundDSP {
     this.boat = own && { id: own.id, heave: own.heave };
     this.shores = state.shores;
     this.from = { ...(this.target ? this.now : next) }; this.target = next; this.blend = 0; this.glide = clamp(elapsedSeconds, 0.02, 0.5);
+    this.wanderLayers(this.glide);
   }
   // Compromise: the water's rise under the boat stands in for its rise at the
   // bow over what the hull follows, so long swell slaps a little too.
@@ -346,7 +374,7 @@ export class SeaSoundDSP {
     let swell = 0; for (let i = 0; i < loud.length; i++) { swell += (loud[i] / most - swell) * 0.2; loud[i] = 2.6 * strength * swell / (1 + distance / 1000); }
     this.storms.push({
       time: 0, parts: loud, ears: ears(x / near * 0.6, 1.4),
-      bands: [70, 140, 280, 560, 1120].map(hz => ({ tilt: 1 / (1 + (hz / cutoff) ** 2), band: new Band(this.rate, hz, 0.8, random, true) })),
+      bands: [70, 140, 280, 560, 1120].map(hz => ({ tilt: 1 / (1 + (hz / cutoff) ** 2), band: new Band(this.rate / 2, hz, 0.8, random) })),
     });
   }
 
@@ -355,8 +383,8 @@ export class SeaSoundDSP {
   gain(name) { return this.layers[name] * 10 ** (this.drift[name].level / 20); }
   // Every layer wanders by itself, over a minute or so, as the sliders of a
   // good noise machine do, so that a long sail never sounds the same.
-  wanderLayers() {
-    const dt = this.dt; for (const drift of Object.values(this.drift)) drift.level += -drift.level * dt / drift.seconds + 1.6 * Math.sqrt(2 * dt / drift.seconds) * this.random.normal();
+  wanderLayers(dt) {
+    for (const drift of Object.values(this.drift)) drift.level += -drift.level * dt / drift.seconds + 1.6 * Math.sqrt(2 * dt / drift.seconds) * this.random.normal();
   }
 
   hull(left, right) {
@@ -375,7 +403,7 @@ export class SeaSoundDSP {
     const others = this.gain('hull') * 0.05;
     this.wash.add(hull, left, right, others * now.washLeft, others * now.washRight, 0.5);
   }
-  sail(left, right) {
+  sail() {
     const { random, now, dt } = this, gain = this.gain('sail') * now.hoisted, wind = now.wind;
     // Cloth is quiet once the wind meets it at an angle that fills it.
     const before = this.drawing; this.drawing += (smoothstep(0.05, 0.2, Math.abs(now.attack)) - before) * Math.min(1, dt * 9);
@@ -394,7 +422,7 @@ export class SeaSoundDSP {
       this.burst(500, 2400, 0.004, 0.016 + 0.03 * random.uniform(), 0.45 * hard, 0.15 * side, 0.01);
       if (random.uniform() < 0.3) this.burst(1000, 6000, 0.0006, 0.007, 0.7 * hard, 0.2 * side, 0.012 * random.uniform());
     }
-    const [noiseLeft, noiseRight] = this.noise;
+    const [noiseLeft, noiseRight] = this.noise, [left, right] = this.bands;
     this.leech.add(left, right, noiseRight, noiseLeft, gain * press * (0.02 + 0.3 * loose * (0.2 + swing)) * this.leech.wander(dt, 0.2, 0.4, 0.3));
     this.rustle.add(left, right, noiseLeft, noiseRight, gain * press * 0.035 * loose * (0.1 + swing ** 2) * this.rustle.wander(dt, 0.2, 0.5, 0.6));
     for (let many = gain && loose * wind * 9 * dt; many > random.uniform(); many--)
@@ -410,15 +438,17 @@ export class SeaSoundDSP {
     }
   }
   wind(left, right) {
-    const { now, dt, random } = this, wind = now.wind, [noiseLeft, noiseRight] = this.noise;
+    const { now, dt, random, whistling, bands: [bandsLeft, bandsRight] } = this, wind = now.wind, [noiseLeft, noiseRight] = this.noise;
     // Flow past edges grows about with the cube of its speed; eased, because
     // ears and small speakers can't take 40 dB between a breeze and a storm.
     const level = this.gain('wind') * 0.19 * (wind / 8) ** 2.1 / (1 + (wind / 16) ** 1.4), tilt = [1.6, 1.1, 0.7, 0.33, 0.12];
-    this.windBands.forEach((band, i) => band.add(left, right, noiseRight, noiseLeft, wind && level * tilt[i] * (wind / 8) ** (0.25 * (i - 2)) * band.wander(dt, 0.28, 0.16, 0.05)));
+    this.windBands.forEach((band, i) => band.add(bandsLeft, bandsRight, noiseRight, noiseLeft, wind && level * tilt[i] * (wind / 8) ** (0.25 * (i - 2)) * band.wander(dt, 0.28, 0.16, 0.05)));
     // Eddies leave a wire 0.2 U / width times a second (Strouhal 1878).
+    const singing = smoothstep(5, 17, wind) * (wind / 12) ** 2;
+    if (singing) { let x = random.state; for (let i = 0; i < BLOCK; i++) { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; whistling[i] = x / 2147483648; } random.state = x >>> 0 || 1; }
     for (const wire of this.wires) {
       wire.drift += (-0.8 * wire.drift + 0.1 * random.normal()) * dt * 8; wire.band.tune(clamp(0.2 * wind * Math.exp(wire.drift) / wire.width, 60, 4000), 26);
-      wire.band.add(left, right, noiseLeft, noiseLeft, this.gain('wind') * 0.05 * smoothstep(5, 17, wind) * (wind / 12) ** 2 * wire.band.wander(dt, 0.5, 0.35, 0.1));
+      wire.band.add(left, right, whistling, this.gain('wind') * 0.05 * singing * wire.band.wander(dt, 0.5, 0.35, 0.1));
     }
   }
   rain(left, right) {
@@ -466,12 +496,12 @@ export class SeaSoundDSP {
     }
     this.coast.forEach(({ ears: [panLeft, panRight], water, thump }, i) => {
       const level = Math.sqrt(sums[i].water);
-      thump.add(left, right, this.noise[0], this.noise[1], gain * 0.8 * sums[i].thump * thump.wander(dt, 0.15, 0.3, 0.25), panLeft, panRight);
+      thump.add(...this.bands, this.noise[0], this.noise[1], gain * 0.8 * sums[i].thump * thump.wander(dt, 0.15, 0.3, 0.25), panLeft, panRight);
       water.add(sand, left, right, gain * 0.33 * level * panLeft, gain * 0.33 * level * panRight, clamp(0.15 + 1.1 * Math.sqrt(level * 3)));
     });
   }
-  thunder(left, right) {
-    const { dt, noise: [noiseLeft, noiseRight] } = this, gain = this.gain('thunder');
+  thunder() {
+    const { dt, noise: [noiseLeft, noiseRight], bands: [left, right] } = this, gain = this.gain('thunder');
     this.storms = this.storms.filter(storm => storm.time < storm.parts.length * 0.05);
     for (const storm of this.storms) {
       const at = storm.time / 0.05, n = Math.floor(at), here = storm.parts[n], loud = here + ((storm.parts[n + 1] ?? 0) - here) * (at - n);
@@ -485,18 +515,23 @@ export class SeaSoundDSP {
   }
   renderBlock(left, right) {
     const { dt, now, from, target, noise: [noiseLeft, noiseRight], random } = this;
-    left.fill(0); right.fill(0);
+    left.fill(0); right.fill(0); for (const part of this.bands) part.fill(0);
     if (target && this.blend < 1) { this.blend = Math.min(1, this.blend + dt / this.glide); for (const name in target) now[name] = from[name] + (target[name] - from[name]) * this.blend; }
     let x = random.state;
-    for (let i = 0; i < BLOCK; i++) {
-      x ^= x << 13; x ^= x >>> 17; x ^= x << 5; noiseLeft[i] = x / 2147483648; x ^= x << 13; x ^= x >>> 17; x ^= x << 5; noiseRight[i] = x / 2147483648;
+    // Weaker by √2, as half the rate puts the same noise into half the spectrum.
+    for (let i = 0; i < HALF; i++) {
+      x ^= x << 13; x ^= x >>> 17; x ^= x << 5; noiseLeft[i] = x / 3037000500; x ^= x << 13; x ^= x >>> 17; x ^= x << 5; noiseRight[i] = x / 3037000500;
     }
     random.state = x >>> 0 || 1;
-    this.wanderLayers();
-    if (target) { this.hull(left, right); this.sail(left, right); this.creaks(left, right); this.wind(left, right); this.rain(left, right); this.surf(left, right); }
-    this.thunder(left, right); this.long = this.long.filter(voice => voice(left, right));
+    if (target) { this.hull(left, right); this.sail(); this.creaks(left, right); this.wind(left, right); this.rain(left, right); this.surf(left, right); }
+    this.thunder(); this.long = this.long.filter(voice => voice(left, right));
     const [thudLeft, thudRight] = this.planksAt ?? [1, 0.92]; this.planks.add(this.position, left, right, thudLeft, thudRight);
-    if (this.planks.quiet > 400) this.planksAt = undefined;
+    if (this.planks.quiet > RUNG_OUT) this.planksAt = undefined;
+    this.bands.forEach((band, ear) => {
+      const out = ear ? right : left; let before = this.bandsBefore[ear];
+      for (let i = 0; i < HALF; i++) { const x = band[i]; out[2 * i] += (before + x) / 2; out[2 * i + 1] += x; before = x; }
+      this.bandsBefore[ear] = before;
+    });
     const [ringLeft, ringRight] = this.ring;
     for (let i = 0; i < BLOCK; i++) { const p = (this.position + i) & MASK; left[i] += ringLeft[p]; right[i] += ringRight[p]; ringLeft[p] = 0; ringRight[p] = 0; }
     this.position = (this.position + BLOCK) & MASK;
@@ -514,7 +549,7 @@ export class SeaSoundDSP {
     for (let i = 0; i < BLOCK; i++) { left[i] *= ride; right[i] *= ride; peak = Math.max(peak, Math.abs(left[i]), Math.abs(right[i])); }
     // Turns everything down for a moment instead of clipping.
     const wanted = peak > 0.5 ? (0.5 + 0.38 * Math.tanh((peak - 0.5) / 0.38)) / peak : 1, last = this.limit; this.limit = wanted < last ? wanted : last + (wanted - last) * dt * 5;
-    for (let i = 0; i < BLOCK; i++) { const level = last + (this.limit - last) * Math.min(1, i / 32); left[i] = Math.tanh(left[i] * level); right[i] = Math.tanh(right[i] * level); }
+    for (let i = 0; i < BLOCK; i++) { const level = last + (this.limit - last) * Math.min(1, i / 32); left[i] = bend(left[i] * level); right[i] = bend(right[i] * level); }
   }
 }
 // The noise of broken water against the hull's speed: its power follows what
