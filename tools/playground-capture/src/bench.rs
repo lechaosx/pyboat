@@ -991,7 +991,8 @@ struct ScenarioBindings {
     scene_size: (u32, u32),
     surface_height: wgpu::TextureView,
     boats: Option<RefCell<Boats>>,
-    clouds: RefCell<CloudLayerPass>,
+    /// Shipped, then forced.
+    clouds: [RefCell<CloudLayerPass>; 2],
 }
 
 impl ScenarioBindings {
@@ -1019,7 +1020,7 @@ impl ScenarioBindings {
             scene_size: self.scene_size,
             surface_height: &self.surface_height,
             boats: self.boats.as_ref(),
-            clouds: Some(&self.clouds),
+            clouds: Some(&self.clouds[mode]),
         }
     }
 }
@@ -1245,11 +1246,14 @@ pub async fn run(options: &BenchOptions) -> Result<(), String> {
                     .create_view(&Default::default()),
                 uniforms: buffer,
                 boats: boats.map(RefCell::new),
-                clouds: RefCell::new(CloudLayerPass::new(
-                    &device,
-                    &scene_layout,
-                    &renderers[0].fields(baked_surface_sizes).scene_layout,
-                )),
+                clouds: [false, true].map(|evaluate_all_branches| {
+                    RefCell::new(CloudLayerPass::new(
+                        &device,
+                        &scene_layout,
+                        &renderers[0].fields(baked_surface_sizes).scene_layout,
+                        evaluate_all_branches,
+                    ))
+                }),
             })
         })
         .collect::<Result<Vec<_>, String>>()?;

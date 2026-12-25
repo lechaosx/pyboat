@@ -165,6 +165,15 @@
     "worldTimeSeconds": 70237
   },
   {
+    "id": "sea-fog",
+    "exercises": "Fog over open water in the game's default 15 m view: every octave of its pattern in every pixel",
+    "conditions": "depth=20.. sun=30.. fog=1.5.. rain=0 ice-area=0",
+    "seed": "0x5eed",
+    "cameraM": [-10500, -24500],
+    "viewHeightM": 15,
+    "worldTimeSeconds": 37
+  },
+  {
     "id": "twilight-sun-moon",
     "exercises": "Low Sun with the Moon up over an island: both direct sources lit, cloud shadows from both, long landform shadows",
     "conditions": "land=0.2..0.8 sun=2..8 moon=20.. moonlight=0.2..",

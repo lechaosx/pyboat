@@ -51,10 +51,22 @@ struct Simple {
 // simple_trial.rs.
 @group(0) @binding(3) var sight: texture_2d<f32>;
 
-// Rain hides everything below it alike. Compromise: it leaves the color of deep
-// water, where the light it sends back would be grey.
-fn through_rain(color: vec3<f32>) -> vec3<f32> {
-    return mix(simple.water[0].rgb, color, simple.rain_transmittance);
+// The share of contrast that fog leaves at 9 by 9 nodes from the view's top left
+// to its bottom right.
+@group(0) @binding(4) var fog: texture_2d<f32>;
+
+// Rain hides everything below it alike, and fog where it lies. Compromise: they
+// leave the color of deep water, where the light they send back would be grey
+// or white.
+fn through_air(color: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> {
+    let node = 8.0 * pixel * simple.pixel_m / simple.view_m;
+    let fog_visibility = textureSampleLevel(
+        fog,
+        linear_sampler,
+        (node + 0.5) / vec2<f32>(textureDimensions(fog)),
+        0.0,
+    ).r;
+    return mix(simple.water[0].rgb, color, simple.rain_transmittance * fog_visibility);
 }
 
 fn clip(position_m: vec2<f32>) -> vec4<f32> {
@@ -193,7 +205,10 @@ fn fragment_surface(surface: Surface) -> @location(0) vec4<f32> {
 
     let color = mix(water, simple.stop.rgb, visible * clamp(0.5 - depth_m / slope, 0.0, 1.0));
     let edge = line(abs(depth_m) / slope, 2.4 * simple.line_m);
-    return vec4<f32>(through_rain(mix(color, simple.stop_edge.rgb, visible * edge)), 1.0);
+    return vec4<f32>(
+        through_air(mix(color, simple.stop_edge.rgb, visible * edge), surface.position.xy),
+        1.0,
+    );
 }
 
 struct Shape {
@@ -219,5 +234,5 @@ fn fragment_shape(shape: Shape) -> @location(0) vec4<f32> {
     let nearest_m = vec2<f32>(clamp(shape.from_start_m.x, 0.0, shape.length_and_radius_m.x), 0.0);
     let outside_m = distance(shape.from_start_m, nearest_m) - shape.length_and_radius_m.y;
     let share = clamp(0.5 - outside_m / simple.pixel_m, 0.0, 1.0);
-    return vec4<f32>(through_rain(shape.color.rgb), 1.0) * shape.color.a * share;
+    return vec4<f32>(through_air(shape.color.rgb, shape.position.xy), 1.0) * shape.color.a * share;
 }

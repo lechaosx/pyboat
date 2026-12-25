@@ -105,6 +105,10 @@ mod boat_sprites;
 mod bright_trial;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 mod cloud_layer;
+#[cfg(any(target_arch = "wasm32", feature = "playground"))]
+mod fog;
+#[cfg(any(target_arch = "wasm32", feature = "playground"))]
+pub use fog::fog_reflectance;
 #[cfg(any(target_arch = "wasm32", feature = "playground", test))]
 mod lantern;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]

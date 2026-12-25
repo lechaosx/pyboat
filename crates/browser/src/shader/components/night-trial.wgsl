@@ -60,7 +60,9 @@ fn night_trial_grade(display_luminance: f32, luminance: f32, state: vec4<f32>) -
     let share = night_trial_share(state, 0.3, 400.0);
     let response = dot(eye_response(state.xy, eye_sigmas(state.xy), receptor_amplitudes(state)), vec2<f32>(1.0));
     let grey = daylight_inverse(min(response, daylight_response(DAYLIGHT_BACKGROUND_CD_M2)));
-    let lift = pow(1.0 + pow(NIGHT_TRIAL_GREY * SCENE_LUMINANCE_CD_M2 / grey, 3.0), 1.0 / 3.0);
+    // Fog brighter than that grey needs less light to be made out.
+    let shown = NIGHT_TRIAL_GREY / max(scene.fog_reflectance / 0.2, 1.0);
+    let lift = pow(1.0 + pow(shown * SCENE_LUMINANCE_CD_M2 / grey, 3.0), 1.0 / 3.0);
     let contrast = pow(clamp(display_luminance / grey, 1e-3, 1.0), share * (NIGHT_TRIAL_CONTRAST - 1.0));
     let blue = vec3<f32>(0.62, 0.97, 1.7);
     let tint = mix(vec3<f32>(1.0), blue / dot(blue, vec3<f32>(0.2126, 0.7152, 0.0722)),

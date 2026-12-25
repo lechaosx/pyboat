@@ -1101,7 +1101,7 @@ pub fn playground_scene_uniforms(
         world_size_m: [world_width_m, world_height_m],
         inverse_world_size_m: [world_width_m.recip(), world_height_m.recip()],
         css_view_height_px,
-        padding: 0,
+        fog_reflectance: 0.0,
         world_phases_and_pixel_footprint_m: [
             celestial.day_phase,
             celestial.season_phase,
@@ -1259,7 +1259,7 @@ struct SceneUniforms {
     world_size_m: [f32; 2],
     inverse_world_size_m: [f32; 2],
     css_view_height_px: f32,
-    padding: u32,
+    fog_reflectance: f32,
     world_phases_and_pixel_footprint_m: [f32; 4],
     pressure_noise_times: [[u32; 4]; 4],
     ocean_current_noise_time: [u32; 4],
@@ -2396,7 +2396,7 @@ impl Renderer {
             entries: &[],
         });
         let vision_state = vision.state_bind_group(&device, &uniform_buffer, &adapting_field.view);
-        let clouds = crate::CloudLayerPass::new(&device, &bind_group_layout, &scene_layout);
+        let clouds = crate::CloudLayerPass::new(&device, &bind_group_layout, &scene_layout, false);
         pipelines_built().await?;
 
         Ok(Self {
@@ -2709,7 +2709,12 @@ impl Renderer {
                     (world_geometry.height_m() as f32).recip(),
                 ],
                 css_view_height_px: self.canvas.client_height() as f32,
-                padding: 0,
+                fog_reflectance: crate::fog_reflectance(
+                    world_geometry,
+                    match_seed,
+                    canonical_camera_m,
+                    world_time_seconds,
+                ),
                 world_phases_and_pixel_footprint_m: [
                     celestial.day_phase,
                     celestial.season_phase,

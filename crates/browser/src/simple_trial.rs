@@ -31,6 +31,7 @@ use crate::{
     BoatScene, FOUNDERING_SECONDS, Flotsam,
     boat_asset::{BOAT_HULL_DRAFT_M, BOAT_SHEER_ABOVE_KEEL_M},
     exposure_target,
+    fog::fog_visibilities,
     lantern::lantern_intensity_cd,
     view_width_m,
     wake::{WakeBoat, WakeTracks, water_drift_m_s, water_motion},
@@ -153,6 +154,10 @@ impl Sight {
         (share - FAINTEST_SIGHT).max(0.0) / (1.0 - FAINTEST_SIGHT)
     }
 }
+
+/// Nodes along each side of the view between which the fog is interpolated.
+/// Keep synchronized with simple-trial.wgsl.
+const FOG_NODES: usize = 9;
 
 /// The share of the light from below that rain lets through, as `air_depths` in
 /// composition.wgsl works it out. Compromises: the rain at the view's centre
@@ -701,6 +706,7 @@ pub struct SimpleTrialPicture {
     uniforms: wgpu::Buffer,
     ground_texture: wgpu::Texture,
     sight_texture: wgpu::Texture,
+    fog_texture: wgpu::Texture,
     vertices: wgpu::Buffer,
     ground: Ground,
     /// How far the water has carried the grid. Only its motion shows, so it
@@ -751,6 +757,7 @@ impl SimpleTrialPicture {
                     count: None,
                 },
                 texture_entry(3),
+                texture_entry(4),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -822,6 +829,7 @@ impl SimpleTrialPicture {
         };
         let ground_texture = vertex_texture("Simple ground", wgpu::TextureFormat::R16Float);
         let sight_texture = vertex_texture("Simple sight", wgpu::TextureFormat::R8Unorm);
+        let fog_texture = vertex_texture("Simple fog", wgpu::TextureFormat::R8Unorm);
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Simple"),
             layout: &layout,
@@ -852,6 +860,12 @@ impl SimpleTrialPicture {
                         &sight_texture.create_view(&Default::default()),
                     ),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(
+                        &fog_texture.create_view(&Default::default()),
+                    ),
+                },
             ],
         });
         Self {
@@ -861,6 +875,7 @@ impl SimpleTrialPicture {
             uniforms,
             ground_texture,
             sight_texture,
+            fog_texture,
             vertices: vertex_buffer(device, 8192),
             ground: Ground::EMPTY,
             drift_m: [0.0; 2],
@@ -948,6 +963,18 @@ impl SimpleTrialPicture {
             })
             .collect();
         write_texels(queue, &self.sight_texture, self.ground.size, &seen);
+        let visible: Vec<u8> = fog_visibilities(
+            world_geometry,
+            match_seed,
+            camera_m,
+            view_m,
+            seconds,
+            FOG_NODES,
+        )
+        .into_iter()
+        .map(|share| (255.0 * share).round() as u8)
+        .collect();
+        write_texels(queue, &self.fog_texture, [FOG_NODES; 2], &visible);
         let sun_height = sky.sun_direction[2];
         let line_m = (1.3 * pixel_m).max(0.028);
         let mut sketch = Sketch {

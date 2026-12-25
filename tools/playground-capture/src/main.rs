@@ -155,7 +155,7 @@ struct SceneUniforms {
     world_size_m: [f32; 2],
     inverse_world_size_m: [f32; 2],
     css_view_height_px: f32,
-    padding: u32,
+    fog_reflectance: f32,
     world_phases_and_pixel_footprint_m: [f32; 4],
     pressure_noise_times: [[u32; 4]; 4],
     ocean_current_noise_time: [u32; 4],
@@ -2207,7 +2207,7 @@ fn print_help() {
            --bright-trial         draw as a page with the bright trial does; with --bench too\n\
            --boat-hull-only       draw only the boat's hull\n\
            --boat-unhidden        draw the boat in front of every surface\n\
-           --no-scud              leave the scud out of scene_production\n\n\
+           --no-scud              leave the scud and the fog out of scene_production\n\n\
          The PNG gets a JSON sidecar containing world inputs, derived conditions,\n\
          and image metrics.\n\n\
          playground-capture --find 'CONDITIONS' [--seed N] [--camera-x M] [--camera-y M]\n\
@@ -3228,7 +3228,12 @@ fn render_world(
             if renders_production(&options.diagnostic) && !options.no_scud {
                 kept.clouds
                     .get_or_insert_with(|| {
-                        browser::CloudLayerPass::new(device, scene_layout, &fields.scene_layout)
+                        browser::CloudLayerPass::new(
+                            device,
+                            scene_layout,
+                            &fields.scene_layout,
+                            false,
+                        )
                     })
                     .prepare(
                         queue,
@@ -3818,7 +3823,16 @@ fn scene_uniforms(
             options.world_height_m.recip(),
         ],
         css_view_height_px: options.height as f32,
-        padding: 0,
+        fog_reflectance: if renders_production(&options.diagnostic) && !options.no_scud {
+            browser::fog_reflectance(
+                world_geometry,
+                options.seed,
+                canonical_camera_m,
+                options.world_time_seconds,
+            )
+        } else {
+            0.0
+        },
         world_phases_and_pixel_footprint_m: [
             conditions.day_phase,
             conditions.season_phase,

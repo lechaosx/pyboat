@@ -240,11 +240,13 @@ fn scene_surface_light(
 fn fragment_illumination(input: VertexOutput) -> IlluminationFragment {
     let surface_input = place_production_surface(input);
     let atmosphere = initialize_production_weather();
-    return illumination_fragment(
+    var illumination = illumination_fragment(
         surface_input,
         atmosphere,
         periodic_noise_circle_position_from_canonical(surface_position_m),
     );
+    illumination.light.a += scene.fog_reflectance;
+    return illumination;
 }
 
 // Sets the per-pixel state that composing terrain at `input` reads, except for
