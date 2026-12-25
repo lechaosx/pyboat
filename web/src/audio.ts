@@ -6,13 +6,16 @@ import type { Grains, SoundState } from './audio-dsp.js';
 const storageKey = 'sound-settings';
 
 export function decodeSoundScene(data: Float32Array): SoundState {
-  const state: SoundState = { wind: data[0] ?? 0, waves: data[1] ?? 0, rain: data[2] ?? 0, water: data[3] ?? 0, boats: [], shores: [] };
+  const [wind = 0, waves = 0, rain = 0, water = 0, openWind = 0, leaves = 0, leavesPan = 0, crickets = 0, air = 0] = data;
+  const state: SoundState = { wind, waves, rain, water, openWind, leaves, leavesPan, crickets, air, boats: [], shores: [], gulls: [] };
   for (let i = 0; i < 4; i++) {
-    const start = 8 + i * 7;
+    const start = 9 + i * 7;
     if (data[start]) state.boats.push({ id: data[start]!, x: data[start + 1]!, y: data[start + 2]!, speed: data[start + 3]!, load: data[start + 4]!, heave: data[start + 5]!, water: data[start + 6]! });
-    const shore = 36 + i * 3;
+    const shore = 37 + i * 3;
     if (data[shore + 2]) state.shores.push({ x: data[shore]!, y: data[shore + 1]!, strength: data[shore + 2]! });
   }
+  // They follow the thunder and the impacts.
+  for (let i = 52 + 4 * (data[50] ?? 0) + 3 * (data[51] ?? 0); i < data.length; i += 3) state.gulls.push({ x: data[i]!, y: data[i + 1]!, height: data[i + 2]! });
   return state;
 }
 
@@ -98,7 +101,7 @@ export class SailingAudio {
     if (this.active === active) return;
     this.active = active; this.syncPlayback();
   }
-  /** Water, rain and surf. They wait until the game can be played, and the rest sounds without them. */
+  /** Water, rain, surf, leaves and gulls. They wait until the game can be played, and the rest sounds without them. */
   private async loadRecordings(context: AudioContext, processor: AudioWorkletNode): Promise<void> {
     this.loading = true;
     try {
@@ -117,7 +120,7 @@ export class SailingAudio {
       });
       // A browser that can't decode them now never will, so nothing below tries again.
       const decoded = await context.decodeAudioData(sound);
-      // Copied a little per frame: all 20 MB at once would hold up the picture.
+      // Copied a little per frame: all 28 MB at once would hold up the picture.
       const samples = new Float32Array(decoded.length), share = 1 << 18;
       for (let at = 0; at < samples.length; at += share) {
         await new Promise(requestAnimationFrame);
@@ -154,10 +157,10 @@ export class SailingAudio {
   }
   update(scene: Float32Array): void {
     const thunder = [];
-    let offset = 51;
-    for (let n = 0; n < (scene[49] ?? 0); n++, offset += 4) thunder.push({ x: scene[offset]!, y: scene[offset+1]!, strength: scene[offset+2]!, distance: scene[offset+3]! });
+    let offset = 52;
+    for (let n = 0; n < (scene[50] ?? 0); n++, offset += 4) thunder.push({ x: scene[offset]!, y: scene[offset+1]!, strength: scene[offset+2]!, distance: scene[offset+3]! });
     const impacts = [];
-    for (let n = 0; n < (scene[50] ?? 0); n++, offset += 3) impacts.push({ x: scene[offset]!, y: scene[offset+1]!, strength: scene[offset+2]! });
-    this.processor?.port.postMessage({ state: decodeSoundScene(scene), elapsedSeconds: this.elapsedSeconds, resetThunder: Boolean(scene[48]), thunder, impacts });
+    for (let n = 0; n < (scene[51] ?? 0); n++, offset += 3) impacts.push({ x: scene[offset]!, y: scene[offset+1]!, strength: scene[offset+2]! });
+    this.processor?.port.postMessage({ state: decodeSoundScene(scene), elapsedSeconds: this.elapsedSeconds, resetThunder: Boolean(scene[49]), thunder, impacts });
   }
 }

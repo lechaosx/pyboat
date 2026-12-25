@@ -137,7 +137,7 @@ pub struct BoatSprites {
     wake_tracks: crate::wake::WakeTracks,
     /// The cargo adrift that `prepare_shadows` draws among the boats.
     pub flotsam: Vec<Flotsam>,
-    gulls: crate::birds::Gulls,
+    pub(crate) gulls: crate::birds::Gulls,
     birds: crate::bird_sprites::BirdPass,
     prepared: Option<(Vec<Vertex>, Vec<SpriteBatch>)>,
     sprite_pipeline: wgpu::RenderPipeline,

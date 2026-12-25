@@ -33,7 +33,7 @@ mod tests {
             &[],
             None,
         );
-        assert_eq!(first[..48], second[..48]);
+        assert_eq!(first[..49], second[..49]);
         assert!(first.iter().all(|value| value.is_finite()));
     }
     #[test]
@@ -43,6 +43,25 @@ mod tests {
         assert_eq!(open_water(4.0, 1.0), 0.0);
         assert_eq!(open_water(-1.0, 0.0), 0.0);
         assert_eq!(open_water(4.0, 0.0), 1.0);
+    }
+    #[test]
+    fn overgrown_land_is_heard_from_its_side_and_fades_into_the_distance() {
+        let coast = |from_m: f32| move |at_m: Vec2| 0.2 * (at_m.x - from_m);
+        let (near, right) = overgrown(Vec2::ZERO, coast(5.0));
+        assert!(near > 0.4 && right > 0.6, "{near} and {right}");
+        let (far, _) = overgrown(Vec2::ZERO, coast(100.0));
+        assert!(far > 0.0 && far < 0.7 * near, "{far} and {near}");
+        // A sandbank carries nothing that rustles.
+        assert_eq!(overgrown(Vec2::ZERO, |_| 1.5).0, 0.0);
+    }
+    #[test]
+    fn crickets_sing_on_warm_calm_dry_nights_only() {
+        let night = singing_crickets(-0.3, 22.0, 2.0, 0.0);
+        assert_eq!(night, 1.0);
+        assert_eq!(singing_crickets(0.3, 22.0, 2.0, 0.0), 0.0);
+        assert_eq!(singing_crickets(-0.3, 8.0, 2.0, 0.0), 0.0);
+        assert_eq!(singing_crickets(-0.3, 22.0, 12.0, 0.0), 0.0);
+        assert_eq!(singing_crickets(-0.3, 22.0, 2.0, 5.0), 0.0);
     }
     #[test]
     fn a_listener_hears_a_flash_once_when_its_thunder_arrives() {
@@ -91,7 +110,7 @@ mod tests {
                     &[],
                     boat,
                 );
-                for thunder in scene[51..].chunks(4).take(scene[49] as usize) {
+                for thunder in scene[52..].chunks(4).take(scene[50] as usize) {
                     if thunder[3] == distance_m {
                         heard.push(time);
                     }
@@ -143,10 +162,10 @@ mod tests {
         let resumed = sample(arrival + 0.1, 0.2, true);
         assert_eq!(
             resumed.len(),
-            51,
+            52,
             "realtime resume must not replay an arrival from accelerated playback"
         );
-        assert_eq!(resumed[48], 1.0, "resume cancels already-playing channels");
+        assert_eq!(resumed[49], 1.0, "resume cancels already-playing channels");
     }
     #[test]
     fn shore_crossings_are_found_from_either_side_and_absent_in_open_water() {
@@ -180,14 +199,14 @@ mod tests {
                 None,
             )
         };
-        assert_eq!(sample(100, 1, &[])[50], 0.0);
-        assert_eq!(sample(102, 1, &[impact.clone(), impact.clone()])[50], 1.0);
-        assert_eq!(sample(103, 1, std::slice::from_ref(&impact))[50], 0.0);
-        assert_eq!(sample(100, 1, std::slice::from_ref(&impact))[50], 0.0);
-        assert_eq!(sample(105, 1, std::slice::from_ref(&impact))[50], 0.0);
-        assert_eq!(sample(104, 2, std::slice::from_ref(&impact))[50], 0.0);
-        assert_eq!(sample(90, 2, &[])[50], 0.0);
-        assert_eq!(sample(140, 2, &[impact])[50], 0.0);
+        assert_eq!(sample(100, 1, &[])[51], 0.0);
+        assert_eq!(sample(102, 1, &[impact.clone(), impact.clone()])[51], 1.0);
+        assert_eq!(sample(103, 1, std::slice::from_ref(&impact))[51], 0.0);
+        assert_eq!(sample(100, 1, std::slice::from_ref(&impact))[51], 0.0);
+        assert_eq!(sample(105, 1, std::slice::from_ref(&impact))[51], 0.0);
+        assert_eq!(sample(104, 2, std::slice::from_ref(&impact))[51], 0.0);
+        assert_eq!(sample(90, 2, &[])[51], 0.0);
+        assert_eq!(sample(140, 2, &[impact])[51], 0.0);
     }
 
     #[test]
@@ -240,7 +259,7 @@ mod tests {
                 &[],
                 std::slice::from_ref(&impact),
                 None,
-            )[50],
+            )[51],
             1.0
         );
         assert_eq!(
@@ -256,7 +275,7 @@ mod tests {
                 &[],
                 &[impact],
                 None,
-            )[50],
+            )[51],
             0.0
         );
     }
@@ -314,7 +333,7 @@ mod tests {
             &[impact],
             None,
         );
-        assert_eq!(next[50], 1.0);
+        assert_eq!(next[51], 1.0);
         assert_eq!(next[next.len() - 3], 3.0);
     }
 }
@@ -324,9 +343,12 @@ use game::{
 };
 use simulation::{BoatMotion, WorldGeometry};
 
+fn between(from: f32, to: f32, value: f32) -> f32 {
+    let t = ((value - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
 fn liquid_rain(rate: f32, temperature: f32) -> f32 {
-    let t = ((temperature + 1.0) / 3.0).clamp(0.0, 1.0);
-    rate * t * t * (3.0 - 2.0 * t)
+    rate * between(-1.0, 2.0, temperature)
 }
 fn open_water(depth: f32, ice: f32) -> f32 {
     if depth > 0.0 {
@@ -372,6 +394,31 @@ fn find_shores(center: Vec2, height: f32, elevation: impl Fn(Vec2) -> f32) -> Ve
     shores
 }
 
+/// How much overgrown land lies about, from 0 to 1 all around, and how far to the
+/// left (-1) or right (1) its middle is. Compromise: only the shader knows where
+/// trees and scrub stand, so all land above the beaches counts.
+fn overgrown(center: Vec2, elevation: impl Fn(Vec2) -> f32) -> (f32, f32) {
+    let (mut sum, mut right) = (0.0, 0.0);
+    // Each ring sounds alike: its area grows as much as its sound weakens.
+    for distance in [12.0, 35.0, 85.0, 180.0] {
+        for ray in 0..8 {
+            let direction = Vec2::from_angle(ray as f32 * std::f32::consts::FRAC_PI_4);
+            let grown = between(2.0, 5.0, elevation(center + direction * distance));
+            sum += grown;
+            right += grown * direction.x;
+        }
+    }
+    ((sum / 32.0).sqrt(), right / f32::max(sum, 1e-6))
+}
+
+/// How many of the crickets ashore sing: on warm, dry nights without much wind.
+fn singing_crickets(sun_height: f32, air_c: f32, wind_m_s: f32, rain_mm_h: f32) -> f32 {
+    (1.0 - between(-0.09, 0.02, sun_height))
+        * between(11.0, 17.0, air_c)
+        * (1.0 - between(4.0, 10.0, wind_m_s))
+        * (1.0 - between(0.2, 2.0, rain_mm_h))
+}
+
 struct ShoreCache {
     geometry: WorldGeometry,
     seed: u64,
@@ -379,6 +426,7 @@ struct ShoreCache {
     world_seconds: f64,
     refreshed_at_seconds: f64,
     shores: Vec<(Vec2, f32)>,
+    leaves: (f32, f32),
 }
 #[derive(Default)]
 pub(crate) struct SoundSampler {
@@ -397,9 +445,10 @@ pub(crate) struct SoundSampler {
 }
 
 impl SoundSampler {
-    // Packed presentation boundary: 8 environment values, four 7-value boats,
+    // Packed presentation boundary: 9 environment values, four 7-value boats,
     // then four 3-value shores, a reset flag, thunder/impact counts,
     // 4-value thunder arrivals and 3-value impacts. Positions are listener-relative.
+    // The page's `BrowserGame::sound_scene` adds the gulls.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn sample(
         &mut self,
@@ -430,22 +479,20 @@ impl SoundSampler {
                 motion.velocity_m_s
             });
         let apparent = environment.environment.true_wind_velocity_m_s - velocity;
-        let mut result = vec![0.0; 48];
-        result[..8].copy_from_slice(&[
+        let mut result = vec![0.0; 49];
+        let rain_mm_h = liquid_rain(
+            rain_rate_mm_h(weather.rain_intensity),
+            weather.surface_air_temperature_c,
+        );
+        result[..5].copy_from_slice(&[
             apparent.length() as f32,
             environment.ocean.significant_wave_height_m,
-            liquid_rain(
-                rain_rate_mm_h(weather.rain_intensity),
-                weather.surface_air_temperature_c,
-            ),
+            rain_mm_h,
             open_water(
                 environment.environment.water_depth_m as f32,
                 environment.surface_climate.polar_ice_closure,
             ),
-            weather.instability,
-            weather.wind_velocity_m_s.x,
-            weather.wind_velocity_m_s.y,
-            weather.rain_intensity,
+            weather.wind_velocity_m_s.length(),
         ]);
         for (index, (id, motion)) in boats.iter().take(4).enumerate() {
             let displacement =
@@ -474,7 +521,7 @@ impl SoundSampler {
             );
             let speed =
                 (motion.velocity_m_s - local.environment.true_water_velocity_m_s).length() as f32;
-            let start = 8 + index * 7;
+            let start = 9 + index * 7;
             result[start..start + 7].copy_from_slice(&[
                 *id as f32,
                 displacement[0] as f32,
@@ -524,6 +571,11 @@ impl SoundSampler {
                     (shore, strength)
                 })
                 .collect();
+            let (land, right) = overgrown(center, |position| {
+                procedural_terrain_elevation_m(geometry, seed, position)
+            });
+            // As the ground's scrub does, leaves give way to tundra.
+            let grows = between(-5.0, 5.0, environment.climate.annual_mean_air_temperature_c);
             self.shore_cache = Some(ShoreCache {
                 geometry,
                 seed,
@@ -531,13 +583,30 @@ impl SoundSampler {
                 world_seconds: seconds,
                 refreshed_at_seconds: now_seconds,
                 shores,
+                leaves: (land * grows, right),
             });
         }
         if let Some(cached) = &self.shore_cache {
+            let (leaves, right) = cached.leaves;
+            let (sun, _) = game::celestial_directions_at_height(
+                geometry,
+                game::celestial_orbit(environment.celestial),
+                environment.celestial,
+                0.0,
+            );
+            let air_c = weather.surface_air_temperature_c;
+            let crickets = leaves
+                * singing_crickets(
+                    sun[2],
+                    air_c,
+                    environment.environment.true_wind_velocity_m_s.length() as f32,
+                    rain_mm_h,
+                );
+            result[5..9].copy_from_slice(&[leaves, right, crickets, air_c]);
             for (index, (shore, strength)) in cached.shores.iter().enumerate() {
                 let delta =
                     geometry.minimum_image_displacement_m((shore.as_dvec2() - listener).into());
-                result[36 + index * 3..39 + index * 3].copy_from_slice(&[
+                result[37 + index * 3..40 + index * 3].copy_from_slice(&[
                     delta[0] as f32,
                     delta[1] as f32,
                     *strength,
@@ -614,7 +683,7 @@ impl SoundSampler {
             if delta[0].hypot(delta[1]) > protocol::IMPACT_HEARING_RADIUS_M {
                 continue;
             }
-            result[50] += 1.0;
+            result[51] += 1.0;
             result.extend([
                 delta[0] as f32,
                 delta[1] as f32,

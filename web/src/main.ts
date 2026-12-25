@@ -864,7 +864,8 @@ try {
       throwButton.classList.toggle("held", throws);
       hintSteering(inputEnabled(), [worldX, worldY, forward, turn].some(Boolean));
       // The run, unlike the match, waits while the menu is open.
-      game.frame(elapsedSeconds, currentState === "salvaging" && Boolean(menuButton.hidden));
+      const salvageWaits = currentState === "salvaging" && Boolean(menuButton.hidden);
+      game.frame(elapsedSeconds, salvageWaits);
       updateSession();
       if (currentState === "salvaging") showRun(game.salvage_state()!);
       if (currentState in troubles && timeMs >= retryAtMs) reconnect();
@@ -874,7 +875,7 @@ try {
       const connected = ["ready", "crowded", "playing", "dead", "joining", "leaving", "salvaging", "salvaged"].includes(currentState);
       if (sailWhenReady && document.hasFocus() && (currentState === "ready" || currentState === "dead") && !editingName()) submit();
       audio.setActive(connected);
-      if (audio.due(timeMs)) audio.update(game.sound_scene(timeMs / 1000, audio.playbackEpoch));
+      if (audio.due(timeMs)) audio.update(game.sound_scene(timeMs / 1000, audio.playbackEpoch, salvageWaits));
       if (timeMs >= nextRosterMs) { updatePlayers(); nextRosterMs = timeMs + 250; }
       if (!settings.hidden) {
         graphicsDrawn.textContent = game.drawn_resolution().join(" × ");
