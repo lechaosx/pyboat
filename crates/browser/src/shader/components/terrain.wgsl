@@ -1662,6 +1662,13 @@ fn immersed_ground_response(
     );
 }
 
+// The direction of the sky that water of slope `gradient` mirrors toward
+// `view`, at the horizon where it mirrors other water.
+fn mirrored_sky_direction(view: vec3<f32>, gradient: vec2<f32>) -> vec3<f32> {
+    let mirrored = reflect(-view, normalize(vec3<f32>(-gradient, 1.0)));
+    return normalize(vec3<f32>(mirrored.xy, max(mirrored.z, 0.0)));
+}
+
 // How water returns each light toward `view`: its body's `body`, which
 // `water_body_response` gives for the resolved surface's Fresnel
 // transmittance toward the view, and its surface, which mirrors the sky and
@@ -1676,8 +1683,10 @@ fn immersed_ground_response(
 // takes the clear sky's shape for a light at the horizon; the multiply
 // scattered light keeps a broad glow toward the set light that its isotropic
 // stand-in loses, so water brightens against land where the directly lit
-// glow gives way to it; the unresolved slopes neither blur the reflected
-// sky nor spread its Fresnel reflectance; and the waves shadow and mask each
+// glow gives way to it; the waves tilt each light's clear sky further than
+// they lean, up to twice as far for a light at the horizon; the unresolved
+// slopes neither blur the reflected sky nor spread its Fresnel reflectance;
+// and the waves shadow and mask each
 // beam's glint but not the reflected sky. In grazing views nearer waves block
 // part of the reflected low sky, and the blocked rays see those waves rather
 // than darkness, so the glint's shadowing factor would darken it wrongly; the
@@ -1694,8 +1703,7 @@ fn water_surface_response(
 ) -> SurfaceLightResponse {
     let normal = normalize(vec3<f32>(-surface.detail_gradient, 1.0));
     let surface_reflectance = water_fresnel_reflectance(dot(view, normal));
-    let mirrored = reflect(-view, normal);
-    let sky_direction = normalize(vec3<f32>(mirrored.xy, max(mirrored.z, 0.0)));
+    let sky_direction = mirrored_sky_direction(view, surface.detail_gradient);
     var clear_sky = 1.0;
     for (var source_index = 0u; source_index < 2u; source_index++) {
         let direction = celestial_source_light(direct_light, source_index).direction;
@@ -1705,11 +1713,21 @@ fn water_surface_response(
             vec3<f32>(direction.xy / horizontal, 0.0),
             horizontal > 0.0,
         );
+        let light = select(shaping_direction, direction, direction.z > 0.0);
+        // Drone film of deep water from straight above (the WhaleDrone
+        // dataset, Los Cabos, January 2026) varies in brightness by 2-4%
+        // between waves 2-6 m long under a Sun below 25°, where their leaning
+        // alone gives about 1% here, and by 0.5-2% in a clear sky under a
+        // higher one, as here. The extra tilt makes up for what hides more of
+        // the mirrored sky here: clear ocean water's own blue light, and the
+        // haze below the camera. Under a high light it would turn the waves'
+        // view past the glow around the light.
+        let tilt = 1.0 + dot(light.xy, light.xy);
         clear_sky += ambient_light.clear_sky_source_shares[source_index]
             * directly_lit_twilight_share(direction.z)
             * (clear_sky_radiance_factor(
-                sky_direction,
-                select(shaping_direction, direction, direction.z > 0.0),
+                mirrored_sky_direction(view, tilt * surface.detail_gradient),
+                light,
             ) - 1.0);
     }
     // Moon and Spencer's (1942) overcast sky, of radiance in proportion to
