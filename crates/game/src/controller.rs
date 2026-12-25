@@ -169,7 +169,8 @@ pub struct Orders {
     pub sails: [DriveTrim; 4],
     pub motor: Option<f64>,
     pub sheet_only: bool,
-    pub rudder: f64,
+    /// `None` lets go of the tiller.
+    pub rudder: Option<f64>,
 }
 
 impl Orders {
@@ -323,11 +324,18 @@ impl Controller {
         } else {
             drive_motor
         };
+        // A loose sail that the wind presses against a shroud goes on driving the boat. The
+        // crew then lets go of the tiller too, and the boat rounds up until the sail flies.
+        // Between quick taps of the tiller the boom doesn't get that far, so the rudder still
+        // ends each turn. The boom rests within a degree or so of its stop.
+        let still_driven = settings.drive == Drive::Simple
+            && sheet_only
+            && motion.sail_angle_rad.abs() > p.max_sail_angle_rad - 0.02;
         Orders {
             sails,
             motor,
             sheet_only,
-            rudder: settings.helm.target(p, motion, env, intent.turn),
+            rudder: (!still_driven).then(|| settings.helm.target(p, motion, env, intent.turn)),
         }
     }
 

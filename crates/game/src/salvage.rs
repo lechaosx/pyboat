@@ -1453,8 +1453,9 @@ impl Run {
 
     /// What the sailor does. Without an order the sheet runs out and the sail
     /// flies, so that the boat stops and stands up. Compromise: this departs from
-    /// a match, where the sailor then holds the sail amidships, which would push
-    /// a boat that can lean over the hardest.
+    /// a match, where with the wind from behind the sailor holds the sail amidships,
+    /// which would push a boat that can lean over the hardest. A crew at the oars
+    /// holds the rudder amidships to row straight ahead.
     fn targets(&self, boat: usize, motion: BoatMotion, intent: MotionIntent) -> SurfaceTargets {
         let parameters = self.simulation.parameters(boat);
         let targets = sailor_targets(parameters, motion, self.boats[boat].environment, intent);
@@ -1464,7 +1465,11 @@ impl Run {
                     .max_sail_angle_rad
                     .copysign(motion.sail_angle_rad),
                 sail_target_angle_rad: None,
-                ..targets
+                rudder_target_angle_rad: if self.boats[boat].at_oars {
+                    Some(0.0)
+                } else {
+                    targets.rudder_target_angle_rad
+                },
             }
         } else {
             targets
@@ -1973,6 +1978,58 @@ mod tests {
         lie_still(&mut run, 20);
 
         assert!(!run.lost());
+    }
+
+    /// Full speed so many degrees off the wind.
+    fn under_way(start: Start, crates: usize, degrees: f64) -> (Run, usize) {
+        let (mut run, boat) = stowed(start, crates);
+        for _ in 0..12 * TICKS_PER_SECOND {
+            let motion = run.motion(boat);
+            let wind_m_s = run.environment(boat, motion).true_wind_velocity_m_s;
+            let course_rad = (-wind_m_s).to_angle() - degrees.to_radians();
+            run.step(Orders {
+                intent: MotionIntent {
+                    forward: 1.0,
+                    turn: (3.0 * Rotation::new(course_rad - motion.angle_rad).angle())
+                        .clamp(-1.0, 1.0),
+                },
+                ..Orders::default()
+            });
+        }
+        (run, boat)
+    }
+
+    #[test]
+    fn a_laden_boat_let_go_on_a_run_stands_up() {
+        for start in [23, 38] {
+            let (mut run, boat) = under_way(STARTS[start], 5, 160.0);
+            let mut furthest = 0.0_f64;
+            for _ in 0..30 * TICKS_PER_SECOND {
+                run.step(Orders::default());
+                furthest = furthest.max(run.boats[boat].heel.abs());
+            }
+            assert!(furthest < 0.2, "it leans {furthest} from start {start}");
+        }
+    }
+
+    #[test]
+    fn oars_alone_keep_a_boat_about_on_its_course() {
+        for start in [3, 13, 30] {
+            let (mut run, boat) = under_way(STARTS[start], 0, 140.0);
+            let from_rad = run.motion(boat).angle_rad;
+            for _ in 0..15 * TICKS_PER_SECOND {
+                run.step(Orders {
+                    oars: true,
+                    ..Orders::default()
+                });
+            }
+            let turned = Rotation::new(run.motion(boat).angle_rad - from_rad).angle();
+            let turned = turned.to_degrees().abs();
+            assert!(
+                turned < 35.0,
+                "it turns {turned} degrees from start {start}"
+            );
+        }
     }
 
     #[test]

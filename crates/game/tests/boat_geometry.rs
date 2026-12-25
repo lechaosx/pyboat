@@ -41,7 +41,7 @@ fn centering_a_small_rudder_error_dissipates_energy_without_fluid_loads() {
             simulation::SurfaceTargets {
                 sail_target_angle_rad: Some(0.0),
                 sheet_target_angle_rad: 0.0,
-                rudder_target_angle_rad: 0.0,
+                rudder_target_angle_rad: Some(0.0),
             },
         );
         let current_energy = energy(&simulation);
@@ -188,7 +188,7 @@ fn the_sailor_holds_the_boom_clear_of_the_shrouds_at_full_travel() {
                 simulation::SurfaceTargets {
                     sail_target_angle_rad: Some(side * parameters.max_sail_angle_rad),
                     sheet_target_angle_rad: side * parameters.max_sail_angle_rad,
-                    rudder_target_angle_rad: 0.0,
+                    rudder_target_angle_rad: Some(0.0),
                 },
             );
             maximum_angle = maximum_angle.max(boat.motion().sail_angle_rad.abs());
