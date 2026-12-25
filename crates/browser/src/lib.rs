@@ -106,6 +106,10 @@ mod bright_trial;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 mod cloud_layer;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
+mod fish;
+#[cfg(any(target_arch = "wasm32", feature = "playground"))]
+mod fish_pass;
+#[cfg(any(target_arch = "wasm32", feature = "playground"))]
 mod fog;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 pub use fog::fog_reflectance;

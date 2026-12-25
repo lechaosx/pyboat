@@ -386,7 +386,7 @@ export class BoatPass {
     this.bounds = device.createBuffer({ size: 32, usage: 0x40 | 0x08 });
     this.compositeLayout = device.createBindGroupLayout({ entries: boatPictureEntries });
     this.compositeShader = device.createShaderModule({ code: playground_boat_composite_shader_source() });
-    this.shadowFrame = device.createBuffer({ size: 192, usage: 0x40 | 0x08 });
+    this.shadowFrame = device.createBuffer({ size: 208, usage: 0x40 | 0x08 });
     this.shadowProjections = device.createBuffer({ size: (2 + 6) * 256, usage: 0x40 | 0x08 });
     const [texels, sourceBytes, cellBytes] = playground_lantern_layout();
     this.lanternTexels = texels!;
@@ -502,7 +502,7 @@ export class BoatPass {
   shadowEntries(): GPUBindGroupEntry[] {
     return [...this.shadowMapEntries(), ...this.coverageEntries(),
       { binding: 16, resource: this.coverageSmearSampler }, ...this.lanternEntries(),
-      { binding: 31, resource: this.wakeField.createView() }, { binding: 32, resource: this.wakeSampler }];
+      { binding: 31, resource: this.wakeField.createView({ dimension: "2d-array" }) }, { binding: 32, resource: this.wakeSampler }];
   }
   // The Sun's coverage map, and the bind group the pass writing each of its levels reads.
   private createCoverage(occupied: boolean): { texture: GPUTexture; inputs: GPUBindGroup[] } {

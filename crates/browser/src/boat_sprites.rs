@@ -129,6 +129,9 @@ impl SpriteBatch {
 /// Compromise: a view that shrinks below this, as at the end of a long pan,
 /// starts its gulls inside itself, where they appear about ten pixels wide.
 const GULL_VIEW_M: f32 = 150.0;
+/// In views taller than this a fish is a few pixels, and many schools would be
+/// near.
+const FISH_VIEW_M: f32 = 80.0;
 
 /// Hulls, rigging, sails and windsocks, drawn at output resolution with the
 /// scene's first bind group.
@@ -139,6 +142,7 @@ pub struct BoatSprites {
     pub flotsam: Vec<Flotsam>,
     pub(crate) gulls: crate::birds::Gulls,
     birds: crate::bird_sprites::BirdPass,
+    schools: crate::fish::Schools,
     prepared: Option<(Vec<Vertex>, Vec<SpriteBatch>)>,
     sprite_pipeline: wgpu::RenderPipeline,
     sail_depth_pipeline: wgpu::RenderPipeline,
@@ -475,6 +479,7 @@ impl BoatSprites {
         );
         Ok(Self {
             gulls: Default::default(),
+            schools: Default::default(),
             birds,
             shadows: crate::boat_shadows::BoatShadowMaps::new(device),
             wake_tracks: Default::default(),
@@ -603,7 +608,6 @@ impl BoatSprites {
             ],
             scene_footprint_m,
         );
-        frame.wake = wake.mapping;
         let view_m = Vector::new(
             crate::view_width_m(output_size.0 as f32 / output_size.1 as f32, view_height_m),
             view_height_m,
@@ -634,8 +638,53 @@ impl BoatSprites {
         if self.birds.vertices().1 > 0 {
             frame.cover_birds(directions.0, view_m);
         }
-        let wake_resized = self.shadows.wake.encode(device, queue, encoder, &wake);
-        let resized = self.shadows.update(device, queue, &frame) || wake_resized;
+        let hulls: Vec<_> = scenes
+            .iter()
+            .map(|scene| {
+                let from_view = |at_m: Vector| {
+                    let offset = (at_m - camera_m).as_dvec2().to_array();
+                    Vector::from(
+                        world_geometry
+                            .minimum_image_displacement_m(offset)
+                            .map(|m| m as f32),
+                    )
+                };
+                crate::fish::Hull {
+                    bow_m: from_view(scene.hull_m[0]),
+                    stern_m: from_view(0.5 * (scene.hull_m[7] + scene.hull_m[8])),
+                    velocity_m_s: scene.velocity_m_s,
+                }
+            })
+            .collect();
+        let fish = if view_height_m < FISH_VIEW_M {
+            self.schools.update(
+                world_geometry,
+                match_seed,
+                time_seconds,
+                camera_m,
+                view_m,
+                &hulls,
+            )
+        } else {
+            Vec::new()
+        };
+        let shadows = &mut self.shadows;
+        let (fish_mapping, fish_resized) = shadows.fish.encode(
+            device,
+            queue,
+            encoder,
+            &mut shadows.wake,
+            &fish,
+            view_m,
+            scene_footprint_m,
+        );
+        frame.fish = fish_mapping;
+        let wake_resized = shadows.wake.encode(device, queue, encoder, &wake);
+        if wake.mapping[2] != 0.0 {
+            let corner_m = [wake.mapping[0], wake.mapping[1]];
+            frame.wake = shadows.wake.mapping(corner_m, 2.0 * scene_footprint_m);
+        }
+        let resized = shadows.update(device, queue, &frame) || wake_resized || fish_resized;
         self.upload_geometry(device, queue, &vertices, &batches);
         self.shadows.encode(
             encoder,

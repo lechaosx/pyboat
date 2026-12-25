@@ -497,7 +497,7 @@ const sceneLayout = device.createBindGroupLayout({ entries: [
   { binding: 21, visibility: 2, texture: {} },
   { binding: 22, visibility: 2, sampler: {} },
   { binding: 30, visibility: 2, buffer: { type: "read-only-storage" } },
-  { binding: 31, visibility: 2, texture: {} },
+  arrayTexture(31, "float"),
   { binding: 32, visibility: 2, sampler: {} },
   arrayTexture(33, "uint"),
 ] });

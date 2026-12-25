@@ -36,6 +36,9 @@ pub struct BoatShadowUniforms {
     pub wake: [f32; 4],
     /// The Sun's direction while the coverage map holds birds, else zero.
     pub bird_sun: [f32; 4],
+    /// The fish layer's corner from the view centre and its inverse width and
+    /// height in metres; zero while it holds no fish.
+    pub fish: [f32; 4],
 }
 
 impl BoatShadowUniforms {
@@ -197,6 +200,7 @@ pub struct BoatShadowMaps {
     bird_input: wgpu::BindGroup,
     lanterns: crate::lantern_maps::LanternMaps,
     pub(crate) wake: crate::wake_field::WakeField,
+    pub(crate) fish: crate::fish_pass::FishPass,
 }
 
 // The Sun's coverage map: the whole mip chain, each level as a render target,
@@ -513,6 +517,7 @@ impl BoatShadowMaps {
             bird_input,
             lanterns: crate::lantern_maps::LanternMaps::new(device, &input_layout),
             wake: crate::wake_field::WakeField::new(device),
+            fish: crate::fish_pass::FishPass::new(device),
         }
     }
 

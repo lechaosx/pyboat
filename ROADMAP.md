@@ -59,7 +59,7 @@ Only the owner drops or reorders wanted items.
 
 ### Life, air and sky
 
-- **Fish, and birds that move in swarms.** Only visual, near the view. A few
+- **Birds that move in swarms.** Only visual, near the view. A few
   gulls already fly along coasts, each on its own.
 - **Clouds seen from above.** Every cloud lies at its real height, and those
   below the camera are drawn. In play the camera is 1 km up, so the higher ones
