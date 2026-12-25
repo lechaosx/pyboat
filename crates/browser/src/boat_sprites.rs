@@ -17,8 +17,10 @@ use crate::boat_asset::{
 
 use crate::{
     BOAT_IMAGES, BoatScene, BoatSpriteVertex, ClothPose, FOUNDERING_SECONDS, Flotsam,
-    boat_asset::drawn_hull_pose, cargo_mesh::cargo_mesh, drawn_boat_pose, hull_sprite_mesh,
-    sprite_mip_chain, tilted_by_deck, windsock_mesh_with_cloth,
+    boat_asset::drawn_hull_pose,
+    cargo_mesh::{cargo_mesh, oar_mesh},
+    drawn_boat_pose, hull_sprite_mesh, sprite_mip_chain, tilted_by_deck, trader_mesh,
+    windsock_mesh_with_cloth,
 };
 
 /// The scene pass's second target: the height above mean sea level of the
@@ -64,8 +66,8 @@ const FOUNDERING_TRIM: f32 = 0.35;
 // clear shallows would keep showing it.
 const FOUNDERING_FADE_START: f32 = 0.7;
 pub(crate) const AFLOAT: [f32; 2] = [1.0, 2.0];
-/// The dark timber of the rigging image.
-const WATER_UV: [f32; 2] = [298.0 / 1024.0, 589.0 / 1536.0];
+/// Tells the shader that a surface is water in a boat.
+const BILGE_SHADE: f32 = 1.75;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -1317,15 +1319,30 @@ pub(crate) fn sprite_vertices(
         let stern_m = (scene.hull_m[7] + scene.hull_m[8]) * 0.5;
         let center_m = (scene.hull_m[0] + stern_m) * 0.5;
         let forward = scene.hull_m[0] - stern_m;
-        let mut pose = drawn_boat_pose(
-            world_geometry,
-            match_seed,
-            time_seconds,
-            center_m,
-            f64::from(forward.y.atan2(forward.x)),
-            scene.sea.as_ref(),
-            scene_footprint_m,
-        );
+        let heading_rad = f64::from(forward.y.atan2(forward.x));
+        let mut pose = if scene.trader {
+            drawn_hull_pose(
+                world_geometry,
+                match_seed,
+                time_seconds,
+                center_m,
+                Waterplane::of_hull(scene.hull, heading_rad),
+                scene.sea.as_ref(),
+                scene_footprint_m,
+                trader_mesh::DRAFT_M,
+                trader_mesh::SHEER_ABOVE_KEEL_M,
+            )
+        } else {
+            drawn_boat_pose(
+                world_geometry,
+                match_seed,
+                time_seconds,
+                center_m,
+                heading_rad,
+                scene.sea.as_ref(),
+                scene_footprint_m,
+            )
+        };
         let waterline_m = pose.sheer_m - (BOAT_SHEER_ABOVE_KEEL_M - BOAT_HULL_DRAFT_M);
         pose.sheer_m -= scene.sinkage_m;
         pose.deck_slope -= scene.heel * forward.normalize().perp();
@@ -1356,7 +1373,12 @@ pub(crate) fn sprite_vertices(
             .windsock
             .map(|sock| windsock_mesh_with_cloth(sock, time_seconds, cloth))
             .unwrap_or_default();
-        let hull = hull_sprite_mesh(scene);
+        let hull = if scene.trader {
+            aboard(trader_mesh::trader_mesh(), center_m, forward.normalize())
+        } else {
+            hull_sprite_mesh(scene)
+        };
+        let oars = oars_mesh(scene, center_m, forward.normalize());
         let stowed = stowed_mesh(scene, center_m, forward.normalize());
         let line = line_mesh(
             scene,
@@ -1365,15 +1387,22 @@ pub(crate) fn sprite_vertices(
             time_seconds,
             view_height_m / output_size.1 as f32,
         );
-        let (mesh, rigging, _) = indexed_boat_mesh(
-            scene,
-            time_seconds,
-            view_height_m / output_size.1 as f32,
-            cloth,
-        );
+        let (mesh, rigging, _) = if scene.trader {
+            Default::default()
+        } else {
+            indexed_boat_mesh(
+                scene,
+                time_seconds,
+                view_height_m / output_size.1 as f32,
+                cloth,
+            )
+        };
         let rigging = hull.len() + rigging.start..hull.len() + rigging.end;
         let mut fixture = Vec::new();
-        if let Some(lights) = lights.as_deref_mut().filter(|_| !scene.wreck) {
+        if let Some(lights) = lights
+            .as_deref_mut()
+            .filter(|_| !scene.wreck && !scene.trader)
+        {
             let conditions =
                 game::world_celestial_conditions(world_geometry, time_seconds, center_m);
             let directions = game::celestial_directions_at_height(
@@ -1414,12 +1443,14 @@ pub(crate) fn sprite_vertices(
                 });
             }
         }
-        let line_start = hull.len() + mesh.len() + sock.len() + fixture.len() + stowed.len();
+        let line_start =
+            hull.len() + mesh.len() + sock.len() + fixture.len() + oars.len() + stowed.len();
         for (local_index, sprite) in hull
             .into_iter()
             .chain(mesh)
             .chain(sock)
             .chain(fixture)
+            .chain(oars)
             .chain(stowed)
             .chain(line)
             .enumerate()
@@ -1476,6 +1507,40 @@ pub(crate) fn sprite_vertices(
         }
     }
     (vertices, batches)
+}
+
+/// Turns a mesh about a boat's middle, forward along x, to where the boat lies.
+fn aboard(
+    mut mesh: Vec<BoatSpriteVertex>,
+    center_m: Vector,
+    forward: Vector,
+) -> Vec<BoatSpriteVertex> {
+    for vertex in &mut mesh {
+        vertex.position_m = center_m + forward.rotate(vertex.position_m);
+    }
+    mesh
+}
+
+/// A pair of oars, dipped while they pull and lifted on their way forward.
+fn oars_mesh(scene: &BoatScene, center_m: Vector, forward: Vector) -> Vec<BoatSpriteVertex> {
+    let Some(stroke) = scene.stroke else {
+        return Vec::new();
+    };
+    let (swing, lift) = (std::f32::consts::TAU * stroke).sin_cos();
+    let half_beam_m = scene.hull.beam_m as f32 / 2.0;
+    let mesh = [-1.0, 1.0]
+        .into_iter()
+        .flat_map(|side| {
+            let along = Vector::new(side * 0.6 * swing, 1.0).normalize() * side;
+            oar_mesh().into_iter().map(move |mut vertex| {
+                let local_m = vertex.position_m;
+                vertex.position_m = Vector::new(-0.1, side * half_beam_m) + along.rotate(local_m);
+                vertex.height_m += 0.05 + local_m.x * (0.12 * lift - 0.16);
+                vertex
+            })
+        })
+        .collect();
+    aboard(mesh, center_m, forward)
 }
 
 /// The hold's pieces, two abreast on the cockpit's floor and then on top of each
@@ -1539,27 +1604,26 @@ fn stowed_mesh(scene: &BoatScene, center_m: Vector, forward: Vector) -> Vec<Boat
     mesh
 }
 
-/// The water in the boat, from the floor up to the rail.
-/// Compromise: dark wet wood stands in for water, whose own shader draws only
-/// the sea.
+/// The water in the boat. It gathers in the middle of the floor, which lies
+/// lowest, spreads up to the sides and then rises to the rail.
 fn bilge_water(scene: &BoatScene, center_m: Vector) -> impl Iterator<Item = BoatSpriteVertex> {
     /// Inside the planking.
     const INSIDE: f32 = 0.78;
-    const COVERED_AT: f32 = 0.1;
+    const FLOOR_COVERED_AT: f32 = 0.25;
     let height_m = -COCKPIT_FLOOR_BELOW_SHEER_M * (1.0 - scene.flooded).max(0.1);
-    let opacity = 0.75 * (scene.flooded / COVERED_AT).min(1.0);
+    let spread = INSIDE * (scene.flooded / FLOOR_COVERED_AT).min(1.0).sqrt();
     let rim = scene
         .hull_m
-        .map(|point_m| center_m + INSIDE * (point_m - center_m));
+        .map(|point_m| center_m + spread * (point_m - center_m));
     (0..rim.len()).flat_map(move |index| {
         [center_m, rim[index], rim[(index + 1) % rim.len()]].map(|position_m| BoatSpriteVertex {
             image: 1,
             position_m,
             height_m,
             sail: false,
-            uv: WATER_UV,
-            shade: 0.25,
-            opacity,
+            uv: [0.0; 2],
+            shade: BILGE_SHADE,
+            opacity: 0.75,
         })
     })
 }

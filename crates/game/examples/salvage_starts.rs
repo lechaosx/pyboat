@@ -8,7 +8,10 @@
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 use game::salvage::{MATCH_SEED, Orders, Run, Start};
-use game::{celestial_lighting, procedural_world_environment, world_celestial_conditions};
+use game::{
+    celestial_lighting, procedural_water_depth_m, procedural_world_environment,
+    world_celestial_conditions,
+};
 use physics::prelude::Vector;
 use simulation::{MotionIntent, TICKS_PER_SECOND, WorldGeometry};
 
@@ -36,7 +39,7 @@ fn main() {
 }
 
 /// Whether a few pieces are adrift together when the player comes, who then
-/// takes no harm at first by only sailing ahead.
+/// takes no harm at first by only sailing ahead, and the trader has room.
 fn busy(start: Start) -> bool {
     const ENOUGH: usize = 3;
     if !inviting(WorldGeometry::default(), start) {
@@ -65,12 +68,30 @@ fn drawn(draw: u64) -> Start {
 
 fn harmless(run: &mut Run) -> bool {
     run.join(0);
+    let seconds = run.tick() as f64 / TICKS_PER_SECOND as f64;
+    let deep = |place_m: Vector| {
+        procedural_water_depth_m(run.world(), MATCH_SEED, seconds, place_m.as_vec2()) > 1.0
+    };
+    let player_afloat = run
+        .player()
+        .is_some_and(|player| deep(run.motion(player).position_m));
+    let trader_afloat = run.trader().is_some_and(|trader| {
+        let trader_m = run.motion(trader).position_m;
+        (0..16).all(|step| {
+            let bearing = Vector::from_angle(std::f64::consts::TAU / 16.0 * f64::from(step));
+            deep(trader_m + 6.0 * bearing)
+        })
+    });
+    if !player_afloat || !trader_afloat {
+        return false;
+    }
     for _ in 0..15 * TICKS_PER_SECOND {
         run.step(Orders {
             intent: MotionIntent {
                 forward: 1.0,
                 turn: 0.0,
             },
+            ..Orders::default()
         });
     }
     run.player().is_some_and(|player| {

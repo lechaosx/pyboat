@@ -192,7 +192,7 @@ test("nobody is put to sea while they are in another window", async (t) => {
   assert.deepEqual(await calls(page), []);
 });
 
-const buttons = { A: 0, B: 1, Y: 3, Menu: 9, Down: 13, Right: 15 };
+const buttons = { A: 0, B: 1, X: 2, Y: 3, RT: 7, Menu: 9, Down: 13, Right: 15 };
 type Button = keyof typeof buttons;
 /** Lets the page see a gamepad with this button held and the left stick there. */
 const gamepad = (page: Page, button?: Button, axes = [0, 0]): Promise<void> => page.evaluate(async ([held, axes]) => {
@@ -578,22 +578,39 @@ test("a salvage run needs no server, tells its result and starts again only when
   await page.getByRole("button", { name: "Menu" }).click();
   await page.getByRole("button", { name: "Keep sailing" }).click();
   assert.doesNotMatch(await page.locator("#run").innerText(), /full/);
-  await page.evaluate(() => { window.engine.run = [360, 0.9, 0, 1, 0]; });
+  await page.evaluate(() => { window.engine.run = [360, 0, 0.9, 0, 1, 0, 1, 80, 0, 40]; });
   await page.locator("#run").getByText("Hold full").waitFor();
-  await page.evaluate(() => { window.engine.run = [360, 0.9, 0.1, 1, 0]; });
-  await page.locator("#run").getByText("Taking on water").waitFor();
+  const troubled = async (trouble: Record<string, number>, shown: string): Promise<void> => {
+    await page.evaluate(({ water = 0, aground = 0, leaks = 0, rising = 0, unattended = 0, pushing = 0, ashore = 0, heavy = 0, mended = 0, damaged = 0 }) => {
+      window.engine.run = [360, 0, 0.9, water, 1, 0, 1, 80, 0, 40, aground, leaks, rising, unattended, pushing, ashore, heavy, mended, damaged];
+    }, trouble);
+    await page.locator("#run").getByText(shown).waitFor();
+  };
+  const wet = { water: 0.1 };
+  await troubled({ ...wet, rising: 1 }, "Taking on water");
+  await troubled({ ...wet, rising: 1, unattended: 1 }, "Nobody bailing");
+  await troubled({ ...wet, leaks: 1, rising: 1, unattended: 1 }, "Holed, nobody bailing");
+  await troubled({ ...wet, leaks: 1, rising: 1 }, "Holed, filling");
+  await troubled(wet, "Crew bailing");
+  await troubled({ pushing: 1 }, "Crew pushing");
+  assert.equal(await page.locator("#row span").innerText(), "Push off");
+  await troubled({ aground: 1, pushing: 1, ashore: 1 }, "Pushing ashore");
+  await troubled({ aground: 1, pushing: 1, heavy: 1 }, "Too heavy to push");
+  await troubled({ aground: 1 }, "Aground");
+  await troubled({ ...wet, mended: 1, damaged: 1 }, "Being mended");
+  await troubled({ ...wet, mended: 1 }, "Hull mended");
 
   await page.getByRole("button", { name: "Menu" }).click();
   await page.getByRole("button", { name: "Finish the run" }).click();
   assert.deepEqual(await calls(page), ["finish"]);
-  await page.evaluate(() => { window.engine.run = [240, 0.6, 0, 0, 0]; });
+  await page.evaluate(() => { window.engine.run = [60, 240, 0.6, 0, 0, 0, 1, 80, 0, 40]; });
   await answer(page, "salvaged");
-  assert.match(await page.locator("#status").innerText(), /240 kg/);
+  assert.match(await page.locator("#status").innerText(), /earned 240 coins.* another 60 /);
   assert.deepEqual(await calls(page), []);
   await page.getByRole("button", { name: "Sail again" }).click();
   assert.deepEqual(await calls(page), ["salvage"]);
 
-  await page.evaluate(() => { window.engine.run = [0, 0, 1, 0, 1]; });
+  await page.evaluate(() => { window.engine.run = [0, 0, 0, 1, 0, 1, 1, 80, 0, 40]; });
   await answer(page, "salvaged");
   await page.getByRole("heading", { name: "Your boat went down" }).waitFor();
   await page.getByRole("button", { name: "Leave the run" }).click();
@@ -603,7 +620,7 @@ test("a salvage run needs no server, tells its result and starts again only when
   assert.equal((await calls(page)).length, 1);
 });
 
-test("a run offers its end at sea when the hold is full or the boat aground", async (t) => {
+test("a run offers its end at sea when the boat is aground", async (t) => {
   const page = await openPage(t);
   await startEngine(page);
   await answer(page, "ready");
@@ -612,19 +629,69 @@ test("a run offers its end at sea when the hold is full or the boat aground", as
   const finish = page.getByRole("button", { name: "Finish the run" });
   assert.equal(await finish.isVisible(), false);
   await calls(page);
-  await page.evaluate(() => { window.engine.run = [360, 0.9, 0, 1, 0, 0]; });
+  await page.evaluate(() => { window.engine.run = [0, 0, 0, 0, 0, 0, 1, 80, 0, 40, 1]; });
   await finish.click();
   assert.deepEqual(await calls(page), ["finish"]);
   await page.getByRole("button", { name: "Menu" }).click();
   assert.equal(await finish.count(), 1);
   await page.getByRole("button", { name: "Keep sailing" }).click();
-  await page.evaluate(() => { window.engine.run = [0, 0, 0, 0, 0, 0]; });
+  await page.evaluate(() => { window.engine.run = [0, 0, 0, 0, 0, 0, 1, 80, 0, 40, 0]; });
   await finish.waitFor({ state: "hidden" });
 
-  await page.evaluate(() => { window.engine.run = [0, 0, 0, 0, 0, 1]; });
+  await page.evaluate(() => { window.engine.run = [0, 0, 0, 0, 0, 0, 1, 80, 0, 40, 1]; });
   await page.locator("#run").getByText("Aground").waitFor();
+  assert.equal(await page.locator("#row span").innerText(), "Push off");
   await press(page, "Y");
   assert.deepEqual(await calls(page), ["finish"]);
+});
+
+test("in a salvage run keys, buttons and a gamepad row and throw cargo out while they are held", async (t) => {
+  const page = await openPage(t);
+  await startEngine(page);
+  await answer(page, "ready");
+  await page.getByRole("button", { name: "Salvage run" }).click();
+  await answer(page, "salvaging");
+  const does = async (oars: boolean, throws: boolean): Promise<void> => {
+    await page.waitForFunction(wanted => String(window.engine.actions) === wanted, String([oars, throws]));
+  };
+  await does(false, false);
+  await page.keyboard.down("Space");
+  await does(true, false);
+  await page.keyboard.up("Space");
+  await does(false, false);
+  assert.equal(await page.locator("#throw").isVisible(), false);
+  await page.evaluate(() => { window.engine.run = [60, 0, 0.1, 0, 0, 0, 1, 80, 0, 40]; });
+  await page.locator("#throw").hover();
+  await page.mouse.down();
+  await does(false, true);
+  await page.mouse.up();
+  await does(false, false);
+  await gamepad(page, "RT");
+  await does(true, false);
+  await gamepad(page, "X");
+  await does(false, true);
+  await gamepad(page);
+  await page.keyboard.down("KeyE");
+  await does(false, true);
+  await page.getByRole("button", { name: "Menu" }).click();
+  await does(false, false);
+});
+
+test("Space held for the oars starts no other run when the boat goes down", async (t) => {
+  const page = await openPage(t);
+  await startEngine(page);
+  await answer(page, "ready");
+  await page.getByRole("button", { name: "Salvage run" }).click();
+  await answer(page, "salvaging");
+  await calls(page);
+  await page.keyboard.down("Space");
+  await answer(page, "salvaged");
+  await page.getByRole("button", { name: "Sail again" }).focus();
+  await page.keyboard.down("Space");
+  await page.keyboard.up("Space");
+  assert.deepEqual(await calls(page), []);
+  await page.keyboard.press("Space");
+  assert.deepEqual(await calls(page), ["salvage"]);
 });
 
 test("Set sail pressed while a salvage run loads doesn't join the match after it", async (t) => {

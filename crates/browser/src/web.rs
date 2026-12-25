@@ -3708,19 +3708,47 @@ impl BrowserGame {
         self.salvage_wanted = Some(luck);
     }
 
-    /// The kilos of cargo aboard, the shares of what the boat can carry that they
-    /// and the water aboard take, and whether the hold is full, the boat lost and
-    /// the boat aground, as 1 or 0.
+    /// Whether the player rows and throws cargo out.
+    pub fn set_salvage_actions(&mut self, oars: bool, throw: bool) {
+        if let Some(salvage) = &mut self.salvage {
+            salvage.set_actions(oars, throw);
+        }
+    }
+
+    /// What the cargo aboard is worth and the coins earned, the shares of what the
+    /// boat can carry that cargo and water take, whether the hold is full and the
+    /// boat lost, as 1 or 0, the rowers' breath, how far east and north of the boat
+    /// the trader lies and how high the view is, in metres, and whether the boat is
+    /// aground, leaks faster than the crew bails and takes on water, and whether the
+    /// crew is too busy to bail, as 1 or 0.
     pub fn salvage_state(&self) -> Option<Vec<f64>> {
         let run = self.salvage.as_ref()?.run();
-        let boat = &run.boats()[run.player()?];
+        let player = run.player()?;
+        let boat = &run.boats()[player];
+        let trader_m = run.offset_m(
+            run.motion(player).position_m,
+            run.motion(run.trader()?).position_m,
+        );
         Some(vec![
-            boat.cargo_kg(),
+            boat.hold.iter().map(|piece| f64::from(piece.coins())).sum(),
+            f64::from(run.coins()),
             boat.cargo_kg() / game::salvage::BUOYANCY_KG,
             boat.water_kg / game::salvage::BUOYANCY_KG,
             f64::from(u8::from(boat.full())),
             f64::from(u8::from(run.lost())),
+            boat.breath(),
+            trader_m.x,
+            trader_m.y,
+            f64::from(self.presented_view_height_m),
             f64::from(u8::from(run.aground())),
+            f64::from(u8::from(boat.leaks_badly())),
+            f64::from(u8::from(boat.taking_water(run.tick()))),
+            f64::from(u8::from(boat.unattended(run.tick()))),
+            f64::from(u8::from(run.pushes_off())),
+            f64::from(u8::from(run.pushes_ashore())),
+            f64::from(u8::from(run.too_heavy())),
+            f64::from(u8::from(boat.just_mended(run.tick()))),
+            f64::from(u8::from(boat.damage > 0.0)),
         ])
     }
 

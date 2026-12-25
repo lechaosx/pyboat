@@ -66,9 +66,11 @@ Salvage run is a game for one player that needs no server. Laden boats cross a
 stretch of sea, and what goes wrong for them leaves crates and barrels adrift. Sail
 up to a piece slowly and the crew hooks it, pulls it alongside and heaves it
 aboard; sail on too fast and the line slips. Cargo makes the boat heavier and
-easier to swamp, and pieces adrift soak and sink in time. The menu pauses the run
-and ends it, which the page also offers when the hold is full or the boat
-aground.
+easier to swamp, and pieces adrift soak, lose value and sink in time. Come alongside
+the trader at anchor to sell. Space or RT rows for as long as the crew has
+breath, and pushes a boat off the ground; E or X throws out the piece worth
+least. Touch screens have buttons for both. The menu pauses the run and ends it,
+which the page also offers aground.
 
 Settings open before joining and from the menu during play. The presets are
 Performance, meant for phones, Balanced for laptops and Quality for desktops.

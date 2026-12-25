@@ -1521,8 +1521,12 @@ fn apply_boat_forces(
         -actuator_torques.sail_n_m - actuator_torques.rudder_n_m,
         true,
     );
-    if let Some(load) = hull_load {
+    if let Some(load) = hull_load
+        && load != HullLoad::default()
+    {
         let hull = &mut world.bodies[boat.hull.body];
+        // The ground holds a boat at rest as a fixed body, which takes no forces.
+        hull.set_body_type(RigidBodyType::Dynamic, true);
         let reference_m = hull.translation();
         hull.add_force_at_point(load.force_n, reference_m, true);
         hull.add_torque(load.yaw_moment_n_m, true);

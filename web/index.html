@@ -45,7 +45,7 @@
           </form>
           <div id="salvage-offer" class="salvage-offer">
             <button id="salvage" type="button" aria-describedby="salvage-about" disabled>Salvage run</button>
-            <span id="salvage-about">Alone at sea, where other boats have been in trouble: sail up to the cargo adrift, slowly, and your crew hauls it in. An early trial.</span>
+            <span id="salvage-about">Alone at sea, where other boats have been in trouble: sail up to the cargo adrift, slowly, and your crew hauls it in. The trader at anchor pays for it, the drier the better. An early trial.</span>
           </div>
           <details id="error-details" hidden><summary>Technical details</summary><p id="error-message"></p></details>
         </section>
@@ -60,8 +60,13 @@
       <button id="menu-open" data-pad="☰" class="quiet corner" type="button" aria-controls="welcome" hidden>Menu</button>
       <div id="run" class="run" hidden>
         <div class="hold" role="meter" aria-label="Cargo aboard" aria-valuemin="0"><span id="run-cargo"></span><span id="run-water"></span></div>
-        <div class="run-labels"><span id="run-kilos"></span><span id="run-trouble"></span></div>
+        <div class="run-labels"><span id="run-coins"></span><span id="run-trouble"></span></div>
         <button id="run-finish" data-pad="Y" type="button" hidden>Finish the run</button>
+      </div>
+      <div id="trader" class="trader" aria-hidden="true" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="5" r="2.5" /><path d="M12 8v13M7 11h10M4 14c0 5 4 7 8 7s8-2 8-7" /></svg><span></span></div>
+      <div id="actions" class="actions" hidden>
+        <button id="throw" type="button" tabindex="-1"><kbd></kbd>Throw out</button>
+        <button id="row" type="button" tabindex="-1"><kbd></kbd><span>Row</span></button>
       </div>
       <div id="steering-hint" class="steering-hint" role="status" hidden>
         <div data-input="keys"><span class="caps" aria-hidden="true"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span><span>Steer with W, A, S and D, or hold the mouse button and drag where you want to go.</span></div>
