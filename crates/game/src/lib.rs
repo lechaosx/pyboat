@@ -8,6 +8,7 @@ pub mod fog;
 mod ocean;
 mod open_water;
 mod start;
+mod surf_arrivals;
 
 use ocean::procedural_wave_state;
 pub use ocean::{
@@ -26,6 +27,7 @@ use simulation::{
     WorldGeometry,
 };
 pub use start::{match_start_m, start_roughness};
+pub use surf_arrivals::SurfArrivals;
 
 const TICK_SECONDS: f64 = 1.0 / TICKS_PER_SECOND as f64;
 const WIND_WEIBULL_SCALE_M_S: f64 = 9.0;
