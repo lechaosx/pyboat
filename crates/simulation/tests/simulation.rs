@@ -106,7 +106,7 @@ fn rudder_targets(angle_rad: f64) -> simulation::SurfaceTargets {
     simulation::SurfaceTargets {
         sheet_target_angle_rad: 0.0,
         sail_target_angle_rad: Some(0.0),
-        rudder_target_angle_rad: angle_rad,
+        rudder_target_angle_rad: Some(angle_rad),
     }
 }
 
@@ -398,7 +398,7 @@ fn sailed(set_up: impl Fn(&mut SharedSimulation)) -> BoatMotion {
             &[Some(simulation::SurfaceTargets {
                 sheet_target_angle_rad: 0.5,
                 sail_target_angle_rad: Some(-0.5),
-                rudder_target_angle_rad: 0.3,
+                rudder_target_angle_rad: Some(0.3),
             })],
         );
     }
@@ -1154,7 +1154,7 @@ fn sail_actuation_reaches_its_torque_limit() {
         simulation::SurfaceTargets {
             sail_target_angle_rad: Some(parameters.max_sail_angle_rad),
             sheet_target_angle_rad: 0.0,
-            rudder_target_angle_rad: 0.0,
+            rudder_target_angle_rad: Some(0.0),
         },
     );
     assert_eq!(
@@ -1177,7 +1177,7 @@ fn target_actuation_reduces_hinge_motion_at_the_target() {
         simulation::SurfaceTargets {
             sail_target_angle_rad: Some(current.sail_angle_rad),
             sheet_target_angle_rad: 0.0,
-            rudder_target_angle_rad: current.rudder_angle_rad,
+            rudder_target_angle_rad: Some(current.rudder_angle_rad),
         },
     );
     let next = simulation.motion();
@@ -1197,7 +1197,7 @@ fn sheet_control_never_pushes_the_sail_outward() {
             simulation::SurfaceTargets {
                 sail_target_angle_rad: None,
                 sheet_target_angle_rad: outward_target_rad,
-                rudder_target_angle_rad: 0.2,
+                rudder_target_angle_rad: Some(0.2),
             },
         );
         let torque = simulation.world.bodies[simulation.boat.sail].user_torque();
@@ -1221,7 +1221,7 @@ fn surface_targets_choose_sheet_limited_or_explicit_sail_control() {
     current.sail_angular_velocity_rad_s = 0.0;
     let sheet_targets = simulation::SurfaceTargets {
         sheet_target_angle_rad: 0.5,
-        rudder_target_angle_rad: 0.2,
+        rudder_target_angle_rad: Some(0.2),
         sail_target_angle_rad: None,
     };
     let explicit_targets = simulation::SurfaceTargets {
@@ -1267,7 +1267,7 @@ fn mirrored_surface_targets_produce_mirrored_motion() {
             environment,
             simulation::SurfaceTargets {
                 sheet_target_angle_rad: -0.4,
-                rudder_target_angle_rad: -0.25,
+                rudder_target_angle_rad: Some(-0.25),
                 sail_target_angle_rad: None,
             },
         );
@@ -1275,7 +1275,7 @@ fn mirrored_surface_targets_produce_mirrored_motion() {
             environment,
             simulation::SurfaceTargets {
                 sheet_target_angle_rad: 0.4,
-                rudder_target_angle_rad: 0.25,
+                rudder_target_angle_rad: Some(0.25),
                 sail_target_angle_rad: None,
             },
         );

@@ -2,7 +2,7 @@ export type Shape = "Dinghy" | "Brig";
 
 export const axes = {
   drive: ["Sail", {
-    AngleCanvas: "Turned, then folded", Simple: "Pulled in when let go", ForceTrim: "Fully open, angle to match",
+    AngleCanvas: "Turned, then folded", Simple: "Pulled in, loose when let go", ForceTrim: "Fully open, angle to match",
     Feather: "Edge-on when let go", Release: "Loose when let go", WindRelease: "Loose for longer",
     ShedDrive: "Loose or pulled in", Shared: "All sails together",
   }],
@@ -45,7 +45,7 @@ const priority = preset("Sails help to turn", "When you ask for more turn than s
 
 export const presets: Record<Shape, Record<string, ReturnType<typeof preset>>> = {
   Dinghy: {
-    simple: preset("In the game today", "Let go and the sailor pulls the sail in to the middle, still fully open. The rudder turns exactly as far as you ask.", { drive: "Simple" }),
+    simple: preset("In the game today", "Let go and the sail swings loose, or is pulled in to the middle if the wind comes from behind. If a loose sail still pushes, the rudder is let go too, and the boat turns towards the wind and stops. Otherwise the rudder turns exactly as far as you ask.", { drive: "Simple" }),
     "angle-canvas": preset("Turned, then folded", "The sailor turns the sail to push as hard as you ask, and folds some of it away when turning it isn’t enough. Let go and the sail swings loose, or is folded away where it would still push."),
     strict: preset("As much as they can hold", "Like “Turned, then folded”, but in a strong wind the sailor opens only as much sail as they can hold.", { cap: "Strict" }),
     tapered: preset("Less, the harder it pulls", "Like “Turned, then folded”, but the harder the wind pulls at the sail, the more of it the sailor folds away.", { cap: "Tapered" }),

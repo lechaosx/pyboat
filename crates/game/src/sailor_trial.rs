@@ -1,4 +1,4 @@
-use crate::controller::{Drive, Helm};
+use crate::controller::{Controller, Drive, Helm, Settings};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use physics::prelude::{Rotation, Vector};
@@ -25,12 +25,15 @@ pub fn targets(
     } else {
         Helm::Direct
     };
-    let angle = drive.angle(parameters, motion, environment, intent).motor;
-    SurfaceTargets {
-        sheet_target_angle_rad: angle.unwrap(),
-        sail_target_angle_rad: angle,
-        rudder_target_angle_rad: helm.target(parameters, motion, environment, intent.turn),
-    }
+    let settings = Settings {
+        drive,
+        helm,
+        ..Settings::PRODUCTION
+    };
+    Controller::new(parameters.hull.shape, settings, motion, environment)
+        .unwrap()
+        .orders_for(parameters, motion, environment, intent)
+        .surfaces()
 }
 
 impl Helm {
@@ -94,6 +97,28 @@ impl Drive {
                 - parameters.mast_position_m.perp() * motion.angular_velocity_rad_s
         };
         let angle = match self {
+            // Without an order the sheet runs out and the sail flies. With the wind more from
+            // astern than from the side, a loose sail would fill and go on driving the boat,
+            // while one held in the middle mostly brakes, so the crew holds it there. Letting
+            // it out already where the boom's reach ends would make it beat, because a stopped
+            // boat comes to lie with the wind just there.
+            // Compromise: this stands in for a crew that lowers the sail. On a run at some 150 to
+            // 170 degrees off the wind the sail in the middle still drives, and in 11 to 14 m/s
+            // the boat can take more than a minute to stop.
+            Drive::Simple
+                if intent == MotionIntent::default()
+                    && libm::atan2(-mast_wind().y, -mast_wind().x).abs() < 0.75 * PI =>
+            {
+                return BoomTarget {
+                    trim: None,
+                    motor: Some(
+                        parameters
+                            .max_sail_angle_rad
+                            .copysign(motion.sail_angle_rad),
+                    ),
+                    sheet_only: true,
+                };
+            }
             Drive::Simple => simple(),
             Drive::ForceTrim => {
                 return force_trim_target(

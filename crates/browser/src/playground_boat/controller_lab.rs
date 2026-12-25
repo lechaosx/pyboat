@@ -73,8 +73,9 @@ pub fn sample_stick_map(
             let sail_pose = trim
                 .unwrap_or(motion.sail_angle_rad)
                 .clamp(-params.max_sail_angle_rad, params.max_sail_angle_rad);
-            let rudder_pose =
-                rudder_goal.clamp(-params.max_rudder_angle_rad, params.max_rudder_angle_rad);
+            let rudder_pose = rudder_goal
+                .unwrap_or(motion.rudder_angle_rad)
+                .clamp(-params.max_rudder_angle_rad, params.max_rudder_angle_rad);
             let [mut sail, mut total] = simulation.sample_playground_loads(
                 BoatMotion {
                     sail_angle_rad: sail_pose,
@@ -101,7 +102,7 @@ pub fn sample_stick_map(
                     hull_total.x,
                     hull_total.y,
                     total[2],
-                    rudder_goal.to_degrees(),
+                    angle_deg(rudder_goal),
                     rudder_pose.to_degrees(),
                 ]
                 .map(|value| value as f32),

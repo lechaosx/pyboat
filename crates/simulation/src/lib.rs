@@ -281,7 +281,8 @@ pub struct MotionIntent {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SurfaceTargets {
     pub sheet_target_angle_rad: f64,
-    pub rudder_target_angle_rad: f64,
+    /// `None` lets go of the tiller.
+    pub rudder_target_angle_rad: Option<f64>,
     pub sail_target_angle_rad: Option<f64>,
 }
 
@@ -1568,7 +1569,7 @@ impl Simulation {
             &mut self.world,
             self.boat,
             self.parameters,
-            Some(targets.rudder_target_angle_rad),
+            targets.rudder_target_angle_rad,
         );
         self.advance_actuators(
             environment,
@@ -1752,7 +1753,7 @@ impl SharedSimulation {
                 &mut self.world,
                 boat.boat,
                 boat.parameters,
-                targets.map(|t| t.rudder_target_angle_rad),
+                targets.and_then(|t| t.rudder_target_angle_rad),
             );
             torques.push(ActuatorTorques {
                 sail_n_m,
@@ -1811,7 +1812,7 @@ impl SharedSimulation {
         &mut self,
         environment: Environment,
         sail: Option<SurfaceTargets>,
-        rudder_angle_rad: f64,
+        rudder_angle_rad: Option<f64>,
         exposed_sail_area_m2: f64,
         hull_load: Option<HullLoad>,
     ) {
@@ -1827,7 +1828,7 @@ impl SharedSimulation {
             &mut self.world,
             boat.boat,
             boat.parameters,
-            Some(rudder_angle_rad),
+            rudder_angle_rad,
         );
         let substeps = self.prepare_contact_charts();
         self.step_and_collect_contacts(
