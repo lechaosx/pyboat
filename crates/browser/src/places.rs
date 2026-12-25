@@ -5,6 +5,7 @@ use std::{cell::OnceCell, collections::HashSet, ops::RangeInclusive, str::FromSt
 
 use game::{
     CelestialLighting, FULL_MOON_SUNLIGHT_RATIO, WorldEnvironment, celestial_lighting,
+    fog::{FogPattern, fog_layer},
     procedural_coastal_sediment_amount, procedural_terrain_elevation_m,
     procedural_world_environment, rain_rate_mm_h, world_celestial_conditions,
 };
@@ -42,7 +43,7 @@ const fn quantity(
 const FIRST_CHANGING_QUANTITY: usize = 4;
 
 /// In the order of their cost, which is the order a search checks them in.
-pub const PLACE_QUANTITIES: [PlaceQuantity; 18] = [
+pub const PLACE_QUANTITIES: [PlaceQuantity; 19] = [
     quantity(
         "depth",
         "metres of water at mean tide, negative on land",
@@ -104,6 +105,15 @@ pub const PLACE_QUANTITIES: [PlaceQuantity; 18] = [
     quantity("air", "surface air temperature in °C", |spot| {
         spot.environment().weather.surface_air_temperature_c
     }),
+    quantity(
+        "fog",
+        "optical depth of the fog, between its denser and thinner patches",
+        |spot| {
+            fog_layer(&spot.environment().weather)
+                .fog(FogPattern::default())
+                .optical_depth
+        },
+    ),
     quantity("rain-area", "share of the view in rain", |spot| {
         spot.view_share(|spot| f32::from(spot.environment().weather.rain_intensity > 0.0))
     }),

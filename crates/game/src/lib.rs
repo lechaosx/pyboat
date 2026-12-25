@@ -4,6 +4,7 @@
 //! standard library, which has WebAssembly's own instructions for them.
 
 mod floes;
+pub mod fog;
 mod ocean;
 mod open_water;
 mod start;
@@ -1868,6 +1869,49 @@ struct LowCloud {
     rain_index: f32,
 }
 
+struct ParcelCondensation {
+    liquid_share: f32,
+    saturation_g_kg: f32,
+    /// Relative growth of the saturation per kelvin.
+    saturation_growth_per_c: f32,
+    /// Condensing warms the air and so raises its saturation, which keeps this
+    /// share of the excess as cloud water.
+    latent_heating_factor: f32,
+}
+
+fn parcel_condensation(temperature_c: f32, pressure_hpa: f32) -> ParcelCondensation {
+    let mixed_phase_ramp = (1.0 + temperature_c / MIXED_PHASE_RANGE_C).clamp(0.0, 1.0);
+    let liquid_share = mixed_phase_ramp * mixed_phase_ramp;
+    let liquid_share_growth_per_c = if mixed_phase_ramp < 1.0 {
+        2.0 * mixed_phase_ramp / MIXED_PHASE_RANGE_C
+    } else {
+        0.0
+    };
+    let water_saturation_hpa = magnus_vapor_pressure_hpa(WATER_MAGNUS_COEFFICIENTS, temperature_c);
+    let ice_saturation_hpa = magnus_vapor_pressure_hpa(ICE_MAGNUS_COEFFICIENTS, temperature_c);
+    let saturation_hpa =
+        liquid_share * water_saturation_hpa + (1.0 - liquid_share) * ice_saturation_hpa;
+    let mixed_saturation_growth_per_c = (liquid_share
+        * water_saturation_hpa
+        * magnus_growth_per_c(WATER_MAGNUS_COEFFICIENTS, temperature_c)
+        + (1.0 - liquid_share)
+            * ice_saturation_hpa
+            * magnus_growth_per_c(ICE_MAGNUS_COEFFICIENTS, temperature_c)
+        + liquid_share_growth_per_c * (water_saturation_hpa - ice_saturation_hpa))
+        / saturation_hpa;
+    let saturation_g_kg = specific_humidity_g_kg(saturation_hpa, pressure_hpa);
+    let latent_warming_c_per_g_kg = liquid_share * LATENT_WARMING_C_PER_G_KG
+        + (1.0 - liquid_share) * SUBLIMATION_WARMING_C_PER_G_KG;
+    let latent_heating_factor =
+        1.0 / (1.0 + latent_warming_c_per_g_kg * mixed_saturation_growth_per_c * saturation_g_kg);
+    ParcelCondensation {
+        liquid_share,
+        saturation_g_kg,
+        saturation_growth_per_c: mixed_saturation_growth_per_c,
+        latent_heating_factor,
+    }
+}
+
 /// Low cloud from Smith's (1990, Q. J. R. Meteorol. Soc. 116) statistical
 /// scheme after Sommeria and Deardorff (1977, J. Atmos. Sci. 34): unresolved
 /// total water spreads over a symmetric triangular distribution, half-width
@@ -1896,29 +1940,12 @@ struct LowCloud {
 fn low_cloud(total_water_g_kg: f32, surface_air_temperature_c: f32, lifted_m: f32) -> LowCloud {
     let parcel_temperature_c =
         surface_air_temperature_c - DRY_ADIABATIC_LAPSE_RATE_C_PER_M * lifted_m;
-    let mixed_phase_ramp = (1.0 + parcel_temperature_c / MIXED_PHASE_RANGE_C).clamp(0.0, 1.0);
-    let liquid_share = mixed_phase_ramp * mixed_phase_ramp;
-    let liquid_share_growth_per_c = if mixed_phase_ramp < 1.0 {
-        2.0 * mixed_phase_ramp / MIXED_PHASE_RANGE_C
-    } else {
-        0.0
-    };
-    let water_saturation_hpa =
-        magnus_vapor_pressure_hpa(WATER_MAGNUS_COEFFICIENTS, parcel_temperature_c);
-    let ice_saturation_hpa =
-        magnus_vapor_pressure_hpa(ICE_MAGNUS_COEFFICIENTS, parcel_temperature_c);
-    let saturation_hpa =
-        liquid_share * water_saturation_hpa + (1.0 - liquid_share) * ice_saturation_hpa;
-    let mixed_saturation_growth_per_c = (liquid_share
-        * water_saturation_hpa
-        * magnus_growth_per_c(WATER_MAGNUS_COEFFICIENTS, parcel_temperature_c)
-        + (1.0 - liquid_share)
-            * ice_saturation_hpa
-            * magnus_growth_per_c(ICE_MAGNUS_COEFFICIENTS, parcel_temperature_c)
-        + liquid_share_growth_per_c * (water_saturation_hpa - ice_saturation_hpa))
-        / saturation_hpa;
-    let saturation_g_kg = specific_humidity_g_kg(
-        saturation_hpa,
+    let ParcelCondensation {
+        saturation_g_kg,
+        latent_heating_factor,
+        ..
+    } = parcel_condensation(
+        parcel_temperature_c,
         pressure_at_height_hpa(
             lifted_m,
             0.5 * (surface_air_temperature_c + parcel_temperature_c),
@@ -1940,12 +1967,6 @@ fn low_cloud(total_water_g_kg: f32, surface_air_temperature_c: f32, lifted_m: f3
     } else {
         (1.0, excess)
     };
-    // Condensing warms the air and so raises its saturation, which keeps this
-    // share of the excess as cloud water.
-    let latent_warming_c_per_g_kg = liquid_share * LATENT_WARMING_C_PER_G_KG
-        + (1.0 - liquid_share) * SUBLIMATION_WARMING_C_PER_G_KG;
-    let latent_heating_factor =
-        1.0 / (1.0 + latent_warming_c_per_g_kg * mixed_saturation_growth_per_c * saturation_g_kg);
     let cloud_water_g_kg = latent_heating_factor * spread_g_kg * condensate_per_spread;
     let bergeron_factor = 1.0
         + BERGERON_GAIN_PER_SQRT_C
