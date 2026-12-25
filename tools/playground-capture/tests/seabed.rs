@@ -463,24 +463,29 @@ fn sand_covers_the_bed_below_the_beach_as_the_waves_leave_it() {
     }
 }
 
-/// Sand rests on the bed below the beach up to its angle of rest: on a
-/// submerged slope of 0.3 it covers the bed as on level ground, and on a
-/// slope of 0.75, steeper than the 30-35° sands rest at, none of it, from
-/// 5 m down to 40 m. The bound allows the diagnostic's eight-bit steps.
+/// Sand thins out as the bed below the beach steepens: from 5 m down to 40 m,
+/// it covers a slope of 0.3 as it does level ground, less of a slope of 0.5,
+/// and none of a slope of 0.75, steeper than the 30-35° sands rest at. The
+/// bounds allow the diagnostic's eight-bit steps.
 #[test]
-fn sand_rests_on_the_bed_up_to_its_angle_of_rest() {
+fn sand_thins_out_as_the_bed_steepens() {
     let width = 401;
-    let cover = sand_cover(width, 6);
+    let cover = sand_cover(width, 7);
     for column in 51..width {
         let depth_m = 0.1 * column as f64 - 0.1;
-        let (level, gentle, steep) = (
+        let (level, gentle, middling, steep) = (
             cover[2 * width + column],
             cover[4 * width + column],
             cover[5 * width + column],
+            cover[6 * width + column],
         );
         assert!(
             (gentle - level).abs() <= 2.0 / 255.0,
             "{depth_m} m down: sand cover {gentle} on a slope of 0.3, {level} level",
+        );
+        assert!(
+            middling > 0.0 && middling < gentle - 2.0 / 255.0,
+            "{depth_m} m down: sand cover {middling} on a slope of 0.5, {gentle} on one of 0.3",
         );
         assert_eq!(
             steep, 0.0,

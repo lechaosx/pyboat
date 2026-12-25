@@ -671,12 +671,12 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
         // The sand cover of ground's dry composition at the view centre,
         // without coastal rock, in red: columns step its elevation by 10 cm
         // down from 0.1 m, and rows take coastal sediment amounts of 0.05,
-        // 0.2, 0.3 and 0.5 on level ground, then 0.3 on slopes of 0.3 and
-        // 0.75.
+        // 0.2, 0.3 and 0.5 on level ground, then 0.3 on slopes of 0.3, 0.5
+        // and 0.75.
         let initialized = initialize_playground_scene(input);
-        var amounts = array<f32, 6>(0.05, 0.2, 0.3, 0.5, 0.3, 0.3);
-        var slopes = array<f32, 6>(0.0, 0.0, 0.0, 0.0, 0.3, 0.75);
-        let row = min(u32(input.position.y), 5u);
+        var amounts = array<f32, 7>(0.05, 0.2, 0.3, 0.5, 0.3, 0.3, 0.3);
+        var slopes = array<f32, 7>(0.0, 0.0, 0.0, 0.0, 0.3, 0.5, 0.75);
+        let row = min(u32(input.position.y), 6u);
         surface_baking = true;
         let elevation_m = 0.1 - 0.1 * floor(input.position.x);
         let atmosphere = initialized.atmosphere;
