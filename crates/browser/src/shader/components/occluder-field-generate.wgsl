@@ -49,6 +49,7 @@ fn generate_occluder_fields(
     var field = vec4<f32>(0.0);
     if layer < 2u {
         field = cloud_shadow_field(position_m, layer);
+        field.z *= exp(-scud_optical_depth(invocation_id.xy, layer));
     } else {
         let elevation_m = broad_landform_elevation_m(position_m);
         let coarse_elevation_m = floor(elevation_m / LANDFORM_FIELD_COARSE_STEP_M)

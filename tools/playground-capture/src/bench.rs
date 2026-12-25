@@ -13,11 +13,11 @@ use wgpu::util::DeviceExt;
 
 use browser::{
     AdaptingField, BAKED_SURFACE_LEVELS, BakedSurface, BakedSurfaceFrame, BakedSurfaceSizes,
-    BedLightMap, BoatScene, BoatSprites, ClothPose, FieldGrids, GraphicsQuality,
+    BedLightMap, BoatScene, BoatSprites, ClothPose, CloudLayerPass, FieldGrids, GraphicsQuality,
     MINIMUM_RENDER_SCALE, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, ScenePicture, TerrainCache,
     TerrainCacheFrame, TerrainDepth, VISION_COLOR_FORMAT, VISION_LUMINANCE_FORMAT, VisionPass,
     VisionTargets, WaveTiles, baked_surface_sizes, scene_render_size, surface_height_texture,
-    visual_pixel_footprint_m,
+    view_width_m, visual_pixel_footprint_m,
 };
 
 use super::{
@@ -690,16 +690,41 @@ impl ModeRenderer {
             baked_surface_frame,
             timestamps,
         );
+        let output_size = (target.width(), target.height());
+        let mut clouds = bindings.clouds.map(RefCell::borrow_mut);
+        if let Some(clouds) = clouds.as_deref_mut() {
+            let options = bindings.options;
+            clouds.prepare(
+                queue,
+                encoder,
+                bindings.scene,
+                WorldGeometry::new(
+                    f64::from(options.world_width_m),
+                    f64::from(options.world_height_m),
+                )
+                .expect("bench views hold valid world geometry"),
+                options.seed,
+                [options.camera_x_m, options.camera_y_m],
+                [
+                    view_width_m(
+                        output_size.0 as f32 / output_size.1 as f32,
+                        options.view_height_m,
+                    ),
+                    options.view_height_m,
+                ],
+                options.world_time_seconds,
+            );
+        }
         fields.encode(
             encoder,
             bindings.scene,
             bindings.fields,
             bindings.unused,
+            clouds.as_ref().map(|clouds| clouds.shadows()),
             bindings.field_grids,
             (&self.wave_tiles, &wave_tile_uniforms),
             timestamps,
         );
-        let output_size = (target.width(), target.height());
         let mut boats = bindings.boats.map(RefCell::borrow_mut);
         if let Some(boats) = boats.as_deref_mut() {
             let resized = boats.prepare_shadows(
@@ -819,11 +844,20 @@ impl ModeRenderer {
                 bindings.options.world_time_seconds,
             );
         }
+        if let Some(clouds) = clouds.as_deref_mut() {
+            clouds.encode(
+                &self.device,
+                encoder,
+                &bindings.fields.scene,
+                bindings.surface_height,
+            );
+        }
         self.vision.encode(
             encoder,
             &vision_state,
             vision_targets,
             boats.as_ref().and_then(|boats| boats.sprites.picture()),
+            clouds.as_ref().and_then(|clouds| clouds.picture()),
             &output_view,
             true,
             timestamps.map(|queries| (queries, None, 5)),
@@ -937,6 +971,7 @@ struct FrameBindings<'a> {
     scene_size: (u32, u32),
     surface_height: &'a wgpu::TextureView,
     boats: Option<&'a RefCell<Boats>>,
+    clouds: Option<&'a RefCell<CloudLayerPass>>,
 }
 
 struct ScenarioBindings {
@@ -956,6 +991,7 @@ struct ScenarioBindings {
     scene_size: (u32, u32),
     surface_height: wgpu::TextureView,
     boats: Option<RefCell<Boats>>,
+    clouds: RefCell<CloudLayerPass>,
 }
 
 impl ScenarioBindings {
@@ -983,6 +1019,7 @@ impl ScenarioBindings {
             scene_size: self.scene_size,
             surface_height: &self.surface_height,
             boats: self.boats.as_ref(),
+            clouds: Some(&self.clouds),
         }
     }
 }
@@ -1208,6 +1245,11 @@ pub async fn run(options: &BenchOptions) -> Result<(), String> {
                     .create_view(&Default::default()),
                 uniforms: buffer,
                 boats: boats.map(RefCell::new),
+                clouds: RefCell::new(CloudLayerPass::new(
+                    &device,
+                    &scene_layout,
+                    &renderers[0].fields(baked_surface_sizes).scene_layout,
+                )),
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -1724,6 +1766,7 @@ fn time_sequence(
             scene_size,
             surface_height: &surface_height,
             boats: None,
+            clouds: None,
         };
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("bench sequence encoder"),

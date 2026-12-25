@@ -183,7 +183,8 @@ fn disc_cloud_edge(
 // A cloud shadow texel: the cumulus rim distance in disc half widths, which
 // varies smoothly where the transmittance turns sharply, so the scene applies
 // the disc's chord after reconstruction; the cumulus transmittance halfway into
-// the covered part; and the deck's and cirrus's transmittance.
+// the covered part; and the deck's and cirrus's transmittance. Its field holds
+// the last with the scud's in `z` and without in `w`.
 struct CloudShadowTexel {
     cumulus_rim: f32,
     cumulus_inner_transmittance: f32,
@@ -199,12 +200,16 @@ fn cloud_shadow_texel_field(texel: CloudShadowTexel) -> vec4<f32> {
         clamp(texel.cumulus_rim, -CLOUD_SHADOW_RIM_LIMIT, CLOUD_SHADOW_RIM_LIMIT),
         texel.cumulus_inner_transmittance,
         texel.other_transmittance,
-        0.0,
+        texel.other_transmittance,
     );
 }
 
+// True for the scud itself, which its own shadow must not darken.
+override IGNORE_SCUD_SHADOW: bool = false;
+
 fn cloud_shadow_field_transmittance(field: vec4<f32>) -> f32 {
-    return (1.0 - disc_cover(field.x) * (1.0 - field.y)) * field.z;
+    return (1.0 - disc_cover(field.x) * (1.0 - field.y))
+        * select(field.z, field.w, IGNORE_SCUD_SHADOW);
 }
 
 struct CumulusShadow {

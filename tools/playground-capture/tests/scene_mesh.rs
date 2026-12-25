@@ -17,6 +17,7 @@ fn capture(diagnostic: &str, name: &str, arguments: &[&str]) -> Vec<u8> {
             "270",
             "--diagnostic",
             diagnostic,
+            "--no-scud",
         ])
         .args(arguments)
         .arg("--output")

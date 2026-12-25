@@ -107,6 +107,7 @@ impl Fixture {
             &uniform_group,
             &bindings,
             &uniform_group,
+            None,
             &capture_field_grids(&options).unwrap(),
             (&wave_tiles, &wave_tile_uniforms),
             None,

@@ -38,6 +38,10 @@ mod open_water;
 pub use open_water::{OPEN_WATER_LAYOUT_ENTRY, open_water_entry, open_water_view};
 mod salvage;
 pub use salvage::{Flotsam, SalvageRun};
+#[cfg(any(target_arch = "wasm32", feature = "playground"))]
+mod scud;
+#[cfg(feature = "playground")]
+pub use scud::ScudField;
 mod storm;
 pub use storm::{LightningEvent, StormField, lightning_sources};
 #[cfg(any(target_arch = "wasm32", test))]
@@ -97,6 +101,8 @@ mod birds;
 mod boat_shadows;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 mod boat_sprites;
+#[cfg(any(target_arch = "wasm32", feature = "playground"))]
+mod cloud_layer;
 #[cfg(any(target_arch = "wasm32", feature = "playground", test))]
 mod lantern;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
@@ -114,6 +120,8 @@ pub use boat_sprites::{
     BoatSprites, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, boat_picture_layout,
     surface_height_texture,
 };
+#[cfg(any(target_arch = "wasm32", feature = "playground"))]
+pub use cloud_layer::{CloudLayerPass, cloud_shadow_layout, cloud_shadows};
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 pub use night_trial::{night_trial_shader, start_night_trial};
 #[cfg(test)]

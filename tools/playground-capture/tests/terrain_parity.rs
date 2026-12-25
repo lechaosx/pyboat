@@ -4004,6 +4004,7 @@ fn the_lab_default_scene_renders_like_the_game() {
                     &f64::to_string(&world_time_seconds),
                     "--diagnostic",
                     diagnostic,
+                    "--no-scud",
                 ],
             )
         };
