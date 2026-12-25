@@ -3196,6 +3196,10 @@ trait Picture {
     /// Lets the time since the last frame pass without a trace in the picture.
     fn skip_time(&mut self);
     fn set_flotsam(&mut self, flotsam: Vec<crate::Flotsam>);
+    /// The gulls about the last frame's view.
+    fn gulls(&self) -> &[crate::birds::Gull] {
+        &[]
+    }
     fn stop(&mut self);
 
     fn aspect_ratio(&self) -> f32 {
@@ -3266,6 +3270,10 @@ impl Picture for Renderer {
 
     fn set_flotsam(&mut self, flotsam: Vec<crate::Flotsam>) {
         self.boat_sprites.flotsam = flotsam;
+    }
+
+    fn gulls(&self) -> &[crate::birds::Gull] {
+        &self.boat_sprites.gulls.gulls
     }
 
     fn stop(&mut self) {
@@ -3810,16 +3818,29 @@ impl BrowserGame {
         self.send_inputs(inputs)
     }
 
-    pub fn sound_scene(&mut self, now_seconds: f64, playback_epoch: u32) -> Vec<f32> {
-        if let Some(salvage) = &self.salvage {
-            return salvage.sound_scene(&mut self.sound_sampler, now_seconds, playback_epoch);
+    /// `salvage_waits` as for `frame`: birds that hang still are silent.
+    pub fn sound_scene(
+        &mut self,
+        now_seconds: f64,
+        playback_epoch: u32,
+        salvage_waits: bool,
+    ) -> Vec<f32> {
+        let sampler = &mut self.sound_sampler;
+        let mut scene = if let Some(salvage) = &self.salvage {
+            salvage.sound_scene(sampler, now_seconds, playback_epoch)
+        } else {
+            let spectator_m = self.camera_m.unwrap_or(Vector::ZERO);
+            let client = self.client.borrow();
+            client.sound_scene(sampler, spectator_m, now_seconds, playback_epoch)
+        };
+        if !scene.is_empty() && !salvage_waits {
+            // From the view's centre: the listener's place except while the
+            // camera flies to a new boat.
+            for gull in self.renderer.gulls() {
+                scene.extend([gull.position_m.x, gull.position_m.y, gull.height_m]);
+            }
         }
-        self.client.borrow().sound_scene(
-            &mut self.sound_sampler,
-            self.camera_m.unwrap_or(Vector::ZERO),
-            now_seconds,
-            playback_epoch,
-        )
+        scene
     }
 
     pub fn graphics_settings(&self) -> String {

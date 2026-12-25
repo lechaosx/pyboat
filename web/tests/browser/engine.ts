@@ -44,6 +44,6 @@ export class BrowserGame {
   raise_default_quality() { this.raises += 1; return false; }
   release_controls() {}
   frame() {}
-  sound_scene() { return new Float32Array(51); }
+  sound_scene() { return new Float32Array(52); }
   dispose() {}
 }

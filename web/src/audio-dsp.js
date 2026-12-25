@@ -138,7 +138,7 @@ class Texture {
   add(recording, left, right, gainLeft, gainRight, lively) {
     const { random, left: fromLeft, right: fromRight } = this;
     this.left = gainLeft; this.right = gainRight;
-    // About 40 dB under a calm sea.
+    // At least 27 dB under a calm sea.
     if (Math.max(fromLeft, fromRight, gainLeft, gainRight) < 1e-4) { for (const stream of this.streams) stream.pieces.length = 0; return; }
     this.streams.forEach((stream, index) => {
       if ((stream.wait -= BLOCK) <= 0) {
@@ -182,13 +182,13 @@ function rainDrops(rate, least) {
   return { perSquareMetre: sum, width: u => table.find(entry => entry[1] >= u * sum)?.[0] ?? 6 };
 }
 
-const CALM = { wind: 0, waves: 0, rain: 0, speed: 0, water: 0, attack: 1, load: 0, hoisted: 0, washLeft: 0, washRight: 0 };
+const CALM = { wind: 0, waves: 0, rain: 0, speed: 0, water: 0, attack: 1, load: 0, hoisted: 0, washLeft: 0, washRight: 0, openWind: 0, leaves: 0, leavesPan: 0, crickets: 0, air: 0 };
 
 export class SeaSoundDSP {
   constructor(rate, seed = 1234567) {
     this.rate = rate; this.dt = BLOCK / rate; this.position = 0;
     const random = this.random = new Random(seed), band = (hz, q) => new Band(rate / 2, hz, q, random);
-    this.layers = { hull: 1, slap: 1, sail: 1, creak: 1, wind: 1, rain: 1, surf: 1, thunder: 1, impact: 1 };
+    this.layers = { hull: 1, slap: 1, sail: 1, creak: 1, wind: 1, rain: 1, surf: 1, thunder: 1, impact: 1, leaves: 1, gulls: 1, crickets: 1 };
     this.drift = Object.fromEntries(Object.keys(this.layers).map((name, i) => [name, { level: 1.6 * random.normal(), seconds: 41 + 9 * i }]));
     this.ring = [new Float32Array(RING), new Float32Array(RING)];
     this.noise = [new Float32Array(HALF), new Float32Array(HALF)]; this.whistling = new Float32Array(BLOCK);
@@ -209,6 +209,8 @@ export class SeaSoundDSP {
       { modes: [[238, 0.1, 0.8], [415, 0.09, 1], [633, 0.07, 0.9], [1010, 0.06, 0.7], [1480, 0.045, 0.5], [2230, 0.035, 0.3], [3350, 0.025, 0.15]], rate: 34, rasp: 0.15, pan: -0.12, level: 1, share: 0.6 },
       { modes: [[310, 0.035, 0.5], [720, 0.03, 0.8], [1240, 0.028, 1], [1950, 0.022, 0.8], [2900, 0.016, 0.5], [4300, 0.012, 0.25]], rate: 85, rasp: 0.5, pan: 0.15, level: 0.45, share: 1 },
     ].map(joint => ({ ...joint, wood: new Wood(rate, joint.modes), held: undefined, next: 0.3 }));
+    this.foliage = new Texture(random); this.shore = { leaves: 0, leavesPan: 0, crickets: 0 };
+    this.crickets = Array.from({ length: 5 }, () => ({ hz: 4100 + 500 * random.uniform(), pace: 0.9 + 0.25 * random.uniform(), wait: random.uniform(), pan: 0.8 * (random.uniform() - 0.5), near: 0.3 + 0.7 * random.uniform() }));
     this.now = { ...CALM }; this.from = { ...CALM }; this.target = undefined; this.blend = 1; this.glide = 0.05;
     this.lowLeft = 0; this.lowRight = 0; this.loudness = 0; this.limit = 1;
     this.resetEvents();
@@ -221,7 +223,7 @@ export class SeaSoundDSP {
   resetThunder() { this.storms = []; }
   /** Stops everything that is still sounding from single events. */
   resetEvents() {
-    this.resetThunder(); this.long = []; this.breakers = []; for (const part of this.ring) part.fill(0);
+    this.resetThunder(); this.long = []; this.breakers = []; this.cries = []; for (const part of this.ring) part.fill(0);
     this.planks.stop(); for (const joint of this.joints) { joint.wood.stop(); joint.held = undefined; }
     this.boat = undefined; this.climb = [0, 0]; this.surge = 0; this.chop = 0; this.slapWait = 0; this.chopWait = 1; this.surfWait = [];
     this.flap = 0; this.flapSide = 1; this.snapWait = 0; this.drawing = 1;
@@ -229,7 +231,7 @@ export class SeaSoundDSP {
 
   /** The scene as it is now; it glides there over the time since the last one. */
   setState(state, elapsedSeconds = 0.05) {
-    const own = state.boats.find(boat => Math.hypot(boat.x, boat.y) < 0.01), next = { ...CALM, wind: state.wind, waves: state.waves, rain: state.rain, water: state.water };
+    const own = state.boats.find(boat => Math.hypot(boat.x, boat.y) < 0.01), next = { ...CALM, wind: state.wind, waves: state.waves, rain: state.rain, water: state.water, openWind: state.openWind, leaves: state.leaves, leavesPan: state.leavesPan, crickets: state.crickets, air: state.air };
     let left = 0, right = 0;
     for (const boat of state.boats) {
       if (boat === own) continue;
@@ -246,7 +248,13 @@ export class SeaSoundDSP {
       if (this.boat?.id === own.id) this.meetWave((own.heave - this.boat.heave) / Math.max(elapsedSeconds, 0.01), next, elapsedSeconds);
     }
     this.boat = own && { id: own.id, heave: own.heave };
-    this.shores = state.shores;
+    this.shores = state.shores; this.gulls = state.gulls;
+    // A cry stays with its bird, the one within 5 m of where it was a moment
+    // ago, and ends in its last place once that bird has left.
+    for (const cry of this.cries) {
+      const from = gull => Math.hypot(gull.x - cry.gull.x, gull.y - cry.gull.y);
+      cry.gull = this.gulls.filter(gull => from(gull) < 5).sort((a, b) => from(a) - from(b))[0] ?? cry.gull;
+    }
     this.from = { ...(this.target ? this.now : next) }; this.target = next; this.blend = 0; this.glide = clamp(elapsedSeconds, 0.02, 0.5);
     this.wanderLayers(this.glide);
   }
@@ -500,6 +508,44 @@ export class SeaSoundDSP {
       water.add(sand, left, right, gain * 0.33 * level * panLeft, gain * 0.33 * level * panRight, clamp(0.15 + 1.1 * Math.sqrt(level * 3)));
     });
   }
+  ashore(left, right) {
+    const { random, now, dt, shore, recordings } = this;
+    // The coast is looked up once a second, and a wood is not heard in steps.
+    for (const name in shore) shore[name] += (now[name] - shore[name]) * dt / 1.5;
+    // The rustle grows about with the square of the wind over the land, whose
+    // lee the boat may lie in.
+    const wind = now.openWind, rustle = this.gain('leaves') * 0.044 * shore.leaves * (wind / 7) ** 1.9 / (1 + (wind / 14) ** 1.2);
+    if (recordings.leaves) this.foliage.add(recordings.leaves, left, right, rustle * (1 - 0.8 * shore.leavesPan), rustle * (1 + 0.8 * shore.leavesPan), clamp(wind / 13));
+    // Compromise: five crickets stand for a whole shore's.
+    const loud = 0.18 * shore.crickets; if (loud < 1e-4) return;
+    for (const cricket of this.crickets) {
+      if ((cricket.wait -= dt) > 0) continue;
+      // Chirps a minute by the air's temperature (Dolbear 1897), which can fall
+      // at once in another world while the last chirps fade.
+      cricket.wait = 60 / (40 + 7 * Math.max(0, now.air - 10)) * cricket.pace * (1 + 0.12 * random.normal()) + (random.uniform() < 0.06 ? 3 + 5 * random.uniform() : 0);
+      for (let i = 0; i < 4; i++) this.sine(cricket.hz * (1 - 0.006 * i), 250, this.gain('crickets') * loud * cricket.near * (0.6 + 0.13 * i), cricket.pan + 0.6 * shore.leavesPan, 0.034 * i, 0.004);
+    }
+  }
+  /** One of the gulls about the view cries every 75 seconds on average, however many there are. */
+  cry(left, right) {
+    const { random, dt, recordings: { gull: calls } } = this; if (!calls) return;
+    if (this.gulls.length && random.uniform() < dt / 75) {
+      let n; do n = Math.floor(random.uniform() * calls.grains.length); while (calls.used.includes(n));
+      calls.used.push(n); if (calls.used.length > calls.grains.length / 2) calls.used.shift();
+      const [at, gain, length] = calls.grains[n];
+      this.cries.push({ gull: this.gulls[Math.floor(random.uniform() * this.gulls.length)], at, end: at + length, gain: 0.055 * gain, speed: 0.95 + 0.1 * random.uniform(), low: 0, left: 0, right: 0 });
+    }
+    this.cries = this.cries.filter(cry => {
+      // Compromise: as if from 20 m at least, so that a bird overhead startles nobody.
+      const { gain, pan, cutoff } = spatialGain(cry.gull.x, Math.hypot(cry.gull.y, cry.gull.height, 20)), [toLeft, toRight] = ears(pan, gain * cry.gain * this.gain('gulls'));
+      const smooth = 1 - Math.exp(-TAU * cutoff / this.rate), stepLeft = (toLeft - cry.left) / BLOCK, stepRight = (toRight - cry.right) / BLOCK, { samples } = calls;
+      for (let i = 0; i < BLOCK && cry.at < cry.end; i++, cry.at += cry.speed) {
+        const n = Math.floor(cry.at), x = samples[n] + (samples[n + 1] - samples[n]) * (cry.at - n);
+        cry.low += (x - cry.low) * smooth; left[i] += cry.low * (cry.left += stepLeft); right[i] += cry.low * (cry.right += stepRight);
+      }
+      return cry.at < cry.end;
+    });
+  }
   thunder() {
     const { dt, noise: [noiseLeft, noiseRight], bands: [left, right] } = this, gain = this.gain('thunder');
     this.storms = this.storms.filter(storm => storm.time < storm.parts.length * 0.05);
@@ -523,7 +569,7 @@ export class SeaSoundDSP {
       x ^= x << 13; x ^= x >>> 17; x ^= x << 5; noiseLeft[i] = x / 3037000500; x ^= x << 13; x ^= x >>> 17; x ^= x << 5; noiseRight[i] = x / 3037000500;
     }
     random.state = x >>> 0 || 1;
-    if (target) { this.hull(left, right); this.sail(); this.creaks(left, right); this.wind(left, right); this.rain(left, right); this.surf(left, right); }
+    if (target) { this.hull(left, right); this.sail(); this.creaks(left, right); this.wind(left, right); this.rain(left, right); this.surf(left, right); this.ashore(left, right); this.cry(left, right); }
     this.thunder(); this.long = this.long.filter(voice => voice(left, right));
     const [thudLeft, thudRight] = this.planksAt ?? [1, 0.92]; this.planks.add(this.position, left, right, thudLeft, thudRight);
     if (this.planks.quiet > RUNG_OUT) this.planksAt = undefined;
