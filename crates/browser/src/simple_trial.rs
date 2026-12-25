@@ -5,15 +5,15 @@
 //! The boats weigh most to the eye and the water least.
 //!
 //! It shows what the other graphics levels show and hides what they hide:
-//! unlit ground, ice and wrecks are as visible as `Sight` finds them.
+//! unlit ground, ice, wrecks and the trader are as visible as `Sight` finds them.
 //!
 //! Rain isn't drawn but fades everything as much as it does there.
 //!
 //! Compromises: glare, foam, haze and cloud shadows, which can hide things from
 //! others for a moment, aren't drawn; the waves, the wind and the boats' paths
 //! show in the dark, so that there is a picture at all; and a Salvage Run's
-//! boats show neither their hold, the water aboard, how far they lean nor a
-//! piece while it is lifted.
+//! boats show neither their hold, a piece while it is lifted nor how their crews
+//! row and push.
 
 use std::f64::consts::{PI, TAU};
 
@@ -21,14 +21,16 @@ use bytemuck::{Pod, Zeroable};
 use game::{
     NIGHT_SKY_LIGHT, ZENITH_DAYLIGHT_LUX, celestial_lighting, dinghy_parameters, ocean_wave_table,
     procedural_ground_elevation_m, procedural_world_environment_interpolated, rain_rate_mm_h,
-    sea_orbital_displacement_m,
+    salvage::Goods, sea_orbital_displacement_m,
 };
 use half::f16;
 use rapier2d_f64::glamx::Vec2 as Vector;
 use simulation::{TICKS_PER_SECOND, WorldGeometry, flat_plate_force};
 
 use crate::{
-    BoatScene, FOUNDERING_SECONDS, Flotsam, exposure_target,
+    BoatScene, FOUNDERING_SECONDS, Flotsam,
+    boat_asset::{BOAT_HULL_DRAFT_M, BOAT_SHEER_ABOVE_KEEL_M},
+    exposure_target,
     lantern::lantern_intensity_cd,
     view_width_m,
     wake::{WakeBoat, WakeTracks, water_drift_m_s, water_motion},
@@ -111,7 +113,7 @@ impl Sight {
         let lanterns: Vec<_> = frame
             .scenes
             .iter()
-            .filter(|scene| !scene.wreck && intensity_cd > 0.0)
+            .filter(|scene| !scene.wreck && !scene.trader && intensity_cd > 0.0)
             .map(|scene| {
                 let [x, y] = (scene.sail_m[0] - frame.camera_m).to_array();
                 let light = intensity_cd / ZENITH_DAYLIGHT_LUX;
@@ -433,6 +435,7 @@ impl Sketch {
         self.shapes.fill(&hull, self.ink(fill, 1.0));
         let outline = if scene.recently_damaged { HIT } else { WHITE };
         self.outline(&hull, 2.4, self.ink(outline, 1.0));
+        self.water_aboard(scene, &hull);
 
         let [hinge, tip] = drawn_rudder(scene, camera_m);
         for (width, ink) in [(8.0, WATER[0]), (5.5, WHITE)] {
@@ -440,6 +443,56 @@ impl Sketch {
                 .line(hinge, tip, width * self.line_m, self.ink(ink, 1.0));
         }
         self.sail(scene, camera_m);
+    }
+
+    /// Water spreads from the middle of the floor, as far as `bilge_water` in
+    /// boat_sprites.rs draws it. Compromise: a lean shows as water that reaches in
+    /// from a low side, the further the nearer the rail there comes to the sea,
+    /// though it comes in only once the rail is under.
+    fn water_aboard(&mut self, scene: &BoatScene, hull: &[Vector; 15]) {
+        const LOW_RAIL_M: f32 = 0.25;
+        let color = self.ink(WATER[2], 1.0);
+        let middle = hull[4].midpoint(hull[11]);
+        if scene.flooded > 0.0 {
+            let spread = 0.78 * (scene.flooded / 0.25).min(1.0).sqrt();
+            let pool = hull.map(|corner| middle.lerp(corner, spread));
+            self.shapes.fill(&pool, color);
+            self.outline(&pool, 1.0, color);
+        }
+        let ahead = (hull[0] - middle).normalize_or_zero();
+        let freeboard_m = BOAT_SHEER_ABOVE_KEEL_M - BOAT_HULL_DRAFT_M - scene.sinkage_m;
+        for (first, to_port) in [(0, -1.0), (8, 1.0)] {
+            let rail_m = freeboard_m - to_port * scene.heel * 0.5 * scene.hull.beam_m as f32;
+            let reach = 0.8 * (1.0 - rail_m / LOW_RAIL_M).clamp(0.0, 1.0);
+            if reach > 0.0 {
+                let inner = |corner: Vector| {
+                    corner.lerp(middle + ahead * ahead.dot(corner - middle), reach)
+                };
+                for index in first..first + 7 {
+                    let [from, to] = [hull[index], hull[(index + 1) % hull.len()]];
+                    let [inner_from, inner_to] = [inner(from), inner(to)];
+                    self.shapes.fill(&[from, to, inner_to, inner_from], color);
+                    self.shapes.line(inner_from, inner_to, self.line_m, color);
+                }
+            }
+        }
+    }
+
+    /// Whoever buys cargo has some on deck, and no sail. The trader carries no
+    /// light.
+    fn trader(&mut self, scene: &BoatScene, camera_m: Vector, sight: &Sight) {
+        let hull = scene.hull_m.map(|point| point - camera_m);
+        let middle = hull[4].midpoint(hull[11]);
+        let shown = sight.of(middle);
+        self.shapes.fill(&hull, self.ink(WATER[0], shown));
+        self.outline(&hull, 2.4, self.ink(WHITE, shown));
+        let ahead = (hull[0] - middle).normalize_or_zero();
+        for along_m in [-2.2, -1.1, 0.0, 1.1] {
+            for across_m in [-0.5, 0.5] {
+                let at = middle + ahead * along_m + ahead.perp() * across_m;
+                self.piece(Goods::Crate, at, ahead, shown);
+            }
+        }
     }
 
     fn outline(&mut self, hull: &[Vector], width: f32, color: [f32; 4]) {
@@ -509,8 +562,17 @@ impl Sketch {
         sight: &Sight,
     ) {
         let at = from_camera(world_geometry, camera_m, flotsam.position_m);
-        let [length_m, width_m, _] = flotsam.goods.size_m().map(|size_m| 0.5 * size_m as f32);
-        let along = Vector::from_angle(flotsam.heading_rad);
+        let left = 1.0 - flotsam.sunk_m / game::salvage::SUNK_M as f32;
+        self.piece(
+            flotsam.goods,
+            at,
+            Vector::from_angle(flotsam.heading_rad),
+            left.max(0.0) * sight.of(at),
+        );
+    }
+
+    fn piece(&mut self, goods: Goods, at: Vector, along: Vector, shown: f32) {
+        let [length_m, width_m, _] = goods.size_m().map(|size_m| 0.5 * size_m as f32);
         let across = along.perp() * width_m;
         let along = along * length_m;
         let corners = [
@@ -519,9 +581,7 @@ impl Sketch {
             at - along - across,
             at + along - across,
         ];
-        let left = 1.0 - flotsam.sunk_m / game::salvage::SUNK_M as f32;
-        self.shapes
-            .fill(&corners, self.ink(CARGO, left.max(0.0) * sight.of(at)));
+        self.shapes.fill(&corners, self.ink(CARGO, shown));
     }
 }
 
@@ -814,7 +874,7 @@ impl SimpleTrialPicture {
             .scenes
             .iter()
             .enumerate()
-            .filter(|(_, scene)| !scene.wreck)
+            .filter(|(_, scene)| !scene.wreck && !scene.trader)
             .map(|(index, scene)| {
                 let boat =
                     WakeBoat::of_scene(scene, frame.world_geometry, frame.match_seed, seconds);
@@ -925,7 +985,11 @@ impl SimpleTrialPicture {
                 sketch.path_sailed(&path, rudder_tip.distance(boat) + 0.15);
             }
         }
-        for flotsam in frame.flotsam {
+        let (aloft, afloat): (Vec<_>, Vec<_>) = frame
+            .flotsam
+            .iter()
+            .partition(|flotsam| flotsam.aloft_m > 0.0);
+        for flotsam in afloat {
             sketch.flotsam(flotsam, world_geometry, frame.camera_m, &sight);
         }
         for scene in frame.scenes {
@@ -941,9 +1005,14 @@ impl SimpleTrialPicture {
         for scene in frame.scenes.iter().rev() {
             if scene.wreck {
                 sketch.wreck(scene, frame.camera_m, &sight);
+            } else if scene.trader {
+                sketch.trader(scene, frame.camera_m, &sight);
             } else {
                 sketch.boat(scene, frame.camera_m);
             }
+        }
+        for flotsam in aloft {
+            sketch.flotsam(flotsam, world_geometry, frame.camera_m, &sight);
         }
         let shapes = sketch.shapes;
 
@@ -1152,6 +1221,13 @@ mod tests {
         assert!(night.of(away) < 0.005, "{}", night.of(away));
         let noon = Sight::new(world, &frame, sky(0.5));
         assert!(noon.of(away) > 0.9, "{}", noon.of(away));
+
+        let mut trader = frame.scenes[0].clone();
+        trader.trader = true;
+        let [with_trader, alone] = [std::slice::from_ref(&trader), &[]].map(|scenes| {
+            Sight::new(world, &SimpleTrialFrame { scenes, ..frame }, sky(0.0)).of(beside)
+        });
+        assert_eq!(with_trader, alone);
     }
 
     #[test]
