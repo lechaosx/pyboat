@@ -1,29 +1,46 @@
 use browser::MultiplayerClient;
-use protocol::{ClientMessage, ServerMessage, decode_server_message, encode_client_message};
+use protocol::{
+    ClientMessage, ServerMessage, SnapshotParts, decode_server_message, encode_client_message,
+    stream_message, take_stream_message,
+};
 use simulation::TICKS_PER_SECOND;
 use tokio::time::{Duration, timeout};
-use wtransport::{ClientConfig, Connection, Endpoint, Identity};
+use wtransport::{ClientConfig, Connection, Endpoint, Identity, RecvStream};
 
 const TICK_SECONDS: f64 = 1.0 / TICKS_PER_SECOND as f64;
 
-async fn next_server_message(connection: &Connection) -> ServerMessage {
-    let message = timeout(Duration::from_secs(1), async {
-        tokio::select! {
-            datagram = connection.receive_datagram() => datagram.unwrap().to_vec(),
-            stream = connection.accept_uni() => {
-                let mut stream = stream.unwrap();
-                let mut message = Vec::new();
-                let mut buffer = [0; 512];
-                while let Some(read) = stream.read(&mut buffer).await.unwrap() {
-                    message.extend_from_slice(&buffer[..read]);
+struct FromServer {
+    connection: Connection,
+    stream: RecvStream,
+    received: Vec<u8>,
+    parts: SnapshotParts,
+}
+
+impl FromServer {
+    async fn next(&mut self) -> ServerMessage {
+        let message = timeout(Duration::from_secs(1), async {
+            let mut buffer = [0; 512];
+            loop {
+                if let Some(message) = take_stream_message(&mut self.received, usize::MAX).unwrap()
+                {
+                    break message;
                 }
-                message
+                tokio::select! {
+                    datagram = self.connection.receive_datagram() => {
+                        if let Some(snapshot) = self.parts.accept(&datagram.unwrap()) {
+                            break snapshot;
+                        }
+                    }
+                    read = self.stream.read(&mut buffer) => {
+                        self.received.extend_from_slice(&buffer[..read.unwrap().unwrap()]);
+                    }
+                }
             }
-        }
-    })
-    .await
-    .unwrap();
-    decode_server_message(&message).unwrap()
+        })
+        .await
+        .unwrap();
+        decode_server_message(&message).unwrap()
+    }
 }
 
 #[tokio::test]
@@ -46,19 +63,25 @@ async fn browser_client_predicts_and_reconciles_against_the_real_server() {
         .connect(&format!("https://127.0.0.1:{}/game", address.port()))
         .await
         .unwrap();
+    let mut from_server = FromServer {
+        stream: connection.accept_uni().await.unwrap(),
+        connection: connection.clone(),
+        received: Vec::new(),
+        parts: SnapshotParts::default(),
+    };
     let mut client = MultiplayerClient::new();
 
-    client.accept(next_server_message(&connection).await);
+    client.accept(from_server.next().await);
     let join = encode_client_message(&ClientMessage::Join {
         input_sequence: 1,
         nickname: "Sailor".into(),
     })
     .unwrap();
     let mut stream = connection.open_uni().await.unwrap().await.unwrap();
-    stream.write_all(&join).await.unwrap();
+    stream.write_all(&stream_message(&join)).await.unwrap();
     stream.finish().await.unwrap();
     while client.player_id().is_none() {
-        client.accept(next_server_message(&connection).await);
+        client.accept(from_server.next().await);
     }
     let player_id = client.player_id().unwrap().to_owned();
     client.set_motion_intent(1.0, 0.5);
@@ -79,7 +102,7 @@ async fn browser_client_predicts_and_reconciles_against_the_real_server() {
                 }
             }
 
-            let message = next_server_message(&connection).await;
+            let message = from_server.next().await;
             let local = match &message {
                 ServerMessage::Snapshot { boats, .. } => {
                     received_snapshots += 1;

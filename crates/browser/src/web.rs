@@ -13,17 +13,15 @@ use std::{
 
 use bytemuck::{Pod, Zeroable};
 use bytes::Bytes;
-use futures_util::{
-    future::{Either, select},
-    stream::{FuturesUnordered, StreamExt},
-};
+use futures_util::future::{Either, select};
 use game::{
     OCEAN_WAVE_BAND_COUNT, OCEAN_WAVE_DIRECTIONS, celestial_orbit,
     scalar_field_time_coordinates_interpolated, vector_field_time_coordinates_interpolated,
     world_celestial_conditions,
 };
 use protocol::{
-    CloseReason, ServerMessage, decode_server_message_with_leave_support, encode_client_message,
+    CloseReason, LANES, ServerMessage, SnapshotParts, decode_server_message_with_leave_support,
+    encode_client_message, stream_message, take_stream_message,
 };
 use rapier2d_f64::glamx::Vec2 as Vector;
 use simulation::{TICKS_PER_SECOND, WorldGeometry};
@@ -31,7 +29,7 @@ use url::Url;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::HtmlCanvasElement;
-use web_transport_wasm::{ClientBuilder, RecvStream, Session};
+use web_transport_wasm::{RecvStream, SendStream, Session};
 use wgpu::CurrentSurfaceTexture;
 
 use crate::frame_queue::{FramePermit, FrameQueue};
@@ -46,13 +44,45 @@ use crate::{
     OCEAN_WAVE_BAND_ROTATION_ROWS, Resolution, ResolutionController, SCENE_SHADER,
     SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, SalvageRun, ScenePicture, TerrainCache,
     TerrainCachePass, TerrainDepth, ViewCloudMotion, WAVE_GRID_LAYER, WaveTiles,
-    append_reliable_server_message_chunk, baked_surface_sizes, bounded_canvas_dimensions,
-    cloud_noise_time_uniforms, disconnect_and_clear_pending_snapshot, field_grids,
-    gameplay_view_height_m, noise_time_uniform, ocean_wave_uniforms, queue_latest_snapshot,
-    requeue_failed_viewport, sample_view_cloud_state, scale_bar, scene_render_size,
-    seasonal_phase_factors, surface_height_texture, view_width_m, visual_pixel_footprint_m,
-    wave_tile_uniforms, webtransport_server_url, zoom_view_height_m,
+    baked_surface_sizes, bounded_canvas_dimensions, cloud_noise_time_uniforms,
+    disconnect_and_clear_pending_snapshot, field_grids, gameplay_view_height_m, noise_time_uniform,
+    ocean_wave_uniforms, queue_latest_snapshot, sample_view_cloud_state, scale_bar,
+    scene_render_size, seasonal_phase_factors, surface_height_texture, view_width_m,
+    visual_pixel_footprint_m, wave_tile_uniforms, webtransport_server_url, zoom_view_height_m,
 };
+
+#[wasm_bindgen(inline_js = "
+export function hasDatagrams() { return 'datagrams' in WebTransport.prototype; }
+export async function openTransport(url, certificateHash, datagramsWaiting) {
+    const transport = new WebTransport(url, {
+        allowPooling: false,
+        requireUnreliable: true,
+        ...certificateHash && { serverCertificateHashes: [{ algorithm: 'sha-256', value: certificateHash }] },
+    });
+    // Older versions of Safari know only the second name, newer ones the first.
+    if (hasDatagrams()) Object.assign(transport.datagrams, {
+        incomingMaxBufferedDatagrams: datagramsWaiting, incomingHighWaterMark: datagramsWaiting,
+    });
+    await transport.ready;
+    return transport;
+}
+")]
+extern "C" {
+    /// While the page is busy the browser keeps `datagrams_waiting` datagrams for
+    /// it. Without this number Safari keeps one, but a snapshot can come in
+    /// several.
+    #[wasm_bindgen(js_name = openTransport, catch)]
+    async fn open_transport(
+        url: &str,
+        certificate_hash: Option<Vec<u8>>,
+        datagrams_waiting: u32,
+    ) -> Result<web_sys::WebTransport, JsValue>;
+
+    /// Whether WebTransport has datagrams here. Safari on iOS 26.6 is reported
+    /// to lack them (WebKit bug 322201), and asking for them then throws.
+    #[wasm_bindgen(js_name = hasDatagrams)]
+    fn has_datagrams() -> bool;
+}
 
 #[wasm_bindgen(
     inline_js = "export function canvasHasHdrOutput(canvas) { return canvas.getContext('webgpu').getConfiguration?.()?.toneMapping?.mode === 'extended' && matchMedia('(dynamic-range: high)').matches; }"
@@ -245,8 +275,16 @@ use crate::{PLAYGROUND_STARTUP_SHADER, sample_world_geometry};
 #[cfg(feature = "playground")]
 use game::{celestial_lighting, moon_phase, procedural_world_environment_interpolated};
 
-const MAXIMUM_PENDING_DATAGRAMS: usize = 15;
-const MAXIMUM_CONCURRENT_RELIABLE_RECEIVES: usize = 8;
+const MAXIMUM_PENDING_INPUTS: usize = 15;
+/// Room for several of the largest snapshots while the page is busy with a frame.
+/// The browser throws away the oldest datagrams beyond it.
+const MAXIMUM_WAITING_DATAGRAMS: u32 = 64;
+/// How long a match may stay silent before the page connects again, in time that
+/// it spends drawing. The server sends something every tick, so silence means a
+/// connection that carries nothing, such as that of a phone which has left a
+/// network, or Safari's if it takes no more from streams (`protocol::LANES`). A
+/// change of cells should interrupt it for a shorter time.
+const MAXIMUM_SILENCE_SECONDS: f64 = 5.0;
 
 #[cfg(feature = "playground")]
 #[wasm_bindgen]
@@ -3237,10 +3275,7 @@ pub struct BrowserGame {
     pending_snapshot: Rc<RefCell<Option<ServerMessage>>>,
     connection_status: Rc<Cell<ConnectionStatus>>,
     transport: Rc<RefCell<Option<Session>>>,
-    pending_datagrams: Rc<RefCell<VecDeque<Vec<u8>>>>,
-    pending_viewport: Rc<RefCell<Option<Vec<u8>>>>,
-    sending_datagrams: Rc<Cell<bool>>,
-    sending_reliable: Rc<Cell<bool>>,
+    outbox: Rc<RefCell<Outbox>>,
     renderer: Box<dyn Picture>,
     device: crate::Device,
     reference_view_height_m: f32,
@@ -3256,6 +3291,7 @@ pub struct BrowserGame {
     sound_sampler: crate::sound::SoundSampler,
     boat_key: String,
     last_heard_ms: f64,
+    silent_seconds: f64,
     /// The salvage run played instead of the match.
     salvage: Option<SalvageRun>,
     /// The next run, which lives through the time before the player comes while
@@ -3330,10 +3366,7 @@ impl BrowserGame {
         let pending_snapshot = Rc::new(RefCell::new(None));
         let connection_status = Rc::new(Cell::new(ConnectionStatus::Connecting));
         let transport = Rc::new(RefCell::new(None));
-        let pending_datagrams = Rc::new(RefCell::new(VecDeque::new()));
-        let pending_viewport = Rc::new(RefCell::new(None));
-        let sending_datagrams = Rc::new(Cell::new(false));
-        let sending_reliable = Rc::new(Cell::new(false));
+        let outbox = Rc::default();
 
         connect_webtransport(
             &boat_key,
@@ -3341,10 +3374,7 @@ impl BrowserGame {
             Rc::clone(&pending_snapshot),
             Rc::clone(&connection_status),
             Rc::clone(&transport),
-            Rc::clone(&pending_datagrams),
-            Rc::clone(&pending_viewport),
-            Rc::clone(&sending_datagrams),
-            Rc::clone(&sending_reliable),
+            Rc::clone(&outbox),
         )?;
         build_pipelines_asynchronously(touch_screen);
         let mut open_water_build = None;
@@ -3399,10 +3429,7 @@ impl BrowserGame {
             pending_snapshot,
             connection_status,
             transport,
-            pending_datagrams,
-            pending_viewport,
-            sending_datagrams,
-            sending_reliable,
+            outbox,
             renderer,
             device,
             reference_view_height_m: DEFAULT_VIEW_HEIGHT_M,
@@ -3417,6 +3444,7 @@ impl BrowserGame {
             sound_sampler: crate::sound::SoundSampler::default(),
             boat_key,
             last_heard_ms: 0.0,
+            silent_seconds: 0.0,
             salvage: None,
             salvage_ahead: None,
             salvage_wanted: None,
@@ -3524,6 +3552,17 @@ impl BrowserGame {
         if self.salvage.is_some() {
             return self.salvage_frame(elapsed_seconds, salvage_waits);
         }
+        if self.connection_status.get() == ConnectionStatus::Open {
+            // A page that was hidden comes back with one long frame.
+            self.silent_seconds = match *self.pending_snapshot.borrow() {
+                Some(_) => 0.0,
+                None => self.silent_seconds + elapsed_seconds.min(1.0),
+            };
+            if self.silent_seconds > MAXIMUM_SILENCE_SECONDS {
+                self.shutdown();
+                return Ok(());
+            }
+        }
         let frame_permit = self.renderer.begin_frame(elapsed_seconds);
         {
             let mut client = self.client.borrow_mut();
@@ -3588,15 +3627,11 @@ impl BrowserGame {
         drop(client);
         let viewport = self.client.borrow_mut().update_viewport();
         if let Some(viewport) = viewport {
-            self.pending_viewport
-                .replace(Some(encode_client_message(&viewport).map_err(js_error)?));
+            let viewport = encode_client_message(&viewport).map_err(js_error)?;
+            self.outbox.borrow_mut().viewport = Some(viewport);
+            send_waiting(&self.outbox);
         }
         self.send_inputs(inputs)?;
-        pump_reliable(
-            &self.transport,
-            &self.pending_viewport,
-            &self.sending_reliable,
-        );
         let Some(frame_permit) = frame_permit else {
             return Ok(());
         };
@@ -3685,19 +3720,22 @@ impl BrowserGame {
         ])
     }
 
+    fn send_message(&self, message: &protocol::ClientMessage) -> Result<(), JsValue> {
+        let message = encode_client_message(message).map_err(js_error)?;
+        self.outbox.borrow_mut().messages.push_back(message);
+        send_waiting(&self.outbox);
+        Ok(())
+    }
+
     fn send_inputs(&self, inputs: Vec<protocol::ClientMessage>) -> Result<(), JsValue> {
         for input in inputs {
-            let mut pending = self.pending_datagrams.borrow_mut();
-            if pending.len() == MAXIMUM_PENDING_DATAGRAMS {
-                pending.pop_front();
+            let waiting = &mut self.outbox.borrow_mut().inputs;
+            if waiting.len() == MAXIMUM_PENDING_INPUTS {
+                waiting.pop_front();
             }
-            pending.push_back(encode_client_message(&input).map_err(js_error)?);
+            waiting.push_back(encode_client_message(&input).map_err(js_error)?);
         }
-        pump_datagrams(
-            &self.transport,
-            &self.pending_datagrams,
-            &self.sending_datagrams,
-        );
+        send_waiting(&self.outbox);
         Ok(())
     }
 
@@ -3756,8 +3794,6 @@ impl BrowserGame {
 
     fn shutdown(&mut self) {
         self.connection_status.set(ConnectionStatus::Lost);
-        self.pending_datagrams.borrow_mut().clear();
-        self.pending_viewport.borrow_mut().take();
         disconnect_and_clear_pending_snapshot(
             &mut self.client.borrow_mut(),
             &mut self.pending_snapshot.borrow_mut(),
@@ -3782,10 +3818,8 @@ impl BrowserGame {
         self.pending_snapshot = Rc::new(RefCell::new(None));
         self.connection_status = Rc::new(Cell::new(ConnectionStatus::Connecting));
         self.transport = Rc::new(RefCell::new(None));
-        self.pending_datagrams = Rc::new(RefCell::new(VecDeque::new()));
-        self.pending_viewport = Rc::new(RefCell::new(None));
-        self.sending_datagrams = Rc::new(Cell::new(false));
-        self.sending_reliable = Rc::new(Cell::new(false));
+        self.outbox = Rc::default();
+        self.silent_seconds = 0.0;
         self.joining_seconds = None;
         self.leaving = false;
         self.open_water_build = None;
@@ -3799,10 +3833,7 @@ impl BrowserGame {
             Rc::clone(&self.pending_snapshot),
             Rc::clone(&self.connection_status),
             Rc::clone(&self.transport),
-            Rc::clone(&self.pending_datagrams),
-            Rc::clone(&self.pending_viewport),
-            Rc::clone(&self.sending_datagrams),
-            Rc::clone(&self.sending_reliable),
+            Rc::clone(&self.outbox),
         )
     }
 
@@ -3861,32 +3892,13 @@ impl BrowserGame {
         if !matches!(self.session_state().as_str(), "ready" | "dead") {
             return Ok(());
         }
-        let message = encode_client_message(&protocol::ClientMessage::Join {
-            nickname,
-            input_sequence: self.client.borrow().next_input_sequence,
-        })
-        .map_err(js_error)?;
-        let Some(session) = self.transport.borrow().clone() else {
-            return Ok(());
-        };
         self.joining_seconds = Some(0.0);
         self.client.borrow_mut().set_motion_intent(0.0, 0.0);
-        let status = Rc::clone(&self.connection_status);
-        let client = Rc::clone(&self.client);
-        let pending = Rc::clone(&self.pending_snapshot);
-        spawn_local(async move {
-            if !send_reliable_message(&session, &message).await
-                && status.get() == ConnectionStatus::Open
-            {
-                status.set(ConnectionStatus::Lost);
-                disconnect_and_clear_pending_snapshot(
-                    &mut client.borrow_mut(),
-                    &mut pending.borrow_mut(),
-                );
-                session.close(1, "Join request failed");
-            }
-        });
-        Ok(())
+        let input_sequence = self.client.borrow().next_input_sequence;
+        self.send_message(&protocol::ClientMessage::Join {
+            nickname,
+            input_sequence,
+        })
     }
 
     pub fn supports_leaving_boat(&self) -> bool {
@@ -3900,32 +3912,9 @@ impl BrowserGame {
         let Some(boat_id) = self.controlled_boat_id() else {
             return Ok(());
         };
-        let Some(session) = self.transport.borrow().clone() else {
-            return Ok(());
-        };
-        let message = encode_client_message(&protocol::ClientMessage::LeaveBoat {
-            boat_id: boat_id.clone(),
-        })
-        .map_err(js_error)?;
         self.leaving = true;
         self.client.borrow_mut().set_motion_intent(0.0, 0.0);
-        let status = Rc::clone(&self.connection_status);
-        let client = Rc::clone(&self.client);
-        let pending = Rc::clone(&self.pending_snapshot);
-        spawn_local(async move {
-            if !send_reliable_message(&session, &message).await
-                && status.get() == ConnectionStatus::Open
-                && client.borrow().player_id() == Some(boat_id.as_str())
-            {
-                status.set(ConnectionStatus::Lost);
-                disconnect_and_clear_pending_snapshot(
-                    &mut client.borrow_mut(),
-                    &mut pending.borrow_mut(),
-                );
-                session.close(1, "Leave boat request failed");
-            }
-        });
-        Ok(())
+        self.send_message(&protocol::ClientMessage::LeaveBoat { boat_id })
     }
 
     /// When the last snapshot arrived, by the clock that also runs while the
@@ -3989,35 +3978,26 @@ impl BrowserGame {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn connect_webtransport(
     boat_key: &str,
     protocol_client: Rc<RefCell<MultiplayerClient>>,
     pending_snapshot: Rc<RefCell<Option<ServerMessage>>>,
     connection_status: Rc<Cell<ConnectionStatus>>,
     transport: Rc<RefCell<Option<Session>>>,
-    pending_datagrams: Rc<RefCell<VecDeque<Vec<u8>>>>,
-    pending_viewport: Rc<RefCell<Option<Vec<u8>>>>,
-    sending_datagrams: Rc<Cell<bool>>,
-    sending_reliable: Rc<Cell<bool>>,
+    outbox: Rc<RefCell<Outbox>>,
 ) -> Result<(), JsValue> {
     let url = format!("{}{}{boat_key}", server_url()?, protocol::BOAT_KEY_QUERY);
     let url = Url::parse(&url).map_err(js_error)?;
-    let builder = ClientBuilder::new()
-        .with_pooling(false)
-        .with_unreliable(true);
-    let webtransport_client = match configured_certificate_hash()? {
-        Some(hash) => builder.with_server_certificate_hashes(vec![hash]),
-        None => builder.with_system_roots(),
-    };
+    let certificate_hash = configured_certificate_hash()?;
 
     spawn_local(async move {
-        let session = match webtransport_client.connect(url).await {
-            Ok(session) => session,
+        let opened = open_transport(url.as_str(), certificate_hash, MAXIMUM_WAITING_DATAGRAMS);
+        let session = match opened.await {
+            Ok(opened) => Session::new(opened, url),
             Err(error) => {
                 if connection_status.get() == ConnectionStatus::Connecting {
                     protocol_client.borrow_mut().disconnect();
-                    log_transport_error(&error.to_string());
+                    log_transport_error(&format!("{error:?}"));
                     connection_status.set(ConnectionStatus::Unreachable);
                 }
                 return;
@@ -4029,14 +4009,16 @@ fn connect_webtransport(
         }
         transport.replace(Some(session.clone()));
         connection_status.set(ConnectionStatus::Open);
-        receive_datagrams(
-            session.clone(),
-            Rc::clone(&protocol_client),
-            Rc::clone(&pending_snapshot),
-            Rc::clone(&connection_status),
-            Rc::clone(&transport),
-        );
-        receive_reliable_messages(
+        if has_datagrams() {
+            receive_datagrams(
+                session.clone(),
+                Rc::clone(&protocol_client),
+                Rc::clone(&pending_snapshot),
+                Rc::clone(&connection_status),
+                Rc::clone(&transport),
+            );
+        }
+        receive_streams(
             session.clone(),
             Rc::clone(&protocol_client),
             Rc::clone(&pending_snapshot),
@@ -4044,14 +4026,28 @@ fn connect_webtransport(
             Rc::clone(&transport),
         );
         watch_connection_close(
-            session,
-            protocol_client,
-            connection_status,
+            session.clone(),
+            Rc::clone(&protocol_client),
+            Rc::clone(&connection_status),
             Rc::clone(&pending_snapshot),
             Rc::clone(&transport),
         );
-        pump_datagrams(&transport, &pending_datagrams, &sending_datagrams);
-        pump_reliable(&transport, &pending_viewport, &sending_reliable);
+        match Sender::open(session.clone()).await {
+            Ok(sender) => {
+                outbox.borrow_mut().sender = Some(sender);
+                send_waiting(&outbox);
+            }
+            // The browser can refuse a stream while snapshots go on, and then
+            // nobody could join or steer.
+            Err(_) => fail_protocol(
+                &session,
+                &protocol_client,
+                &pending_snapshot,
+                &connection_status,
+                &transport,
+                ConnectionStatus::Lost,
+            ),
+        }
     });
     Ok(())
 }
@@ -4064,7 +4060,11 @@ fn receive_datagrams(
     transport: Rc<RefCell<Option<Session>>>,
 ) {
     spawn_local(async move {
-        while let Ok(message) = session.recv_datagram().await {
+        let mut parts = SnapshotParts::default();
+        while let Ok(datagram) = session.recv_datagram().await {
+            let Some(message) = parts.accept(&datagram) else {
+                continue;
+            };
             if let Err(failure) = accept_server_message(
                 &message,
                 &protocol_client,
@@ -4085,7 +4085,7 @@ fn receive_datagrams(
     });
 }
 
-fn receive_reliable_messages(
+fn receive_streams(
     session: Session,
     protocol_client: Rc<RefCell<MultiplayerClient>>,
     pending_snapshot: Rc<RefCell<Option<ServerMessage>>>,
@@ -4093,90 +4093,48 @@ fn receive_reliable_messages(
     transport: Rc<RefCell<Option<Session>>>,
 ) {
     spawn_local(async move {
-        let mut reads = FuturesUnordered::new();
-        loop {
-            if reads.is_empty() {
-                match session.accept_uni().await {
-                    Ok(stream) => reads.push(read_reliable_server_message(stream)),
-                    Err(_) => break,
-                }
-                continue;
-            }
-            let message = if reads.len() >= MAXIMUM_CONCURRENT_RELIABLE_RECEIVES {
-                reads
-                    .next()
-                    .await
-                    .unwrap_or(ReliableServerMessageRead::Discarded)
-            } else {
-                match select(Box::pin(session.accept_uni()), Box::pin(reads.next())).await {
-                    Either::Left((stream, read)) => {
-                        drop(read);
-                        match stream {
-                            Ok(stream) => reads.push(read_reliable_server_message(stream)),
-                            Err(_) => break,
-                        }
-                        continue;
-                    }
-                    Either::Right((message, accept)) => {
-                        drop(accept);
-                        message.unwrap_or(ReliableServerMessageRead::Discarded)
-                    }
-                }
-            };
-            let message = match message {
-                ReliableServerMessageRead::Complete(message) => message,
-                ReliableServerMessageRead::Discarded => continue,
-                ReliableServerMessageRead::TooLarge => {
+        while let Ok(stream) = session.accept_uni().await {
+            let session = session.clone();
+            let protocol_client = Rc::clone(&protocol_client);
+            let pending_snapshot = Rc::clone(&pending_snapshot);
+            let connection_status = Rc::clone(&connection_status);
+            let transport = Rc::clone(&transport);
+            spawn_local(async move {
+                let read = read_stream(stream, |message| {
+                    accept_server_message(
+                        message,
+                        &protocol_client,
+                        &pending_snapshot,
+                        &connection_status,
+                    )
+                });
+                if let Err(failure) = read.await {
                     fail_protocol(
                         &session,
                         &protocol_client,
                         &pending_snapshot,
                         &connection_status,
                         &transport,
-                        ConnectionStatus::Lost,
+                        failure,
                     );
-                    break;
                 }
-            };
-            if let Err(failure) = accept_server_message(
-                &message,
-                &protocol_client,
-                &pending_snapshot,
-                &connection_status,
-            ) {
-                fail_protocol(
-                    &session,
-                    &protocol_client,
-                    &pending_snapshot,
-                    &connection_status,
-                    &transport,
-                    failure,
-                );
-                break;
-            }
+            });
         }
     });
 }
 
-enum ReliableServerMessageRead {
-    Complete(Vec<u8>),
-    Discarded,
-    TooLarge,
-}
-
-async fn read_reliable_server_message(mut stream: RecvStream) -> ReliableServerMessageRead {
-    let mut message = Vec::new();
-    loop {
-        match stream.read(MAX_SERVER_MESSAGE_BYTES + 1).await {
-            Ok(Some(chunk)) => {
-                if !append_reliable_server_message_chunk(&mut message, &chunk) {
-                    return ReliableServerMessageRead::TooLarge;
-                }
-            }
-            Ok(None) => return ReliableServerMessageRead::Complete(message),
-            Err(_) => return ReliableServerMessageRead::Discarded,
+async fn read_stream(
+    mut stream: RecvStream,
+    accept: impl Fn(&[u8]) -> Result<(), ConnectionStatus>,
+) -> Result<(), ConnectionStatus> {
+    let mut received = Vec::new();
+    while let Ok(Some(chunk)) = stream.read(MAX_SERVER_MESSAGE_BYTES).await {
+        received.extend_from_slice(&chunk);
+        while let Some(message) = take_stream_message(&mut received, MAX_SERVER_MESSAGE_BYTES)? {
+            accept(&message)?;
         }
     }
+    Ok(())
 }
 
 fn accept_server_message(
@@ -4253,74 +4211,87 @@ fn watch_connection_close(
     });
 }
 
-fn pump_datagrams(
-    transport: &Rc<RefCell<Option<Session>>>,
-    pending: &Rc<RefCell<VecDeque<Vec<u8>>>>,
-    sending: &Rc<Cell<bool>>,
-) {
-    if sending.get() {
-        return;
-    }
-    let Some(session) = transport.borrow().clone() else {
-        return;
-    };
-    sending.set(true);
-    let pending = Rc::clone(pending);
-    let sending = Rc::clone(sending);
-    spawn_local(async move {
-        loop {
-            let Some(message) = pending.borrow_mut().pop_front() else {
-                break;
-            };
-            if session.send_datagram(Bytes::from(message)).await.is_err() {
-                pending.borrow_mut().clear();
-                break;
-            }
-        }
-        sending.set(false);
-    });
+/// What the page has yet to send.
+#[derive(Default)]
+struct Outbox {
+    /// Joining and leaving, which must arrive.
+    messages: VecDeque<Vec<u8>>,
+    /// What to watch, of which only the newest matters.
+    viewport: Option<Vec<u8>>,
+    inputs: VecDeque<Vec<u8>>,
+    /// Absent until the connection is open and while it is sending.
+    sender: Option<Sender>,
 }
 
-fn pump_reliable(
-    transport: &Rc<RefCell<Option<Session>>>,
-    pending: &Rc<RefCell<Option<Vec<u8>>>>,
-    sending: &Rc<Cell<bool>>,
-) {
-    if sending.get() {
-        return;
-    }
-    let Some(session) = transport.borrow().clone() else {
-        return;
-    };
-    sending.set(true);
-    let pending = Rc::clone(pending);
-    let sending = Rc::clone(sending);
-    let transport = Rc::clone(transport);
-    spawn_local(async move {
-        loop {
-            let Some(message) = pending.borrow_mut().take() else {
-                break;
-            };
-            if !send_reliable_message(&session, &message).await {
-                if transport.borrow().is_some() {
-                    requeue_failed_viewport(&mut pending.borrow_mut(), message);
-                }
-                break;
-            }
-        }
-        sending.set(false);
-    });
+struct Sender {
+    /// Carries the input where the browser has datagrams.
+    datagrams: Option<Session>,
+    streams: VecDeque<SendStream>,
 }
 
-async fn send_reliable_message(session: &Session, message: &[u8]) -> bool {
-    let result = async {
-        let mut stream = session.open_uni().await?;
-        stream.write(message).await?;
-        stream.finish()?;
-        stream.closed().await
+impl Sender {
+    async fn open(session: Session) -> Result<Self, web_transport_wasm::Error> {
+        let datagrams = has_datagrams();
+        let mut streams = VecDeque::new();
+        for _ in 0..if datagrams { 1 } else { LANES } {
+            streams.push_back(session.open_uni().await?);
+        }
+        let mut sender = Self {
+            datagrams: datagrams.then_some(session),
+            streams,
+        };
+        if !datagrams {
+            let message = encode_client_message(&protocol::ClientMessage::NoDatagrams)
+                .expect("the message is valid");
+            sender.send_in_stream(&message).await?;
+        }
+        Ok(sender)
     }
-    .await;
-    matches!(result, Ok(None))
+
+    async fn send_in_stream(&mut self, message: &[u8]) -> Result<(), web_transport_wasm::Error> {
+        self.streams.rotate_left(1);
+        self.streams[0].write(&stream_message(message)).await
+    }
+
+    async fn send_input(&mut self, input: Vec<u8>) -> Result<(), web_transport_wasm::Error> {
+        match &self.datagrams {
+            Some(session) => session.send_datagram(Bytes::from(input)).await,
+            None => self.send_in_stream(&input).await,
+        }
+    }
+}
+
+/// Sends what is waiting. This fails only when the connection has ended, which
+/// `watch_connection_close` notices.
+fn send_waiting(outbox: &Rc<RefCell<Outbox>>) {
+    let Some(mut sender) = outbox.borrow_mut().sender.take() else {
+        return;
+    };
+    let outbox = Rc::clone(outbox);
+    spawn_local(async move {
+        loop {
+            let message = {
+                let mut outbox = outbox.borrow_mut();
+                outbox
+                    .messages
+                    .pop_front()
+                    .or_else(|| outbox.viewport.take())
+            };
+            let sent = if let Some(message) = message {
+                sender.send_in_stream(&message).await
+            } else {
+                let input = outbox.borrow_mut().inputs.pop_front();
+                let Some(input) = input else {
+                    break;
+                };
+                sender.send_input(input).await
+            };
+            if sent.is_err() {
+                return;
+            }
+        }
+        outbox.borrow_mut().sender = Some(sender);
+    });
 }
 
 fn configured_certificate_hash() -> Result<Option<Vec<u8>>, JsValue> {

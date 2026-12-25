@@ -153,15 +153,6 @@ const FOUNDERING_STOP_SECONDS: f64 = 1.0;
 pub(crate) const MAX_SERVER_MESSAGE_BYTES: usize = 32 * 1024;
 
 #[cfg(any(target_arch = "wasm32", test))]
-pub(crate) fn append_reliable_server_message_chunk(message: &mut Vec<u8>, chunk: &[u8]) -> bool {
-    if chunk.len() > MAX_SERVER_MESSAGE_BYTES - message.len() {
-        return false;
-    }
-    message.extend_from_slice(chunk);
-    true
-}
-
-#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) fn queue_latest_snapshot(pending: &mut Option<ServerMessage>, snapshot: ServerMessage) {
     let ServerMessage::Snapshot { tick, .. } = &snapshot else {
         return;
@@ -184,13 +175,6 @@ pub(crate) fn disconnect_and_clear_pending_snapshot(
 ) {
     pending.take();
     client.disconnect();
-}
-
-#[cfg(any(target_arch = "wasm32", test))]
-pub(crate) fn requeue_failed_viewport(pending: &mut Option<Vec<u8>>, failed: Vec<u8>) {
-    if pending.is_none() {
-        *pending = Some(failed);
-    }
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -1976,29 +1960,6 @@ mod tests {
     }
 
     #[test]
-    fn failed_viewport_send_remains_queued_until_superseded() {
-        let mut client = MultiplayerClient::new();
-        client.accept(ServerMessage::Welcome {
-            player_id: "player-1".to_owned(),
-            match_seed: 42,
-            world_geometry: WorldGeometry::default(),
-        });
-        client.select_spectator(Some("other".into()));
-        let failed = protocol::encode_client_message(&client.update_viewport().unwrap()).unwrap();
-        let mut pending = None;
-
-        requeue_failed_viewport(&mut pending, failed.clone());
-        assert_eq!(pending, Some(failed.clone()));
-        assert_eq!(client.update_viewport(), None);
-
-        client.select_spectator(None);
-        let newer = protocol::encode_client_message(&client.update_viewport().unwrap()).unwrap();
-        pending = Some(newer.clone());
-        requeue_failed_viewport(&mut pending, failed);
-        assert_eq!(pending, Some(newer));
-    }
-
-    #[test]
     fn webtransport_url_uses_the_configured_server_port() {
         assert_eq!(
             webtransport_server_url("localhost", "?webtransportPort=9000", None, None).unwrap(),
@@ -2293,16 +2254,7 @@ mod tests {
     }
 
     #[test]
-    fn reliable_server_message_chunks_are_byte_bounded() {
-        let mut message = vec![0; MAX_SERVER_MESSAGE_BYTES - 1];
-
-        assert!(append_reliable_server_message_chunk(&mut message, &[1]));
-        assert!(!append_reliable_server_message_chunk(&mut message, &[2]));
-        assert_eq!(message.len(), MAX_SERVER_MESSAGE_BYTES);
-    }
-
-    #[test]
-    fn reliable_server_message_limit_fits_the_largest_match_snapshot() {
+    fn the_message_limit_fits_the_largest_match_snapshot() {
         let boat = BoatSnapshot {
             id: "player-18446744073709551615".to_owned(),
             nickname: "🛥".repeat(24),
@@ -2355,18 +2307,10 @@ mod tests {
             ],
         };
         let encoded = protocol::encode_server_message(&snapshot).unwrap();
-        let mut received = Vec::new();
-
-        for chunk in encoded.chunks(1024) {
-            assert!(
-                append_reliable_server_message_chunk(&mut received, chunk),
-                "{}-byte snapshot exceeded the receive limit",
-                encoded.len()
-            );
-        }
-        assert_eq!(
-            protocol::decode_server_message(&received).unwrap(),
-            snapshot
+        assert!(
+            encoded.len() <= MAX_SERVER_MESSAGE_BYTES,
+            "a snapshot of {} bytes",
+            encoded.len()
         );
     }
 

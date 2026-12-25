@@ -73,6 +73,21 @@ test("a visitor watches the others in turn, but after sinking their own wreck", 
   assert.deepEqual(await calls(page), []);
 });
 
+test("a visitor still watches the same boat after a lost connection", async (t) => {
+  const page = await openPage(t);
+  await startEngine(page);
+  const roster: [string, string][] = [["player-1", "First"], ["player-2", "Second"]];
+  await answer(page, "ready", roster);
+  await page.getByRole("button", { name: "Next boat" }).click();
+  await calls(page);
+  await answer(page, "lost", []);
+  await page.waitForFunction(() => window.engine.state === "connecting");
+  assert.deepEqual(await calls(page), ["reconnect", "spectate player-2"]);
+  await answer(page, "ready", roster);
+  assert.equal(await page.locator("#watched").textContent(), "Watching Second, one of 2 at sea");
+  assert.deepEqual(await calls(page), []);
+});
+
 test("a name being typed while the game starts is finished before sailing", async (t) => {
   const page = await openPage(t);
   await page.locator("#nickname").fill("");

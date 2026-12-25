@@ -1,5 +1,8 @@
 use super::*;
-use protocol::{ClientMessage, ServerMessage, decode_server_message, encode_client_message};
+use protocol::{
+    ClientMessage, ServerMessage, SnapshotParts, decode_server_message, encode_client_message,
+    stream_message, take_stream_message,
+};
 use std::{path::Path, time::Duration};
 use tokio::time::timeout;
 use wtransport::{ClientConfig, Connection, Endpoint, endpoint::endpoint_side::Client};
@@ -24,10 +27,23 @@ async fn welcome(connection: &Connection) -> ServerMessage {
         .unwrap();
     let mut bytes = Vec::new();
     let mut buffer = [0; 512];
-    while let Some(count) = stream.read(&mut buffer).await.unwrap() {
+    loop {
+        if let Some(message) = take_stream_message(&mut bytes, usize::MAX).unwrap() {
+            break decode_server_message(&message).unwrap();
+        }
+        let count = stream.read(&mut buffer).await.unwrap().unwrap();
         bytes.extend_from_slice(&buffer[..count]);
     }
-    decode_server_message(&bytes).unwrap()
+}
+
+async fn next_snapshot(connection: &Connection) -> ServerMessage {
+    let mut parts = SnapshotParts::default();
+    loop {
+        let datagram = connection.receive_datagram().await.unwrap();
+        if let Some(snapshot) = parts.accept(&datagram) {
+            break decode_server_message(&snapshot).unwrap();
+        }
+    }
 }
 
 /// Connects once the server presents `certificate`, which `endpoint` trusts.
@@ -137,17 +153,16 @@ async fn certificate_polling_preserves_connections_and_retries_invalid_replaceme
     })
     .unwrap();
     let mut stream = first.open_uni().await.unwrap().await.unwrap();
-    stream.write_all(&join).await.unwrap();
+    stream.write_all(&stream_message(&join)).await.unwrap();
     stream.finish().await.unwrap();
     let (before_tick, boat_id) = timeout(PATIENCE, async {
         loop {
-            let bytes = first.receive_datagram().await.unwrap();
             if let ServerMessage::Snapshot {
                 tick,
                 controlled_boat_id: Some(boat_id),
                 boats,
                 ..
-            } = decode_server_message(&bytes).unwrap()
+            } = next_snapshot(&first).await
                 && boats
                     .iter()
                     .any(|boat| boat.id == boat_id && boat.acknowledged_input == Some(0))
@@ -212,13 +227,12 @@ async fn certificate_polling_preserves_connections_and_retries_invalid_replaceme
     );
     timeout(PATIENCE, async {
         loop {
-            let bytes = first.receive_datagram().await.unwrap();
             if let ServerMessage::Snapshot {
                 tick,
                 controlled_boat_id,
                 boats,
                 ..
-            } = decode_server_message(&bytes).unwrap()
+            } = next_snapshot(&first).await
                 && tick > before_tick
                 && controlled_boat_id.as_ref() == Some(&boat_id)
                 && boats.iter().any(|boat| {

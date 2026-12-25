@@ -518,6 +518,8 @@ try {
       trouble = previousTrouble === "restarting" && currentState === "unreachable" && nowMs - troubleSinceMs < 60_000 ? previousTrouble : currentState;
       // A trouble that lasts, such as a full match, is worth fewer requests.
       retryAtMs = nowMs + (nowMs - troubleSinceMs < 180_000 ? 5000 : 30_000);
+      // A connection that had long fallen silent is replaced at once.
+      if (!previousTrouble && currentState === "lost") retryAtMs -= Date.now() - game.last_heard_ms();
       if (!previousTrouble) { lostBoat = previous === "playing"; matchEnded = false; }
       if (currentState === "restarting") matchEnded = true;
       if (trouble !== "full") takeBackPress();
@@ -596,7 +598,8 @@ try {
   function updatePlayers(): void {
     const players = game.players() as [string, string][];
     const visiting = currentState === "ready" || currentState === "crowded", choosing = visiting || currentState === "dead";
-    if (!choosing || !players.some(([id]) => id === selectedPlayer)) selectedPlayer = undefined;
+    // A lost connection empties the list until the next one is there.
+    if (!trouble && (!choosing || !players.some(([id]) => id === selectedPlayer))) selectedPlayer = undefined;
     // The server shows the boat with the first id to those who chose none.
     // After sinking the picture stays where the boat went down.
     if (visiting && !selectedPlayer && players.length) return watchPlayer(players.map(([id]) => id).sort()[0]!);
@@ -642,6 +645,7 @@ try {
   game.prepare_salvage(Math.random());
   function reconnect(): void {
     game.reconnect();
+    if (selectedPlayer) game.spectate(selectedPlayer);
     updateSession();
   }
   submit = () => {

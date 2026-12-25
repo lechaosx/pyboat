@@ -1,7 +1,7 @@
 use protocol::{
-    BoatSnapshot, ClientMessage, ProtocolError, ServerMessage, WorldGeometry,
+    BoatSnapshot, ClientMessage, ProtocolError, ServerMessage, SnapshotParts, WorldGeometry,
     decode_client_message, decode_server_message, decode_server_message_with_leave_support,
-    encode_client_message, encode_server_message,
+    encode_client_message, encode_server_message, snapshot_datagrams,
 };
 use serde::Serialize;
 
@@ -292,4 +292,29 @@ fn join_requires_a_positive_input_sequence_floor() {
             .is_err()
         );
     }
+}
+
+#[test]
+fn a_snapshot_in_several_datagrams_counts_once_all_have_arrived() {
+    let snapshot = |number: u32| vec![number as u8; 2500];
+    let datagrams =
+        |number| snapshot_datagrams(number, &snapshot(number), 1000).collect::<Vec<_>>();
+    let mut parts = SnapshotParts::default();
+    let mut accept = |datagram: &Vec<u8>| parts.accept(datagram);
+
+    let first = datagrams(1);
+    assert!(first.iter().all(|datagram| datagram.len() <= 1000));
+    assert_eq!(accept(&first[2]), None);
+    assert_eq!(accept(&first[0]), None);
+    assert_eq!(accept(&first[0]), None);
+    assert_eq!(accept(&first[1]), Some(snapshot(1)));
+
+    // One of the second is lost, and one of its others is late.
+    let (second, third) = (datagrams(2), datagrams(3));
+    assert_eq!(accept(&second[0]), None);
+    assert_eq!(accept(&third[0]), None);
+    assert_eq!(accept(&second[1]), None);
+    assert_eq!(accept(&third[1]), None);
+    assert_eq!(accept(&second[2]), None);
+    assert_eq!(accept(&third[2]), Some(snapshot(3)));
 }
