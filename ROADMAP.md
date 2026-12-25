@@ -65,10 +65,8 @@ Only the owner drops or reorders wanted items.
   like everything else and isn't tuned for hiding.
 - **Clouds seen from above.** Every cloud lies at its real height, and those
   below the camera are drawn. In play the camera is 1 km up, so the higher ones
-  show only as shadows and light, at no extra cost. In this order:
-  - **Scud**, ragged low cloud, as beautiful as possible, on a layer the other
-    clouds can reuse. It adds depth and shows the wind. Low clouds give no
-    ambient light yet.
+  show only as shadows and light, at no extra cost. Low clouds give no ambient
+  light yet. In this order:
   - **A camera that climbs** in wide views and comes down through the clouds
     when a player joins, with cumulus and the cloud deck drawn below it.
   - **Cirrus.**

@@ -13,6 +13,7 @@ pub struct VisionPass {
     finish: wgpu::RenderPipeline,
     unfiltered: wgpu::RenderPipeline,
     no_boats: wgpu::BindGroup,
+    no_clouds: wgpu::BindGroup,
 }
 
 pub struct VisionTargets {
@@ -107,6 +108,7 @@ impl VisionPass {
             )),
         });
         let boat_picture_layout = crate::boat_sprites::boat_picture_layout(device);
+        let cloud_picture_layout = crate::cloud_layer::cloud_picture_layout(device);
         let pipeline = |entry_point,
                         inputs,
                         targets: &[Option<wgpu::ColorTargetState>],
@@ -117,6 +119,7 @@ impl VisionPass {
                     Some(&state_layout),
                     Some(inputs),
                     Some(&boat_picture_layout),
+                    Some(&cloud_picture_layout),
                 ],
                 immediate_size: 0,
             });
@@ -145,9 +148,9 @@ impl VisionPass {
                 cache: None,
             })
         };
-        let no_boat = device
+        let nothing = device
             .create_texture(&wgpu::TextureDescriptor {
-                label: Some("No boats"),
+                label: Some("No boats or clouds"),
                 size: wgpu::Extent3d::default(),
                 mip_level_count: 1,
                 sample_count: 1,
@@ -192,7 +195,7 @@ impl VisionPass {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&no_boat),
+                    resource: wgpu::BindingResource::TextureView(&nothing),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -200,10 +203,12 @@ impl VisionPass {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&no_boat),
+                    resource: wgpu::BindingResource::TextureView(&nothing),
                 },
             ],
         });
+        let no_clouds =
+            crate::cloud_layer::cloud_picture(device, &cloud_picture_layout, &nothing, &nothing);
         Self {
             input_layout,
             finish_layout,
@@ -214,6 +219,7 @@ impl VisionPass {
             finish,
             unfiltered,
             no_boats,
+            no_clouds,
         }
     }
 
@@ -356,7 +362,8 @@ impl VisionPass {
     }
 
     /// Shows the scene in `targets` with `boats`, the `BoatSprites::picture`,
-    /// on `output`, which can be finer than the scene.
+    /// and above them `clouds`, the `CloudLayerPass::picture`, on `output`,
+    /// which can be finer than the scene.
     #[allow(clippy::too_many_arguments)]
     pub fn encode(
         &self,
@@ -364,6 +371,7 @@ impl VisionPass {
         state: &wgpu::BindGroup,
         targets: &VisionTargets,
         boats: Option<&wgpu::BindGroup>,
+        clouds: Option<&wgpu::BindGroup>,
         output: &wgpu::TextureView,
         acuity: bool,
         timestamps: Option<(&wgpu::QuerySet, Option<u32>, u32)>,
@@ -380,6 +388,7 @@ impl VisionPass {
             })
         };
         let boats = boats.unwrap_or(&self.no_boats);
+        let clouds = clouds.unwrap_or(&self.no_clouds);
         let mut first = true;
         for level in 0..if acuity { targets.mip_color.len() } else { 0 } {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -407,6 +416,7 @@ impl VisionPass {
             pass.set_bind_group(0, state, &[]);
             pass.set_bind_group(1, &targets.inputs[level], &[]);
             pass.set_bind_group(2, boats, &[]);
+            pass.set_bind_group(3, clouds, &[]);
             pass.draw(0..3, 0..1);
             first = false;
         }
@@ -432,6 +442,7 @@ impl VisionPass {
         pass.set_bind_group(0, state, &[]);
         pass.set_bind_group(1, &targets.all, &[]);
         pass.set_bind_group(2, boats, &[]);
+        pass.set_bind_group(3, clouds, &[]);
         pass.draw(0..3, 0..1);
     }
 }

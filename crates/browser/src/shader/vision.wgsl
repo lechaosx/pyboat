@@ -19,6 +19,10 @@ override FIRST_VISION_MIP: bool = false;
 @group(2) @binding(0) var boat_color: texture_2d<f32>;
 @group(2) @binding(1) var<uniform> boat_target: BoatTarget;
 @group(2) @binding(2) var boat_aux: texture_2d<f32>;
+// The picture of the clouds below the camera, over the whole view and coarser
+// than the scene, premultiplied by its coverage.
+@group(3) @binding(0) var cloud_color: texture_2d<f32>;
+@group(3) @binding(1) var cloud_aux: texture_2d<f32>;
 struct VisionVertex { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> };
 @vertex fn vision_vertex(@builtin(vertex_index) index:u32)->VisionVertex {
  let uv=vec2<f32>(f32((index<<1u)&2u),f32(index&2u));
@@ -36,48 +40,58 @@ struct BoatTarget {
     origin_and_size_px: vec4<f32>,
 };
 
-// The light of boats and birds and its luminance, each premultiplied by the
-// coverage in `color.a`.
-struct BoatLight {
+// The light of what covers the scene and its luminance, each premultiplied by
+// the coverage in `color.a`.
+struct CoverLight {
     color: vec4<f32>,
     auxiliary: vec4<f32>,
 };
 
-fn boats_at(uv: vec2<f32>) -> BoatLight {
+fn boats_at(uv: vec2<f32>) -> CoverLight {
     let window = boat_target.origin_and_size_px;
     if window.z == 0.0 {
-        return BoatLight(vec4<f32>(0.0), vec4<f32>(0.0));
+        return CoverLight(vec4<f32>(0.0), vec4<f32>(0.0));
     }
     let window_uv = uv * boat_target.clip_scale_offset.xy - window.xy / window.zw;
     if any(window_uv <= vec2<f32>(0.0)) || any(window_uv >= vec2<f32>(1.0)) {
-        return BoatLight(vec4<f32>(0.0), vec4<f32>(0.0));
+        return CoverLight(vec4<f32>(0.0), vec4<f32>(0.0));
     }
-    return BoatLight(
+    return CoverLight(
         textureSampleLevel(boat_color, vision_sampler, window_uv, 0.0),
         vec4<f32>(textureSampleLevel(boat_aux, vision_sampler, window_uv, 0.0).rg, 0.0, 0.0),
     );
 }
 
-fn boats_at_pixel(position: vec2<f32>) -> BoatLight {
+fn boats_at_pixel(position: vec2<f32>) -> CoverLight {
     let cell = vec2<i32>(floor(position - boat_target.origin_and_size_px.xy));
     if any(cell < vec2<i32>(0)) || any(cell >= vec2<i32>(textureDimensions(boat_color))) {
-        return BoatLight(vec4<f32>(0.0), vec4<f32>(0.0));
+        return CoverLight(vec4<f32>(0.0), vec4<f32>(0.0));
     }
-    return BoatLight(
+    return CoverLight(
         textureLoad(boat_color, cell, 0),
         vec4<f32>(textureLoad(boat_aux, cell, 0).rg, 0.0, 0.0),
     );
 }
 
+fn below_clouds(boats: CoverLight, uv: vec2<f32>) -> CoverLight {
+    // One empty texel stands for no clouds.
+    if textureDimensions(cloud_color).x == 1u {
+        return boats;
+    }
+    let clouds = textureSampleLevel(cloud_color, vision_sampler, uv, 0.0);
+    let luminance = textureSampleLevel(cloud_aux, vision_sampler, uv, 0.0);
+    return CoverLight(clouds + (1.0 - clouds.a) * boats.color, luminance + (1.0 - clouds.a) * boats.auxiliary);
+}
+
 // Adds a share `weight` of the colour and response at `uv` to `sum`'s colour,
-// and of the boats' part of its luminance to `sum`'s other half.
+// and of the cover's part of its luminance to `sum`'s other half.
 fn add_mip_tap(sum: ptr<function, VisionMip>, coverage: ptr<function, f32>, color: vec4<f32>, uv: vec2<f32>, weight: f32) {
     if FIRST_VISION_MIP {
-        let boats = boats_at(uv);
-        let mixed = color.rgb * (1.0 - boats.color.a) + boats.color.rgb;
+        let cover = below_clouds(boats_at(uv), uv);
+        let mixed = color.rgb * (1.0 - cover.color.a) + cover.color.rgb;
         (*sum).color += weight * vec4<f32>(mixed, peak_response(mixed));
-        (*sum).auxiliary += weight * boats.auxiliary;
-        *coverage += weight * boats.color.a;
+        (*sum).auxiliary += weight * cover.auxiliary;
+        *coverage += weight * cover.color.a;
     } else {
         (*sum).color += weight * color;
     }
@@ -172,8 +186,8 @@ fn sample_rate_color(sharp:vec3<f32>,uv:vec2<f32>,rate:f32)->vec3<f32> {
 }
 @fragment fn vision_finish(input:VisionVertex)->@location(0) vec4<f32> {
  let size=output_size;
- let boats=boats_at_pixel(input.position.xy);
- let current=(1.0-boats.color.a)*textureSampleLevel(vision_aux,vision_sampler,input.uv,0.0).rg+boats.auxiliary.rg;
+ let cover=below_clouds(boats_at_pixel(input.position.xy),input.uv);
+ let current=(1.0-cover.color.a)*textureSampleLevel(vision_aux,vision_sampler,input.uv,0.0).rg+cover.auxiliary.rg;
  let degree_pixels=size.y/VIEW_HEIGHT_DEGREES;
  let level=floor(log2(max(degree_pixels,1.0)));
  let blend=clamp(degree_pixels/exp2(level)-1.0,0.0,1.0);
@@ -193,7 +207,7 @@ fn sample_rate_color(sharp:vec3<f32>,uv:vec2<f32>,rate:f32)->vec3<f32> {
  if acuity>0.0 {rate=min(largest_rate,max(1.0,sqrt(2.0)*degree_pixels/acuity));}
  if !APPLY_ACUITY {rate=1.0;}
  let scene_color=textureSampleLevel(vision_color,vision_sampler,input.uv,0.0).rgb;
- let sharp=(1.0-boats.color.a)*scene_color+boats.color.rgb;
+ let sharp=(1.0-cover.color.a)*scene_color+cover.color.rgb;
  let color=sample_rate_color(sharp,input.uv,rate);
  let css_height=scene.css_view_height_px;
  let css=vec2<f32>(css_height*size.x/size.y,css_height)*input.uv;

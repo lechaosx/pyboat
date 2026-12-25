@@ -133,6 +133,8 @@ struct Options {
     boat_hull_only: bool,
     /// Draw the boat in front of every surface.
     boat_unhidden: bool,
+    /// Leave out the scud, which the lab does not draw.
+    no_scud: bool,
 }
 
 #[repr(C)]
@@ -226,6 +228,7 @@ struct CaptureFields {
     landform_horizon_output: wgpu::BindGroup,
     wave_grid_output: wgpu::BindGroup,
     _textures: [wgpu::Texture; 2],
+    no_cloud_shadows: wgpu::BindGroup,
 }
 
 struct CaptureFieldBindings {
@@ -280,10 +283,10 @@ impl CaptureFields {
             entries: &[
                 uniform_entry(wgpu::ShaderStages::VERTEX_FRAGMENT),
                 field_entry(1, wgpu::ShaderStages::VERTEX_FRAGMENT, false),
-                field_entry(2, wgpu::ShaderStages::FRAGMENT, true),
+                field_entry(2, wgpu::ShaderStages::VERTEX_FRAGMENT, true),
                 wgpu::BindGroupLayoutEntry {
                     binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
@@ -406,6 +409,7 @@ impl CaptureFields {
                 }],
             })
         };
+        let cloud_shadow_layout = browser::cloud_shadow_layout(device);
         let environment_output_layout = output_layout(
             "capture environment field output layout",
             wgpu::TextureFormat::Rgba32Float,
@@ -454,6 +458,7 @@ impl CaptureFields {
                 Some(&field_reading_layout),
                 Some(group_1_layout),
                 Some(&occluder_output_layout),
+                Some(&cloud_shadow_layout),
             ],
             "generate_occluder_fields",
             occluder_constants,
@@ -465,6 +470,7 @@ impl CaptureFields {
                 Some(&field_reading_layout),
                 Some(group_1_layout),
                 Some(&occluder_output_layout),
+                Some(&cloud_shadow_layout),
             ],
             "generate_wave_grid",
             occluder_constants,
@@ -538,6 +544,7 @@ impl CaptureFields {
             ),
             bed_light: BedLightPass::new(device, bed_light_constants),
             _textures: [environment_texture, occluder_texture],
+            no_cloud_shadows: browser::cloud_shadows(device, &cloud_shadow_layout, 1).1,
             empty_boat_shadows: browser::BoatShadowMaps::new(device),
         }
     }
@@ -754,6 +761,7 @@ impl CaptureFields {
         scene_uniform_bind_group: &wgpu::BindGroup,
         bindings: &CaptureFieldBindings,
         occluder_group_1: &wgpu::BindGroup,
+        cloud_shadows: Option<&wgpu::BindGroup>,
         grids: &FieldGrids,
         wave_tiles: (&WaveTiles, &WaveTileUniforms),
         timestamps: Option<&wgpu::QuerySet>,
@@ -788,6 +796,7 @@ impl CaptureFields {
         pass.set_bind_group(0, &bindings.field_reading, &[]);
         pass.set_bind_group(1, occluder_group_1, &[]);
         pass.set_bind_group(2, &self.occluder_output, &[]);
+        pass.set_bind_group(3, cloud_shadows.unwrap_or(&self.no_cloud_shadows), &[]);
         let [columns, rows, layers] = grids.occluder_workgroups();
         pass.dispatch_workgroups(columns, rows, layers);
         pass.set_pipeline(&self.landform_horizon_pipeline);
@@ -979,6 +988,7 @@ fn default_options() -> Options {
         lightning_override: None,
         boat_hull_only: false,
         boat_unhidden: false,
+        no_scud: false,
     }
 }
 
@@ -1175,6 +1185,7 @@ fn parse_options() -> Result<Command, String> {
             "--boat-hull-only" => options.boat_hull_only = true,
             "--night-trial" => browser::start_night_trial(),
             "--boat-unhidden" => options.boat_unhidden = true,
+            "--no-scud" => options.no_scud = true,
             "--help" | "-h" => {
                 print_help();
                 std::process::exit(0);
@@ -2193,7 +2204,8 @@ fn print_help() {
                                   scene light at 1 m\n\
            --night-trial          draw as a page with the night trial does; with --bench too\n\
            --boat-hull-only       draw only the boat's hull\n\
-           --boat-unhidden        draw the boat in front of every surface\n\n\
+           --boat-unhidden        draw the boat in front of every surface\n\
+           --no-scud              leave the scud out of scene_production\n\n\
          The PNG gets a JSON sidecar containing world inputs, derived conditions,\n\
          and image metrics.\n\n\
          playground-capture --find 'CONDITIONS' [--seed N] [--camera-x M] [--camera-y M]\n\
@@ -2885,6 +2897,7 @@ struct Kept {
     terrain_cache: TerrainCache,
     baked_surface: BakedSurface,
     sprites: Option<BoatSprites>,
+    clouds: Option<browser::CloudLayerPass>,
 }
 
 impl Kept {
@@ -2896,6 +2909,7 @@ impl Kept {
                 options.bake_memory_bytes,
             )),
             sprites: None,
+            clouds: None,
         }
     }
 }
@@ -3081,6 +3095,7 @@ fn render_world(
                 &bind_group,
                 &bindings,
                 playground_bind_group,
+                None,
                 &grids,
                 (wave_tiles, &wave_tile_uniforms),
                 None,
@@ -3206,11 +3221,40 @@ fn render_world(
                 None,
             );
             let grids = capture_field_grids(options)?;
+            // The other views show the playground's shaders, and the playground draws no
+            // clouds below the camera.
+            if renders_production(&options.diagnostic) && !options.no_scud {
+                kept.clouds
+                    .get_or_insert_with(|| {
+                        browser::CloudLayerPass::new(device, scene_layout, &fields.scene_layout)
+                    })
+                    .prepare(
+                        queue,
+                        &mut encoder,
+                        &scene_bind_group,
+                        WorldGeometry::new(
+                            f64::from(options.world_width_m),
+                            f64::from(options.world_height_m),
+                        )
+                        .map_err(|error| error.to_string())?,
+                        options.seed,
+                        [options.camera_x_m, options.camera_y_m],
+                        [
+                            browser::view_width_m(
+                                options.width as f32 / options.height as f32,
+                                options.view_height_m,
+                            ),
+                            options.view_height_m,
+                        ],
+                        options.world_time_seconds,
+                    );
+            }
             fields.encode(
                 &mut encoder,
                 &scene_bind_group,
                 &bindings,
                 playground_bind_group,
+                kept.clouds.as_ref().map(|clouds| clouds.shadows()),
                 &grids,
                 (wave_tiles, &wave_tile_uniforms),
                 None,
@@ -3429,6 +3473,14 @@ fn render_world(
             options.world_time_seconds,
         );
     }
+    if let (Some(clouds), Some(_)) = (&mut kept.clouds, &vision) {
+        clouds.encode(
+            device,
+            &mut encoder,
+            &fragment_scene_bind_group,
+            &surface_height,
+        );
+    }
     if let (Some(pass), Some(targets)) = (&vision_pass, &vision) {
         let state = pass.state_bind_group(device, &scene_buffer, &adaptation.unwrap().field.view);
         pass.encode(
@@ -3436,6 +3488,7 @@ fn render_world(
             &state,
             targets,
             boat.as_ref().and_then(|(sprites, ..)| sprites.picture()),
+            kept.clouds.as_ref().and_then(|clouds| clouds.picture()),
             &vision_output_view(&texture),
             !visibility_inspection(options),
             None,

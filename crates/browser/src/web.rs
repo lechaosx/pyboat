@@ -1539,6 +1539,7 @@ impl OccluderFields {
                 Some(&input_layout),
                 Some(empty_layout),
                 Some(&output_layout),
+                Some(&crate::cloud_shadow_layout(device)),
             ],
             immediate_size: 0,
         });
@@ -1686,6 +1687,7 @@ impl OccluderFields {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         empty_bind_group: &wgpu::BindGroup,
+        cloud_shadows: &wgpu::BindGroup,
         grids: &FieldGrids,
     ) {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -1696,6 +1698,7 @@ impl OccluderFields {
         pass.set_bind_group(0, &self.input_bind_group, &[]);
         pass.set_bind_group(1, empty_bind_group, &[]);
         pass.set_bind_group(2, &self.output_bind_group, &[]);
+        pass.set_bind_group(3, cloud_shadows, &[]);
         let [columns, rows, layers] = grids.occluder_workgroups();
         pass.dispatch_workgroups(columns, rows, layers);
         pass.set_pipeline(&self.landform_horizon_pipeline);
@@ -1862,6 +1865,7 @@ struct Renderer {
     pipeline: wgpu::RenderPipeline,
     illumination_pipeline: wgpu::RenderPipeline,
     boat_sprites: BoatSprites,
+    clouds: crate::CloudLayerPass,
     adapting_field: AdaptingField,
     terrain_quad: wgpu::Buffer,
     surface_height: ((u32, u32), wgpu::TextureView),
@@ -2219,7 +2223,7 @@ impl Renderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
                         view_dimension: wgpu::TextureViewDimension::D2Array,
@@ -2229,7 +2233,7 @@ impl Renderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
@@ -2392,6 +2396,7 @@ impl Renderer {
             entries: &[],
         });
         let vision_state = vision.state_bind_group(&device, &uniform_buffer, &adapting_field.view);
+        let clouds = crate::CloudLayerPass::new(&device, &bind_group_layout, &scene_layout);
         pipelines_built().await?;
 
         Ok(Self {
@@ -2404,6 +2409,7 @@ impl Renderer {
             config,
             pipeline,
             illumination_pipeline,
+            clouds,
             boat_sprites,
             adapting_field,
             terrain_quad,
@@ -2806,8 +2812,24 @@ impl Renderer {
             &field_grids,
             (&self.wave_tiles, &wave_tiles),
         );
-        self.occluder_fields
-            .encode(&mut encoder, &self.empty_bind_group, &field_grids);
+        if valid_world {
+            self.clouds.prepare(
+                &self.queue,
+                &mut encoder,
+                &self.bind_group,
+                world_geometry,
+                match_seed,
+                canonical_camera_m,
+                [view_width_m, view_height_m],
+                world_time_seconds,
+            );
+        }
+        self.occluder_fields.encode(
+            &mut encoder,
+            &self.empty_bind_group,
+            self.clouds.shadows(),
+            &field_grids,
+        );
         if self.boat_sprites.prepare_shadows(
             &self.device,
             &self.queue,
@@ -2909,11 +2931,18 @@ impl Renderer {
             world_time_seconds,
         );
         if valid_world {
+            self.clouds.encode(
+                &self.device,
+                &mut encoder,
+                &self.scene_bind_group,
+                &self.surface_height.1,
+            );
             self.vision.encode(
                 &mut encoder,
                 &self.vision_state,
                 vision,
                 self.boat_sprites.picture(),
+                self.clouds.picture(),
                 &view,
                 true,
                 None,

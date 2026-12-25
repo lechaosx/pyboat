@@ -160,6 +160,16 @@ fn main() {
         "boat-shadow-coverage.wgsl",
     );
     write_shader(
+        &compose(&[&production, &read_component("src/shader/cloud-layer.wgsl")]),
+        &[
+            "vertex_shred",
+            "fragment_shred",
+            "vertex_shred_shadow",
+            "fragment_shred_shadow",
+        ],
+        "cloud-layer.wgsl",
+    );
+    write_shader(
         &read_component("src/shader/boat-composite.wgsl"),
         &["vertex", "fragment", "fragment_vision"],
         "boat-composite.wgsl",

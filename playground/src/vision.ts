@@ -13,6 +13,8 @@ export class VisionPass {
   private readonly firstMipPipeline: GPURenderPipeline;
   private readonly mipPipeline: GPURenderPipeline;
   private readonly noBoats: GPUBindGroup;
+  private readonly cloudLayout: GPUBindGroupLayout;
+  private readonly noClouds: GPUBindGroup;
   private readonly outputs = new Map<GPUTextureFormat, GPURenderPipeline>();
   private targets: {
     sizes: number[];
@@ -46,10 +48,13 @@ export class VisionPass {
     ] });
     this.sampler = device.createSampler({ magFilter: "linear", minFilter: "linear" });
     this.boatLayout = device.createBindGroupLayout({ entries: boatPictureEntries });
-    const noBoat = device.createTexture({ size: [1, 1], format: "rgba8unorm", usage: 0x04 }).createView();
+    const nothing = device.createTexture({ size: [1, 1], format: "rgba8unorm", usage: 0x04 }).createView();
     this.noBoats = device.createBindGroup({ layout: this.boatLayout, entries: [
-      { binding: 0, resource: noBoat }, { binding: 1, resource: { buffer: device.createBuffer({ size: 32, usage: 0x40 }) } }, { binding: 2, resource: noBoat },
+      { binding: 0, resource: nothing }, { binding: 1, resource: { buffer: device.createBuffer({ size: 32, usage: 0x40 }) } }, { binding: 2, resource: nothing },
     ] });
+    const cloudTextures = [0, 1];
+    this.cloudLayout = device.createBindGroupLayout({ entries: cloudTextures.map((binding) => ({ binding, visibility: 2, texture: { sampleType: "float" } })) });
+    this.noClouds = device.createBindGroup({ layout: this.cloudLayout, entries: cloudTextures.map((binding) => ({ binding, resource: nothing })) });
     const mipFormats: GPUTextureFormat[] = ["rgba16float", "rg16float"];
     this.firstMipPipeline = this.pipeline("vision_downsample", this.inputLayout, mipFormats, { FIRST_VISION_MIP: 1 });
     this.mipPipeline = this.pipeline("vision_downsample", this.inputLayout, mipFormats);
@@ -57,7 +62,7 @@ export class VisionPass {
 
   private pipeline(entryPoint: string, inputs: GPUBindGroupLayout, formats: GPUTextureFormat[], constants?: Record<string, number>): GPURenderPipeline {
     return this.device.createRenderPipeline({
-      layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.stateLayout, inputs, this.boatLayout] }),
+      layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.stateLayout, inputs, this.boatLayout, this.cloudLayout] }),
       vertex: { module: this.shader, entryPoint: "vision_vertex" },
       fragment: { module: this.shader, entryPoint, ...(constants ? { constants } : {}), targets: formats.map((format) => ({ format })) },
     });
@@ -104,11 +109,11 @@ export class VisionPass {
     const targets = this.targets!;
     for (const [level, views] of targets.blurred.entries()) {
       const pass = encoder.beginRenderPass({ colorAttachments: views.map((view) => ({ view, loadOp: "clear", storeOp: "store" })) });
-      pass.setPipeline(level === 0 ? this.firstMipPipeline : this.mipPipeline); pass.setBindGroup(0, this.state); pass.setBindGroup(1, targets.inputs[level]!); pass.setBindGroup(2, boats ?? this.noBoats); pass.draw(3); pass.end();
+      pass.setPipeline(level === 0 ? this.firstMipPipeline : this.mipPipeline); pass.setBindGroup(0, this.state); pass.setBindGroup(1, targets.inputs[level]!); pass.setBindGroup(2, boats ?? this.noBoats); pass.setBindGroup(3, this.noClouds); pass.draw(3); pass.end();
     }
     let pipeline = this.outputs.get(format);
     if (!pipeline) { pipeline = this.pipeline("vision_finish", this.finishLayout, [format]); this.outputs.set(format, pipeline); }
     const pass = encoder.beginRenderPass({ colorAttachments: [{ view: output, loadOp: "clear", storeOp: "store" }], ...(timestampWrites ? { timestampWrites } : {}) });
-    pass.setPipeline(pipeline); pass.setBindGroup(0, this.state); pass.setBindGroup(1, targets.all); pass.setBindGroup(2, boats ?? this.noBoats); pass.draw(3); pass.end();
+    pass.setPipeline(pipeline); pass.setBindGroup(0, this.state); pass.setBindGroup(1, targets.all); pass.setBindGroup(2, boats ?? this.noBoats); pass.setBindGroup(3, this.noClouds); pass.draw(3); pass.end();
   }
 }
