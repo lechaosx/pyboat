@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    f64::consts::{SQRT_2, TAU},
+    f64::consts::{LN_2, SQRT_2, TAU},
     ops::Range,
     sync::LazyLock,
 };
@@ -43,9 +43,17 @@ const MIDDLE_WAVE_PER_VIEW: f64 = 0.035;
 /// How far, in layers, a zoom goes on while one layer fades out or in.
 ///
 /// Compromise: meanwhile a tier of two layers draws little more than one, and the
-/// Sun's glint on it is softer. That saves drawing a third layer for a change
+/// Sun's flecks on it are larger. That saves drawing a third layer for a change
 /// that on a 16:9 screen a view of 15 m doesn't reach and one of 40 m barely.
 const LAYER_FADE: f64 = 0.15;
+/// The least slope variance the water's glint leaves unresolved along an axis,
+/// per mean square of the change of that slope's two components between
+/// neighbouring pixels.
+///
+/// At a half, the slopes a pixel mirrors the Sun from spread as far as slopes
+/// change to the next pixel. With less, the Sun's flecks fall between pixels
+/// and flicker as they move; with more, they run together into a pale sheet.
+const GLINT_SPREAD_PER_STEP: f64 = 0.5;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, Pod, Zeroable)]
@@ -64,6 +72,8 @@ pub struct WaveTileUniforms {
     clock: [f32; 4],
     sea: [f32; 4],
     octaves: [f32; 4],
+    stand_ins: [f32; 4],
+    glint_spread: [f32; 4],
     window: [u32; 4],
 }
 
@@ -314,6 +324,34 @@ pub fn wave_tile_uniforms(
         }
     };
     let drawn_octaves: f64 = (0..2 * WAVE_TILE_LAYERS).map(drawn_share).sum();
+    // A layer stands in for shorter waves as far as the next one isn't drawn.
+    let stands_in = |layer: usize| {
+        if layer + 1 < WAVE_TILE_LAYERS {
+            1.0 - 0.5 * (drawn_share(2 * layer + 2) + drawn_share(2 * layer + 3))
+        } else {
+            1.0
+        }
+    };
+    let mut stand_ins = [0.0; 4];
+    let mut spread = [0.0; 4];
+    for (octave, [along, across]) in shares.into_iter().enumerate() {
+        let weight = stands_in(octave / 2);
+        // The mean of (k fp)² over the octave's slope variance that the footprint
+        // leaves: a slope's mean square change over a pixel, per its own mean
+        // square, for waves across the step.
+        let [lowest, highest] = [1.0, 2.0]
+            .map(|step: f64| (-(step * lowest_wavenumber(octave) * footprint_m).powi(2)).exp());
+        let change = (lowest - highest) / (2.0 * LN_2 * (along + across)).max(1.0e-20);
+        for (axis, share) in drawn_shares(octave).into_iter().enumerate() {
+            stand_ins[axis] += weight * share;
+            stand_ins[axis + 2] += weight * weight * share;
+            spread[axis] += GLINT_SPREAD_PER_STEP * change * share;
+            spread[axis + 2] += GLINT_SPREAD_PER_STEP * change * weight * share;
+        }
+    }
+    for axis in 0..2 {
+        spread[axis + 2] /= stand_ins[axis].max(1.0e-20);
+    }
     let skipped_octaves: f64 = (0..2 * WAVE_TILE_LAYERS)
         .map(|octave| resolvable_share(octave) - drawn_share(octave))
         .sum();
@@ -372,7 +410,7 @@ pub fn wave_tile_uniforms(
                 tiling(layer) as f32,
                 f32::from(u8::from(layer == forced_blend)),
                 layer_weight(layer).sqrt() as f32,
-                0.0,
+                stands_in(layer) as f32,
             ],
             tile: [
                 tile_m as f32,
@@ -411,6 +449,8 @@ pub fn wave_tile_uniforms(
             skipped_octaves as f32,
             0.0,
         ],
+        stand_ins: stand_ins.map(|octaves| octaves as f32),
+        glint_spread: spread.map(|octaves| octaves as f32),
         window: [
             first as u32,
             drawn_layers.len() as u32,

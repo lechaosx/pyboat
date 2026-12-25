@@ -565,6 +565,46 @@ fn graphics_tiers_share_mean_glint_at_boat_zoom() {
     }
 }
 
+/// The Sun is far smaller than the slopes of the waves that mirror it, so water
+/// under a high Sun glints from few spots and stays dark between them: half of
+/// its glint comes from under a tenth of the pixels at every tier.
+#[test]
+fn a_high_sun_glints_in_flecks() {
+    for view_height_m in [15.0, 120.0] {
+        for quality in ["low", "medium", "high"] {
+            let view = GlintView {
+                width: 960,
+                height: 600,
+                view_height_m,
+                camera_height_m: f64::from(DroneCamera::PRODUCTION_HEIGHT_M),
+                sun_degrees: 80.0,
+                camera_m: OPEN_OCEAN_M,
+                world_time_seconds: OPEN_OCEAN_WORLD_TIME_SECONDS,
+            };
+            let mut glints: Vec<f64> = view
+                .capture(quality)
+                .iter()
+                .map(|pixel| pixel.glint)
+                .collect();
+            glints.sort_by(|left, right| right.total_cmp(left));
+            let half = 0.5 * glints.iter().sum::<f64>();
+            let mut summed = 0.0;
+            let brightest = glints
+                .iter()
+                .take_while(|&&glint| {
+                    summed += glint;
+                    summed < half
+                })
+                .count();
+            let share = brightest as f64 / glints.len() as f64;
+            assert!(
+                share < 0.1,
+                "{quality} at {view_height_m} m: half the glint comes from {share} of the water",
+            );
+        }
+    }
+}
+
 /// Under a Sun 75° high toward +x, the camera sees the Sun mirrored by level
 /// water 268 m to the right of the view centre, so a 1 km view glints more on
 /// its right half, where facets nearer level mirror the Sun.

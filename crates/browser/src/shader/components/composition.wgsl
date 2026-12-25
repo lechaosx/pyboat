@@ -923,8 +923,10 @@ fn lantern_scene_light(
     let facet = normalize(vec3<f32>(-gradient, 1.0));
     let water = !scene_surface.is_land && !illumination;
     var foam = vec2<f32>(0.0);
+    var facets = GlintFacets();
     if water && range.x < range.y {
         foam = wake_foam_cover(position.xy);
+        facets = glint_facets(scene_surface.surface);
     }
     var total = vec3<f32>(0.0);
     for (var entry = range.x; entry < range.y; entry++) {
@@ -934,7 +936,7 @@ fn lantern_scene_light(
         var response = albedo * max(dot(normal, source.direction), 0.0);
         if water {
             response = vec3<f32>((1.0 - wake_foam_hiding(foam)) * water_material_color_visibility().z * water_glint(view, source.direction,
-                gradient, unresolved_slope_covariance(scene_surface.surface), sampled_water_slope_covariance,
+                facets, sampled_water_slope_covariance,
                 LANTERN_RADIUS_M / max(distance(position, lantern_frame.sources[index].light.xyz), LANTERN_RADIUS_M))
                 + wake_foam_white(foam) * max(dot(facet, source.direction), 0.0));
         }

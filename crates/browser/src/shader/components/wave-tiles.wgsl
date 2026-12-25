@@ -105,6 +105,18 @@ fn wave_tile_octaves() -> vec4<f32> {
     return wave_tiles.octaves;
 }
 
+fn wave_tile_stands_in(layer: u32) -> f32 {
+    return wave_tiles.layers[layer].blend.w;
+}
+
+fn wave_tile_stand_ins() -> vec4<f32> {
+    return wave_tiles.stand_ins;
+}
+
+fn wave_tile_glint_spread() -> vec4<f32> {
+    return wave_tiles.glint_spread;
+}
+
 fn wave_tile_window() -> vec4<u32> {
     return wave_tiles.window;
 }

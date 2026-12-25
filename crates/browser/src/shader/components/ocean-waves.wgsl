@@ -232,6 +232,11 @@ var<private> sampled_wave_height_m: f32 = 0.0;
 // and unresolved, of the water the scene last sampled, by which its waves
 // shadow and mask its glint.
 var<private> sampled_water_slope_covariance: vec3<f32> = vec3<f32>(0.0);
+// The slope variance of a short-wave octave in the water the scene last
+// sampled, then the slope of its waves that stand in for shorter ones in its
+// glint, each layer weighted by how far it does.
+var<private> sampled_octave_slope_variance: f32 = 0.0;
+var<private> sampled_stand_in_gradient: vec2<f32> = vec2<f32>(0.0);
 
 // Sums over wave modes: the surface's height above still water and its
 // quadrature, their gradients, the mean squares along x and y and the
@@ -872,6 +877,8 @@ fn decorative_water_normal_sample(
     let short_waves = short_wave_slope_variances(wind_speed_m_s, peak_wavelength_m, slope_budget);
     let octave_variance = short_waves.x;
     sample.short_wave_slope_variance = short_waves.y + octave_variance * wave_tile_octaves().z;
+    sampled_octave_slope_variance = octave_variance;
+    sampled_stand_in_gradient = vec2<f32>(0.0);
     if material_feature_visibility().w <= 0.0 {
         return sample;
     }
@@ -881,12 +888,14 @@ fn decorative_water_normal_sample(
     // zoom.
     let read = select(window.y, window.z, EVALUATE_ALL_BRANCHES);
     var gradient = vec2<f32>(0.0);
+    var stand_in = vec2<f32>(0.0);
     var octaves_along_and_across = vec2<f32>(0.0);
     for (var slot = 0u; slot < read; slot++) {
         let layer = window.x + slot;
         let shown = slot < window.y;
         let slope = wave_tile_slope(layer, slot, offset_m);
         gradient += select(vec2<f32>(0.0), slope, shown);
+        stand_in += select(vec2<f32>(0.0), wave_tile_stands_in(layer) * slope, shown);
         octaves_along_and_across += select(
             vec2<f32>(0.0),
             wave_tile_resolved_octaves(layer),
@@ -894,6 +903,7 @@ fn decorative_water_normal_sample(
         );
     }
     sample.gradient = sqrt(octave_variance) * gradient;
+    sampled_stand_in_gradient = sqrt(octave_variance) * stand_in;
     let wind = wave_tile_wind_direction();
     let variances = octave_variance * octaves_along_and_across;
     sample.slope_covariance = vec3<f32>(

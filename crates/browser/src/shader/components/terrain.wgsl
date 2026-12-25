@@ -1285,11 +1285,76 @@ fn unresolved_slope_covariance(surface: TerrainSurface) -> vec3<f32> {
     return vec3<f32>(half_variance + anisotropy.x, half_variance - anisotropy.x, anisotropy.y);
 }
 
+// The slopes from which a pixel of water mirrors the Sun, the Moon and lamps:
+// normally distributed about `gradient` with `covariance`, as
+// `unresolved_slope_covariance` lays it out.
+struct GlintFacets {
+    gradient: vec2<f32>,
+    covariance: vec3<f32>,
+};
+
+// The matrix that scales a vector by `factors` along `axis` and across it.
+fn scale_along_and_across(factors: vec2<f32>, axis: vec2<f32>) -> mat2x2<f32> {
+    let along = (factors.x - factors.y) * axis;
+    return mat2x2<f32>(
+        along.x * axis + vec2<f32>(factors.y, 0.0),
+        along.y * axis + vec2<f32>(0.0, factors.y),
+    );
+}
+
+// The most slope variance the stand-ins take on, per their own.
+const MOST_STAND_IN_VARIANCE: f32 = 8.0;
+
+// The glint's facets on the water the scene last sampled, whose surface is
+// `surface`. Water mirrors the Sun in flecks far brighter than white from the
+// few spots that face it, but slopes too fine for a pixel average them into an
+// even grey over whole wave faces. So here the shortest drawn waves stand in
+// for the shorter ones: they take on all of their slope variance but what
+// `GLINT_SPREAD_PER_STEP` in crates/browser/src/wave_tiles.rs leaves each
+// pixel, and glint as if that much steeper. Each axis of the wind keeps its
+// whole variance, so the mean glint stays Cox and Munk's. Compromises: the
+// flecks take the size and the pace of the shortest waves drawn, so they are
+// larger than real ones, the more so in wide views and where the graphics tier
+// draws fewer waves; water's sky light and shape keep the drawn slopes; and as
+// a view grows too wide to draw any short wave, MOST_STAND_IN_VARIANCE fades
+// the flecks into the even glint that so many of them to a pixel add up to.
+fn glint_facets(surface: TerrainSurface) -> GlintFacets {
+    let covariance = unresolved_slope_covariance(surface);
+    let unresolved = mat2x2<f32>(covariance.xz, covariance.zy);
+    let axis = wave_tile_wind_direction();
+    let along = dot(axis, unresolved * axis);
+    let variances = vec2<f32>(along, covariance.x + covariance.y - along);
+    let stand_ins = wave_tile_stand_ins();
+    // The tiles know the footprint of the view's pixels. In the adapting field's
+    // picture, whose texels are far wider, slopes change more from one to the
+    // next, which leaves the even glint a texel averages.
+    let coarser = visual_pixel_footprint_m / scene.world_phases_and_pixel_footprint_m.w;
+    let spread = coarser * coarser * wave_tile_glint_spread();
+    let octave = sampled_octave_slope_variance;
+    let moved = clamp(
+        (variances / max(octave, 1.0e-20) - spread.xy) / (1.0 + spread.zw),
+        vec2<f32>(0.0),
+        MOST_STAND_IN_VARIANCE * stand_ins.xy,
+    );
+    // Steepening each layer by `steeper` times its weight adds `moved` octaves:
+    // 2 steeper stand_ins.xy + steeper² stand_ins.zw.
+    let steeper = moved
+        / max(stand_ins.xy + sqrt(stand_ins.xy * stand_ins.xy + stand_ins.zw * moved), vec2<f32>(1.0e-20));
+    let kept = scale_along_and_across(
+        sqrt(max(1.0 - octave * moved / max(variances, vec2<f32>(1.0e-20)), vec2<f32>(0.0))),
+        axis,
+    );
+    let narrowed = kept * unresolved * kept;
+    return GlintFacets(
+        surface.detail_gradient + scale_along_and_across(steeper, axis) * sampled_stand_in_gradient,
+        vec3<f32>(narrowed[0].x, narrowed[1].y, narrowed[0].y),
+    );
+}
+
 // π times the radiance water reflects from a beam toward `view`, per unit of
 // the beam's light on a surface facing it: π R p / (4 cos θ_v cos⁴ β), with
 // R the Fresnel reflectance and p the density of the facet slope that mirrors
-// the beam toward the view, tilted β from level. Facet slopes spread
-// normally about the resolved `gradient` with the unresolved `covariance`,
+// the beam toward the view, tilted β from level. The slopes of `facets` are
 // widened by the source's disc of `angular_radius_rad`: the disc spreads its
 // direction by r²/4 per axis, and the mirroring facet turns half as far.
 // Waves shadow the beam and mask the view by Heitz's (2014, JCGT 3, eq. 99)
@@ -1302,8 +1367,7 @@ fn unresolved_slope_covariance(surface: TerrainSurface) -> vec3<f32> {
 fn water_glint(
     view: vec3<f32>,
     light: vec3<f32>,
-    gradient: vec2<f32>,
-    covariance: vec3<f32>,
+    facets: GlintFacets,
     slope_covariance: vec3<f32>,
     angular_radius_rad: f32,
 ) -> f32 {
@@ -1312,9 +1376,9 @@ fn water_glint(
         return 0.0;
     }
     let facet = normalize(halfway);
-    let deviation = -facet.xy / facet.z - gradient;
+    let deviation = -facet.xy / facet.z - facets.gradient;
     let disc_spread = angular_radius_rad * angular_radius_rad / 16.0;
-    let spread = covariance + vec3<f32>(disc_spread, disc_spread, 0.0);
+    let spread = facets.covariance + vec3<f32>(disc_spread, disc_spread, 0.0);
     let determinant = spread.x * spread.y - spread.z * spread.z;
     let exponent = (spread.y * deviation.x * deviation.x
         - 2.0 * spread.z * deviation.x * deviation.y
@@ -1734,7 +1798,7 @@ fn water_surface_response(
     // 1 + 2 cos Z, carrying the canopy's diffuse light.
     let canopy = 3.0 * (1.0 + 2.0 * sky_direction.z) / 7.0;
     let sky = visibility * surface_reflectance;
-    let covariance = unresolved_slope_covariance(surface);
+    let facets = glint_facets(surface);
     let split = ambient_light.split;
     var glint = vec2<f32>(0.0);
     for (var source_index = 0u; source_index < 2u; source_index++) {
@@ -1746,8 +1810,7 @@ fn water_surface_response(
         glint[source_index] = visibility * boat_shadow[source_index] * split.normal[source_index] * water_glint(
             view,
             source.direction,
-            surface.detail_gradient,
-            covariance,
+            facets,
             sampled_water_slope_covariance,
             radius_rad,
         );

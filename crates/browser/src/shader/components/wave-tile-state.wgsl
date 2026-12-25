@@ -19,7 +19,8 @@ struct WaveTileLayer {
     tile: vec4<f32>,
     // The share of the slope the random tiling blends, then 1 on the layer
     // whose single and blended reads the forced evaluation both takes, then
-    // the share of its amplitude the layer is drawn at while a zoom fades it.
+    // the share of its amplitude the layer is drawn at while a zoom fades it,
+    // then how far it stands in for shorter waves in the water's glint.
     blend: vec4<f32>,
 };
 
@@ -38,6 +39,13 @@ struct WaveTileUniforms {
     // octaves the drawn layers resolve, then those the footprint resolves in
     // the layers the graphics tier skips, then padding.
     octaves: vec4<f32>,
+    // The octaves of slope variance of the waves that stand in for shorter ones
+    // in the water's glint, along the view centre's wind and across it,
+    // weighted by how far each layer does, then by that share's square.
+    stand_ins: vec4<f32>,
+    // The least octaves the glint leaves unresolved along that wind and across
+    // it, then what each octave the stand-ins take on adds to them.
+    glint_spread: vec4<f32>,
     // The first layer drawn and the number drawn, then the number of layers
     // the forced evaluation reads from the first: as many as the graphics
     // tier draws. Then padding.
