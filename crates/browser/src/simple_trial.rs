@@ -548,7 +548,9 @@ impl Sketch {
             let start = gust.from_m + gust.wind_m_s * (0.9 * (gust.age - 0.5)) as f32;
             let alpha = 0.9 * (PI * gust.age).sin() as f32;
             let colors = [0.0, alpha].map(|alpha| self.ink(PALE, alpha));
-            let end = start + 0.2 * gust.wind_m_s;
+            // Even the lightest wind is worth a stroke that shows where it blows.
+            let stretch = 0.15 + 0.6 / gust.wind_m_s.length().max(1.0);
+            let end = start + stretch * gust.wind_m_s;
             self.shapes
                 .fading_line(start, end, 2.0 * self.line_m, colors);
         }
@@ -667,7 +669,7 @@ impl Gusts {
                         (at_m[1] - view.camera_m[1]) as f32,
                     ),
                     age: age.fract(),
-                    shown: random(3 * life + 4) * 12.0 < f64::from(wind_m_s.length()),
+                    shown: random(3 * life + 4) * 16.0 < f64::from(wind_m_s.length()) + 4.0,
                 });
             }
         }
