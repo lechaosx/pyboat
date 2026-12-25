@@ -163,7 +163,8 @@ fn lantern_light(position: vec3<f32>, normal: vec3<f32>, index: u32) -> LanternL
     if distance >= LANTERN_REACH_M || dot(normal, direction) <= 0.0 {
         return LanternLight(direction, 0.0);
     }
-    let reach = 1.0 - smoothstep(8.0, LANTERN_REACH_M, distance);
+    var reach = 1.0 - smoothstep(8.0, LANTERN_REACH_M, distance);
+    if NIGHT_TRIAL { reach = 1.0 - smoothstep(3.0, NIGHT_TRIAL_REACH_M, distance); }
     return LanternLight(direction, reach
         * lantern_irradiance_lux(delta, LANTERN_RADIUS_M, source.w) / ZENITH_DAYLIGHT_LUX);
 }
@@ -174,6 +175,7 @@ const LANTERN_UNSEEN_LIGHT: f32 = 1e-3 * NIGHT_SKY_LIGHT;
 
 // The share of lamp `index`'s light that boats and land leave at `position`.
 fn lantern_visibility(position: vec3<f32>, receiver: CelestialReceiverLight, normal: vec3<f32>, index: u32) -> f32 {
+    if NIGHT_TRIAL { return 1.0; }
     let delta = lantern_frame.sources[index].light.xyz - position;
     let visibility = lantern_boat_visibility(-delta, normal, index);
     if visibility == 0.0 { return 0.0; }

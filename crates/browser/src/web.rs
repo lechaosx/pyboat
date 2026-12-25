@@ -2084,7 +2084,7 @@ fn scene_pipelines(
 ) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Scene shader"),
-        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(SCENE_SHADER)),
+        source: wgpu::ShaderSource::Wgsl(crate::night_trial::night_trial_shader(SCENE_SHADER)),
     });
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Scene pipeline layout"),
@@ -3341,6 +3341,7 @@ impl BrowserGame {
         saved_graphics: Option<String>,
         boat_key: String,
         simple_trial: bool,
+        night_trial: bool,
     ) -> Result<BrowserGame, JsValue> {
         console_error_panic_hook::set_once();
         let window =
@@ -3396,6 +3397,9 @@ impl BrowserGame {
             let renderer: Box<dyn Picture> = if simple_trial {
                 Box::new(simple_trial::SimpleTrialRenderer::new(canvas, graphics).await?)
             } else {
+                if night_trial {
+                    crate::start_night_trial();
+                }
                 Box::new(
                     Renderer::new(
                         canvas,

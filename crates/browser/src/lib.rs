@@ -100,6 +100,8 @@ mod lantern;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 mod lantern_maps;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
+mod night_trial;
+#[cfg(any(target_arch = "wasm32", feature = "playground"))]
 pub use adapting_field::{ADAPTING_FIELD_TEXELS, AdaptingField, ILLUMINATION_TEXELS};
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 pub use bed_light::{BedLightInput, BedLightMap, BedLightPass};
@@ -110,6 +112,8 @@ pub use boat_sprites::{
     BoatSprites, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, boat_picture_layout,
     surface_height_texture,
 };
+#[cfg(any(target_arch = "wasm32", feature = "playground"))]
+pub use night_trial::{night_trial_shader, start_night_trial};
 #[cfg(test)]
 mod diagnostics;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]

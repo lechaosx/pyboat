@@ -36,4 +36,9 @@ export const trials = {
     question: "Can you sail and fight as well with plain shapes, and do they start and run well on a weak phone? Most graphics settings don’t affect them.",
     begun: "2026-12-24",
   },
+  night: {
+    name: "Clearer night",
+    question: "Can you make out coasts and unlit boats, and does it still feel like night?",
+    begun: "2026-12-24",
+  },
 } satisfies Record<string, Trial>;

@@ -149,7 +149,7 @@ fn blur_adapting_field(@builtin(position) position: vec4<f32>) -> @location(0) v
     // grey in starlight for the view.
     view_light = max(
         view_light / f32(ILLUMINATION_TEXELS * ILLUMINATION_TEXELS),
-        vec2<f32>(0.2, 1.0) * NIGHT_SKY_LIGHT,
+        vec2<f32>(0.2, 1.0) * night_trial_darkest_light(),
     );
     let reflectance = view_light.x / (0.2 * view_light.y);
     return vec4<f32>(reflectance + (previous.r - reflectance) * exp(-seconds / VIEW_ADAPTATION_SECONDS), white);

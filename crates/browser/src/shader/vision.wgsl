@@ -180,7 +180,8 @@ fn sample_rate_color(sharp:vec3<f32>,uv:vec2<f32>,rate:f32)->vec3<f32> {
  let pooled=mix(sample_blurred_luminance(current,input.uv,level),
   sample_blurred_luminance(current,input.uv,level+1.0),blend);
  let luminance=pooled.r+32768.0*pooled.g;
- let acuity=17.25*atan(1.4*log(max(luminance,1e-30))/log(10.0)+0.35)+25.72;
+ var acuity=17.25*atan(1.4*log(max(luminance,1e-30))/log(10.0)+0.35)+25.72;
+ if NIGHT_TRIAL {acuity=max(acuity,NIGHT_TRIAL_ACUITY);}
  // The fit reaches zero below its measured range. Such a signal has no
  // resolvable detail; allow enough nominal width to reach the coarsest
  // color level after converting the footprint.

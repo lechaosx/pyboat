@@ -130,7 +130,9 @@ const VIEW_HEIGHT_DEGREES: f32 = 23.0;
 /// sight, foam and dry sand, which reflect about half of the light, resolves no
 /// cycle finer than two of its pixels.
 /// Compromise: lightning, and lanterns on the water around them, sharpen the
-/// eye where they shine, so the coarser scene can show there.
+/// eye where they shine, so the coarser scene can show there. The `night` trial
+/// (night-trial.wgsl) keeps the eye sharper in the dark, so on an output of few
+/// pixels its nights lose a little detail.
 pub fn eye_misses_finer_than_half_scale(illumination: f32, output_height_px: u32) -> bool {
     let luminance = 2.5 * illumination * DAYLIGHT_BACKGROUND_CD_M2;
     let cycles_per_degree = 17.25 * (1.4 * luminance.log10() + 0.35).atan() + 25.72;

@@ -31,7 +31,7 @@ struct EyeAdaptation {
 };
 
 fn settled_eye_state(light: f32, white: vec3<f32>) -> vec4<f32> {
-    let cone = max(light, NIGHT_SKY_LIGHT) * DAYLIGHT_BACKGROUND_CD_M2;
+    let cone = max(light, night_trial_darkest_light()) * DAYLIGHT_BACKGROUND_CD_M2;
     let rod = cone * dot(white, ROD_RGB_WEIGHTS);
     return vec4<f32>(rod, cone, 0.04 / (0.04 + rod), 2e6 / (2e6 + cone));
 }
@@ -48,7 +48,12 @@ fn steady_adaptation(light: f32, white: vec3<f32>) -> EyeAdaptation {
 // light falling on the scene, so that a moonlit sea doesn't light up the
 // unlit boats and coasts that darkness hides.
 fn viewed_background(adaptation: EyeAdaptation) -> vec2<f32> {
-    return adaptation.state.xy * vec2<f32>(1.0, adaptation.view_reflectance);
+    var rods = 1.0;
+    if NIGHT_TRIAL { rods = night_trial_rod_background(adaptation); }
+    return adaptation.state.xy * vec2<f32>(
+        rods,
+        adaptation.view_reflectance,
+    );
 }
 
 // Hunt's rod amplitude B_S and Pattanaik et al.'s cone pigment. Pattanaik et
@@ -234,13 +239,17 @@ fn eye_color_response(linear_color: vec3<f32>, adaptation: EyeAdaptation) -> vec
     // the gamut bound only limits that artefact. Powers of the receptors
     // relative to the strongest, and the reciprocal power of the strongest,
     // stay finite where the derivative is large.
-    let exponent = scene_slope / display_slope;
+    var exponent = scene_slope / display_slope;
+    if NIGHT_TRIAL { exponent = max(exponent, NIGHT_TRIAL_CHROMA); }
     let strongest = max(receptors.x, max(receptors.y, receptors.z));
     let hue = CAT16_TO_SRGB * (receptor_white * pow(receptors / strongest, vec3<f32>(exponent)));
     let scale = pow(strongest, -exponent);
     let deficit = min(min(hue.r, min(hue.g, hue.b)), 0.0);
     var vision_color = (hue - deficit) / (scale - deficit)
         * (display_luminance / SCENE_LUMINANCE_CD_M2);
+    if NIGHT_TRIAL {
+        vision_color *= night_trial_grade(display_luminance, stimulus.y, adaptation.state);
+    }
     if VISION_INTERMEDIATE {
         // The shared linear intermediate has half-float range. Its gamut
         // bound is independent of SDR/HDR output so pooled highlights agree.

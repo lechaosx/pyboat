@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use wgpu::util::DeviceExt;
 
 pub const VISION_COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -103,7 +102,9 @@ impl VisionPass {
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Whole-view vision"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(crate::VISION_SHADER)),
+            source: wgpu::ShaderSource::Wgsl(crate::night_trial::night_trial_shader(
+                crate::VISION_SHADER,
+            )),
         });
         let boat_picture_layout = crate::boat_sprites::boat_picture_layout(device);
         let pipeline = |entry_point,

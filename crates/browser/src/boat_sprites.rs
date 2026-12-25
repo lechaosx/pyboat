@@ -303,10 +303,9 @@ impl BoatSprites {
         }
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Boat sprite shader"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!(concat!(
-                env!("OUT_DIR"),
-                "/boat-sprite.wgsl"
-            )))),
+            source: wgpu::ShaderSource::Wgsl(crate::night_trial::night_trial_shader(include_str!(
+                concat!(env!("OUT_DIR"), "/boat-sprite.wgsl")
+            ))),
         });
         let surface_height_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
