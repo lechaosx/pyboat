@@ -425,6 +425,31 @@ fn surfaces_dim_with_the_light_and_a_dark_view_brightens_them_only_by_day() {
     assert!((white_by_night - 1.0).abs() < 0.02, "{white_by_night}");
 }
 
+/// The eye adapts to the Sun's glint as a whole, not to the flecks that happen
+/// to flash: under a high Sun, the reflectance it takes from the sea changes
+/// little in a tenth of a second.
+#[test]
+fn flecks_of_sun_glint_leave_the_eyes_adaptation_steady() {
+    let reflectances: Vec<f64> = (0..5)
+        .map(|step| {
+            let world_time = format!("{:.1}", 146_400.0 + 0.1 * f64::from(step));
+            let sea = capture(
+                &format!("flecks-{step}"),
+                &view(
+                    "scene_production",
+                    ["320", "200"],
+                    ["15750", "-3750", "15"],
+                    &world_time,
+                ),
+            );
+            sea.derived["viewReflectance"].as_f64().unwrap()
+        })
+        .collect();
+    for pair in reflectances.windows(2) {
+        assert!((pair[1] / pair[0] - 1.0).abs() < 0.05, "{reflectances:?}");
+    }
+}
+
 /// Cumulus shadows are small beside the adapting field, so their cores keep
 /// most of the contrast of the diffuse light alone lighting them: at least
 /// half of it in stops, where adapting to each shadow would keep a twelfth.

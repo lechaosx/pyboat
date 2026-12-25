@@ -7,6 +7,18 @@ fn wave_tile_octaves() -> vec4<f32> {
     return vec4<f32>(0.0);
 }
 
+fn wave_tile_stands_in(layer: u32) -> f32 {
+    return 0.0;
+}
+
+fn wave_tile_stand_ins() -> vec4<f32> {
+    return vec4<f32>(0.0);
+}
+
+fn wave_tile_glint_spread() -> vec4<f32> {
+    return vec4<f32>(0.0);
+}
+
 fn wave_tile_window() -> vec4<u32> {
     return vec4<u32>(0u);
 }

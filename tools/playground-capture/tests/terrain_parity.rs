@@ -4108,10 +4108,11 @@ fn the_game_tints_shallow_water_with_its_bottom() {
 /// valley, where one cell of a landform grid that a shadow reach of 8 km
 /// coarsens to 64 m holds both deep and shallow bed. The wide views start at 4 m,
 /// below their coarse texels' mix across the shoreline. The 5% bound lies
-/// beyond the 3.4% the bake's filtering and the field grids leave, and well
+/// beyond the 4.7% the bake's filtering and the field grids leave, and well
 /// within the 47% by which a bed composed without its land-surface noise
 /// departs at the beach.
-/// Sea ice, whose colour is hidden, is left out.
+/// Sea ice, whose colour is hidden, is left out, and so is the surface's
+/// reflection, whose flecks of glint outshine the bed in single pixels.
 #[test]
 fn baked_water_shows_the_bed_direct_evaluation_shows() {
     let world = WorldGeometry::default();
@@ -4171,6 +4172,8 @@ fn baked_water_shows_the_bed_direct_evaluation_shows() {
                     "0",
                     "--solid-material-colors",
                     "1,1,1,0",
+                    "--water-material-colors",
+                    "1,1,0,0",
                     "--caustics",
                     "off",
                     "--landform-lighting",

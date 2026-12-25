@@ -40,6 +40,8 @@ fn night_trial_lamp_light(
     let mirror = select(0.0, water_material_color_visibility().z, water);
     var body = max(diffuse - mirror * water_fresnel_reflectance(dot(view, normal)), vec3<f32>(0.0));
     if water { body = mix(body, vec3<f32>(dot(body, LUMINANCE_WEIGHTS)), NIGHT_TRIAL_WARM); }
+    var facets = GlintFacets();
+    if water { facets = glint_facets(scene_surface.surface); }
     var light = 0.0;
     var returned = vec3<f32>(0.0);
     for (var entry = range.x; entry < range.y; entry++) {
@@ -54,8 +56,7 @@ fn night_trial_lamp_light(
         light += lux;
         returned += lux * body * max(dot(normal, direction), 0.0);
         if water {
-            returned += lux * mirror * water_glint(view, direction, gradient,
-                unresolved_slope_covariance(scene_surface.surface), sampled_water_slope_covariance,
+            returned += lux * mirror * water_glint(view, direction, facets, sampled_water_slope_covariance,
                 LANTERN_RADIUS_M / distance);
         }
     }

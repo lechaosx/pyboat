@@ -83,7 +83,8 @@ Only the owner drops or reorders wanted items.
   the end.
 - **Denser detail on raised land**, which now gets the detail of land at sea
   level (see Land detail below).
-- **Gusts cut the glint into sharp patches.** Recheck; may be fixed.
+- **Gusts show as faint round spots in the Sun's glint** in views of about
+  2.5 km and wider.
 - **Light under cumulus joins the diffuse light**, with a check that overcast
   dims the ground as much as measured.
 - **Cloud shadow edges are pixelated** in views of 3 km and wider. Decks and
@@ -246,7 +247,8 @@ proved to be fun.
   worth it. Darkness and weather set the mood.
 - **Cheaper stand-ins for caustics, or a fallback for them.** The present map
   stays (e79e172, b59546d).
-- **Glints drawn as points or glitter.**
+- **Glints drawn as points or glitter of their own.** The Sun's flecks on the
+  drawn waves are wanted.
 - **A veil of glare** around bright light: invisible even in its strongest case
   (d7c4e1e).
 - **Clouds reflected in water, sky color by direction, and aerosol in layers:**
