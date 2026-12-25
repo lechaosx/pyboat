@@ -1212,7 +1212,7 @@ fn parse_options() -> Result<Command, String> {
         return Err(format!("{option} requires --bench"));
     }
     if let Some(option) = lab_only_option
-        && options.diagnostic.id == "scene_production"
+        && renders_production(&options.diagnostic)
     {
         return Err(format!("{option} applies only to lab compositions"));
     }
@@ -1334,6 +1334,14 @@ fn diagnostic(
     }
 }
 
+/// Whether `selection` renders the game's own shaders.
+fn renders_production(selection: &ShaderSelection) -> bool {
+    matches!(
+        selection.id.as_str(),
+        "scene_production" | "scene_production_all_branches"
+    )
+}
+
 fn parse_diagnostic(value: &str) -> Result<ShaderSelection, String> {
     let selection = match value {
         "scene" => scene_selection(),
@@ -1345,12 +1353,14 @@ fn parse_diagnostic(value: &str) -> Result<ShaderSelection, String> {
                 quality: None,
             }
         }
-        "scene_occluder_coverage_all_branches" => ShaderSelection {
-            id: value.to_owned(),
-            module: None,
-            constants: vec![("EVALUATE_ALL_BRANCHES", 1.0)],
-            quality: None,
-        },
+        "scene_occluder_coverage_all_branches" | "scene_production_all_branches" => {
+            ShaderSelection {
+                id: value.to_owned(),
+                module: None,
+                constants: vec![("EVALUATE_ALL_BRANCHES", 1.0)],
+                quality: None,
+            }
+        }
         "atmosphere_water_vapor" => diagnostic(
             value,
             "atmosphere_conditions",
@@ -2134,6 +2144,8 @@ fn print_help() {
                                   scene_direct evaluates every field per pixel without grids;\n\
                                   scene_production renders the game's shaders and tuning\n\
                                   and rejects the lab's tuning and visibility options;\n\
+                                  scene_production_all_branches also does the work the scene\n\
+                                  and its bake normally skip;\n\
                                   scene_neutral shows every surface as a matte 50% grey)\n\
            --quality low|medium|high  graphics preset of scene compositions (default high)\n\
            --caustics off|soft|detailed  caustics in place of the preset's\n\
@@ -2451,7 +2463,7 @@ async fn render(options: &Options) -> Result<(), String> {
     if !grid_scene && options.bed_light.is_some() {
         return Err("--bed-light applies only to grid scene compositions".to_owned());
     }
-    let production = options.diagnostic.id == "scene_production";
+    let production = renders_production(&options.diagnostic);
     if !production && options.boat.is_some() {
         return Err("--boat applies only to scene_production".to_owned());
     }
@@ -2464,7 +2476,7 @@ async fn render(options: &Options) -> Result<(), String> {
         && options.diagnostic.id != "scene_neutral"
         && !visibility_inspection(options);
     let mut constants = if production {
-        Vec::new()
+        options.diagnostic.constants.clone()
     } else if options.diagnostic.module.is_none() {
         [
             options.diagnostic.constants.as_slice(),
@@ -2513,7 +2525,7 @@ async fn render(options: &Options) -> Result<(), String> {
                 browser::landform_horizon_shader_source(),
                 &[],
                 browser::baked_surface_shader_source(),
-                &[],
+                &options.diagnostic.constants,
                 baked_surface_sizes((options.width, options.height), options.bake_memory_bytes),
                 &[],
             );
@@ -2962,7 +2974,7 @@ fn render_world(
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, scene, &[]);
             pass.set_bind_group(1, playground_bind_group, &[]);
-            if options.diagnostic.id == "scene_production" {
+            if renders_production(&options.diagnostic) {
                 let [vertices, rows] = grids.scene_strips(picture);
                 pass.draw(vertices, rows);
             } else {

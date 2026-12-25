@@ -151,15 +151,15 @@ fn baked_surface_values_at(position_m: vec2<f32>, spacing_m: f32) -> BakedSurfac
         && icy_water_c + maritime_scale * min(bedrock.cluster.value, 0.0) < FLOE_OPEN_WATER_C;
     // Higher ground stands above the ice, out of the stencil's reach.
     let reaches_ice = bedrock.elevation_m - reach_m < SEA_ICE_HEIGHT_M;
-    let holds_sea_ice = reaches_ice && (freezes || shore_freezes) || EVALUATE_ALL_BRANCHES;
+    let holds_sea_ice = reaches_ice && (freezes || shore_freezes);
     let ice_amount = select(0.0, clamp(iced.ice_amount, 0.0, 1.0), above_sea);
     let holds_land_ice = (ice_amount > 0.0 || EVALUATE_ALL_BRANCHES) && landscape_visibility.z > 0.0;
     var ice_micro = TerrainNoiseSample(0.0, vec2<f32>(0.0));
-    if holds_sea_ice || holds_land_ice {
+    if holds_sea_ice || holds_land_ice || EVALUATE_ALL_BRANCHES {
         ice_micro = ice_micro_relief_sample(position_m);
     }
     values.holds_sea_ice = holds_sea_ice;
-    if holds_sea_ice {
+    if holds_sea_ice || EVALUATE_ALL_BRANCHES {
         values.sea_ice = sea_ice_detail_at(
             position_m,
             spacing_m,
