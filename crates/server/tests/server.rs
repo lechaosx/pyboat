@@ -455,16 +455,15 @@ async fn server_runs_an_authoritative_match_and_removes_disconnected_boats() {
         .unwrap();
         first.connection.send_datagram(input).unwrap();
         let steered = timeout(Duration::from_secs(3), async {
-            let mut acknowledged_tick = None;
+            let mut ordered_tick = None;
             loop {
                 let (tick, boats, _) = next_snapshot(&first).await;
                 let local = boats
                     .into_iter()
                     .find(|boat| boat.id == "player-1")
                     .unwrap();
-                if local.acknowledged_input == Some(sequence)
-                    && tick >= *acknowledged_tick.get_or_insert(tick) + 60
-                {
+                // The order lapses 60 ticks after its command.
+                if local.turn == Some(turn) && tick >= *ordered_tick.get_or_insert(tick) + 50 {
                     break local;
                 }
             }

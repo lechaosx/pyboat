@@ -162,9 +162,9 @@ pub struct PlayerSummary {
 /// except on the flight after joining. The page's picture is at most 7:3, whose
 /// corners are 16.6 m from its middle, and half a boat with its rudder adds
 /// 2.3 m. The rest is the way two boats close while the client draws up to
-/// 0.25 s ahead of the server: 4.4 m at 8.75 m/s each, the fastest seen in
+/// 0.5 s ahead of the server: 8.75 m at 8.75 m/s each, the fastest seen in
 /// simulated storms.
-pub const VISIBILITY_RADIUS_M: f64 = 24.0;
+pub const VISIBILITY_RADIUS_M: f64 = 28.0;
 
 /// How far a player hears a hull impact. Snapshots leave out those beyond it.
 pub const IMPACT_HEARING_RADIUS_M: f64 = 180.0;

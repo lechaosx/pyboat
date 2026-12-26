@@ -3669,6 +3669,9 @@ impl BrowserGame {
             }
         }
         let frame_permit = self.renderer.begin_frame(elapsed_seconds);
+        // Before the snapshot, which may hold ticks of the frame that has just passed:
+        // the client replays none that it hasn't counted yet.
+        let inputs = self.client.borrow_mut().take_inputs(elapsed_seconds);
         {
             let mut client = self.client.borrow_mut();
             // Replaying the prediction from a snapshot is worth its cost only
@@ -3683,7 +3686,6 @@ impl BrowserGame {
                 self.last_heard_ms = js_sys::Date::now();
             }
         }
-        let inputs = self.client.borrow_mut().take_inputs(elapsed_seconds);
         let client = self.client.borrow();
         let boat_id = client.player_id().map(str::to_owned);
         if boat_id != self.camera_boat_id {

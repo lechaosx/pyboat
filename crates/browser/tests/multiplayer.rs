@@ -830,7 +830,7 @@ fn multiplayer_prediction_matches_authoritative_cylinder_collision_rules() {
 }
 
 #[test]
-fn multiplayer_client_extrapolates_distant_boats_for_at_most_quarter_second() {
+fn multiplayer_client_extrapolates_distant_boats_for_at_most_half_a_second() {
     let mut client = MultiplayerClient::new();
     client.accept(ServerMessage::Welcome {
         player_id: "player-1".to_owned(),
@@ -864,10 +864,12 @@ fn multiplayer_client_extrapolates_distant_boats_for_at_most_quarter_second() {
     });
     let initial_bow_x = client.scenes()[1].hull_m[0].x;
 
-    client.take_inputs(1.0);
+    for _ in 0..3 {
+        client.take_inputs(0.25);
+    }
 
     let extrapolated_bow_x = client.scenes()[1].hull_m[0].x;
-    assert!((extrapolated_bow_x - initial_bow_x - 0.5).abs() < 1.0e-4);
+    assert!((extrapolated_bow_x - initial_bow_x - 1.0).abs() < 1.0e-4);
 }
 
 #[test]
@@ -1143,8 +1145,9 @@ fn multiplayer_distant_extrapolation_includes_unacknowledged_prediction_time() {
         "prediction-clock mismatch: {} m",
         (actual.hull_m[0] - at_prediction_time.hull_m[0]).length()
     );
-    client.take_inputs(1.0);
-    assert!((client.scenes()[1].hull_m[0] - expected(0.25).hull_m[0]).length() < 1.0e-4);
+    client.take_inputs(0.25);
+    client.take_inputs(0.25);
+    assert!((client.scenes()[1].hull_m[0] - expected(0.5).hull_m[0]).length() < 1.0e-4);
 }
 
 #[test]
