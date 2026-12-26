@@ -1475,9 +1475,7 @@ fn ground_bounce_field(
     // Cumulus optical depth as `cumulus_shadow` in clouds.wgsl takes it; keep
     // the two synchronized. At four or more, cumulus pass under 2% of the beam
     // they cover.
-    let cumulus_reflectance = two_stream_reflectance(
-        (1.0 - CLOUD_ASYMMETRY) * mix(4.0, 25.0, cumulus.y),
-    );
+    let cumulus_reflectance = cloud_diffuse_reflectance(mix(4.0, 25.0, cumulus.y));
     return vec4<f32>(
         regional_ground_albedo(
             position_m,
@@ -1491,9 +1489,7 @@ fn ground_bounce_field(
             cumulus_reflectance,
             cumulus.x,
         ),
-        canopy.sky_fraction * two_stream_reflectance(
-            (1.0 - CLOUD_ASYMMETRY) * max(canopy.mean_optical_thickness, 0.0),
-        ),
+        canopy.sky_fraction * cloud_diffuse_reflectance(max(canopy.mean_optical_thickness, 0.0)),
     );
 }
 
