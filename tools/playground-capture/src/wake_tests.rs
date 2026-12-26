@@ -56,6 +56,7 @@ fn covered_widths_m(
 fn foam_across_a_straight_ribbon_keeps_its_closed_form_amount() {
     let (_, device, queue) = pollster::block_on(hardware_device(wgpu::Features::empty())).unwrap();
     let mut field = WakeField::new(&device);
+    field.make_room(&device, TEXELS, 1);
     for (age_s, spread) in [(0.0, 1.0), (1.5, 1.0), (4.0, 1.3), (10.0, 2.0), (40.0, 3.5)] {
         let shares = foam_shares(age_s).map(|share| (share / spread) as f32);
         let spread = spread as f32;

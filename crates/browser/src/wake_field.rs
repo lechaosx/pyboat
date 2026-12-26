@@ -131,19 +131,17 @@ impl WakeField {
         ]
     }
 
-    /// Draws `frame` into the field, which keeps its texture while nothing
-    /// shows. Returns whether the texture was replaced.
+    /// Draws `frame` into the field, which has room for its texels.
     pub fn encode(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         frame: &WakeFieldFrame,
-    ) -> bool {
+    ) {
         if frame.vertices.is_empty() {
-            return false;
+            return;
         }
-        let replaced = self.make_room(device, frame.texels, 1);
         let bytes = std::mem::size_of_val(frame.vertices.as_slice()) as u64;
         if bytes > self.vertices.size() {
             self.vertices = vertex_buffer(device, bytes.next_power_of_two());
@@ -153,18 +151,11 @@ impl WakeField {
         pass.set_pipeline(&self.pipeline);
         pass.set_vertex_buffer(0, self.vertices.slice(..bytes));
         pass.draw(0..frame.vertices.len() as u32, 0..1);
-        drop(pass);
-        replaced
     }
 
     /// Replaces the texture, unless it holds `texels` in `layers` already,
     /// and returns whether it did.
-    pub(crate) fn make_room(
-        &mut self,
-        device: &wgpu::Device,
-        texels: [u32; 2],
-        layers: u32,
-    ) -> bool {
+    pub fn make_room(&mut self, device: &wgpu::Device, texels: [u32; 2], layers: u32) -> bool {
         let size = self.texture.size();
         let holds = size.width >= texels[0]
             && size.height >= texels[1]

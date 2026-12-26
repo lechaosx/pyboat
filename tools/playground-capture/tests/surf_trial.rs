@@ -86,6 +86,36 @@ fn away_from_beaches_nothing_changes() {
     assert!(capture(sea, &[]) == capture(sea, &["--surf-trial"]));
 }
 
+/// The wake shares its texture with surf, also where none shows. The trial's
+/// texture holds finer steps, which may change a pixel by a level or two.
+#[test]
+fn a_wake_on_the_open_sea_stays_whole() {
+    let sea = ([-8_750.0, -5_750.0], 18_000.0);
+    let sailing = ["--boat", "-8760,-5750,175", "--boat-speed", "6"];
+    let still = capture(sea, &sailing[..2]);
+    let without = capture(sea, &sailing);
+    let with = capture(sea, &[&sailing[..], &["--surf-trial"]].concat());
+    let differing = |a: &[[f32; 3]], b: &[[f32; 3]]| {
+        a.iter()
+            .zip(b)
+            .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| (a - b).abs() > 3.0))
+            .count()
+    };
+    let wake = differing(&still, &without);
+    assert!(wake > 1000, "the wake covers {wake} pixels");
+    let lost = differing(&without, &with);
+    assert_eq!(lost, 0, "pixels differ of a wake of {wake}");
+}
+
+/// So close, the wake and surf need a larger texture than the fish, which are
+/// drawn into it first.
+#[test]
+fn fish_draw_beside_a_wake_up_close() {
+    let school = ([-8313.8, 1550.0], 174_810.0);
+    let close = ["--view-height", "1.2", "--boat", "-8314,1552,175"];
+    capture(school, &[&close[..], &["--surf-trial"]].concat());
+}
+
 #[test]
 fn surf_and_the_clearer_night_draw_together() {
     let night = ([-8182.0, 1145.0], 381_600.0);
