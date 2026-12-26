@@ -9,7 +9,7 @@ struct FishInstance {
     // The length, the spine's curvature per metre, the tail beat's phase and
     // its strength.
     @location(3) body: vec4<f32>,
-    // The back's brightness, how far the fish has rolled onto its side, from 0
+    // The fish's brightness, how far the fish has rolled onto its side, from 0
     // to 1, and the layer's texel in metres.
     @location(4) look: vec3<f32>,
 };
@@ -60,8 +60,5 @@ fn fragment_fish(input: FishVarying) -> @location(0) vec4<f32> {
     let cover = clamp((half_m - off_m) / texel_m + 0.5, 0.0, 1.0)
         * min(2.0 * half_m / texel_m, 1.0)
         * clamp(1.0 - past_m / texel_m, 0.0, 1.0);
-    // The dark back gives way to the silver flanks.
-    let side = min(off_m / max(half_m, 1e-4), 1.0);
-    let brightness = min(input.look.x * (0.75 + 0.6 * side * side), 1.0);
-    return vec4<f32>(brightness * cover, cover, 0.0, cover);
+    return vec4<f32>(input.look.x * cover, cover, 0.0, cover);
 }

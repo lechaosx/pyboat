@@ -97,9 +97,9 @@ impl FishPass {
         if fish.is_empty() {
             return ([0.0; 4], false);
         }
-        // A share of the view keeps the count of texels, and so the texture,
-        // through a zoom.
-        let texels = (DRAWN_SHARE * view_m / texel_m).ceil();
+        // A share of the view's whole pixels keeps the count of texels, and so
+        // the texture, through a zoom.
+        let texels = (DRAWN_SHARE * (view_m / texel_m).round()).ceil();
         let size_m = texels * texel_m;
         let texels = [texels.x as u32, texels.y as u32];
         let replaced = field.make_room(device, texels, 2);
