@@ -41,7 +41,7 @@ fn night_trial_lamp_light(
     var body = max(diffuse - mirror * water_fresnel_reflectance(dot(view, normal)), vec3<f32>(0.0));
     if water { body = mix(body, vec3<f32>(dot(body, LUMINANCE_WEIGHTS)), NIGHT_TRIAL_WARM); }
     var facets = GlintFacets();
-    if water { facets = glint_facets(scene_surface.surface); }
+    if water { facets = glint_facets(scene_surface.surface, 1.0); }
     var light = 0.0;
     var returned = vec3<f32>(0.0);
     for (var entry = range.x; entry < range.y; entry++) {

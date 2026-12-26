@@ -927,7 +927,7 @@ fn lantern_scene_light(
     var facets = GlintFacets();
     if water && range.x < range.y {
         foam = wake_foam_cover(position.xy);
-        facets = glint_facets(scene_surface.surface);
+        facets = glint_facets(scene_surface.surface, 1.0);
     }
     var total = vec3<f32>(0.0);
     for (var entry = range.x; entry < range.y; entry++) {

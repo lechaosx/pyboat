@@ -1302,6 +1302,30 @@ fn scale_along_and_across(factors: vec2<f32>, axis: vec2<f32>) -> mat2x2<f32> {
     );
 }
 
+// Flecks glint in full while water has at least the inverse of this as many
+// facets that mirror the light as it has level ones. Chosen by eye: with less,
+// whole wave faces turn a crumpled grey in light wind; with more, lone flecks
+// return.
+const FULL_FLECKS_PER_FACING_SHARE: f32 = 5.0;
+
+// How far water shows `light` in flecks toward `view`, from 0 for an even glint
+// to 1. Compromise: a steeper facet is rarer, and few flecks as large as the
+// waves drawn would lie about the water like things afloat, where real ones are
+// a fine sparkle. So the rarer the facets that mirror the light, the evener the
+// glint, which then shines softly on the wave faces that lean its way.
+fn fleck_share(view: vec3<f32>, light: vec3<f32>) -> f32 {
+    let halfway = view + light;
+    if halfway.z <= 0.0 {
+        return 0.0;
+    }
+    let slope = halfway.xy / halfway.z;
+    let spread = sampled_water_slope_covariance;
+    let exponent = (spread.y * slope.x * slope.x
+        - 2.0 * spread.z * slope.x * slope.y
+        + spread.x * slope.y * slope.y) / (spread.x * spread.y - spread.z * spread.z);
+    return min(FULL_FLECKS_PER_FACING_SHARE * exp(-0.5 * exponent), 1.0);
+}
+
 // The most slope variance the stand-ins take on, per their own.
 const MOST_STAND_IN_VARIANCE: f32 = 8.0;
 
@@ -1311,14 +1335,15 @@ const MOST_STAND_IN_VARIANCE: f32 = 8.0;
 // even grey over whole wave faces. So here the shortest drawn waves stand in
 // for the shorter ones: they take on all of their slope variance but what
 // `GLINT_SPREAD_PER_STEP` in crates/browser/src/wave_tiles.rs leaves each
-// pixel, and glint as if that much steeper. Each axis of the wind keeps its
-// whole variance, so the mean glint stays Cox and Munk's. Compromises: the
-// flecks take the size and the pace of the shortest waves drawn, so they are
-// larger than real ones, the more so in wide views and where the graphics tier
-// draws fewer waves; water's sky light and shape keep the drawn slopes; and as
-// a view grows too wide to draw any short wave, MOST_STAND_IN_VARIANCE fades
-// the flecks into the even glint that so many of them to a pixel add up to.
-fn glint_facets(surface: TerrainSurface) -> GlintFacets {
+// pixel, `share` of it, and glint as if that much steeper. Each axis of the
+// wind keeps its whole variance, so the mean glint stays Cox and Munk's.
+// Compromises: the flecks take the size and the pace of the shortest waves
+// drawn, so they are larger than real ones, the more so in wide views and where
+// the graphics tier draws fewer waves; water's sky light and shape keep the
+// drawn slopes; and as a view grows too wide to draw any short wave,
+// MOST_STAND_IN_VARIANCE fades the flecks into the even glint that so many of
+// them to a pixel add up to.
+fn glint_facets(surface: TerrainSurface, share: f32) -> GlintFacets {
     let covariance = unresolved_slope_covariance(surface);
     let unresolved = mat2x2<f32>(covariance.xz, covariance.zy);
     let axis = wave_tile_wind_direction();
@@ -1331,7 +1356,7 @@ fn glint_facets(surface: TerrainSurface) -> GlintFacets {
     let coarser = visual_pixel_footprint_m / scene.world_phases_and_pixel_footprint_m.w;
     let spread = coarser * coarser * wave_tile_glint_spread();
     let octave = sampled_octave_slope_variance;
-    let moved = clamp(
+    let moved = share * clamp(
         (variances / max(octave, 1.0e-20) - spread.xy) / (1.0 + spread.zw),
         vec2<f32>(0.0),
         MOST_STAND_IN_VARIANCE * stand_ins.xy,
@@ -1798,19 +1823,22 @@ fn water_surface_response(
     // 1 + 2 cos Z, carrying the canopy's diffuse light.
     let canopy = 3.0 * (1.0 + 2.0 * sky_direction.z) / 7.0;
     let sky = visibility * surface_reflectance;
-    let facets = glint_facets(surface);
     let split = ambient_light.split;
     var glint = vec2<f32>(0.0);
     for (var source_index = 0u; source_index < 2u; source_index++) {
+        let beam = visibility * boat_shadow[source_index] * split.normal[source_index];
+        if beam <= 0.0 && !EVALUATE_ALL_BRANCHES {
+            continue;
+        }
         let source = celestial_source_light(direct_light, source_index);
         var radius_rad = source.angular_radius_rad;
         if NIGHT_TRIAL && source_index == 1u {
             radius_rad = max(radius_rad, NIGHT_TRIAL_MOON_HALO_RAD * (1.0 - ambient_light.beam_transmittance.y));
         }
-        glint[source_index] = visibility * boat_shadow[source_index] * split.normal[source_index] * water_glint(
+        glint[source_index] = beam * water_glint(
             view,
             source.direction,
-            facets,
+            glint_facets(surface, fleck_share(view, source.direction)),
             sampled_water_slope_covariance,
             radius_rad,
         );
