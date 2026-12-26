@@ -1,7 +1,11 @@
 //! The trial "Simple graphics": a blueprint of what a player acts on, for the
-//! least cost. White is for boats, yellow for what stops them, and blue for
-//! water, in steps of depth, under a grid that the waves bend and that drifts with
-//! the water. Pale bands run with the wave crests, wider the higher they are.
+//! least cost. White is for boats, yellow for the land and wrecks that stop them,
+//! and blue for water.
+//!
+//! Dots float on the water and move only as it does, with the waves and the drift,
+//! so they pass a boat as fast as the water does. Diagonal lines fill what is
+//! solid, crossed and pale on ice, and run on under water, fainter with depth, down
+//! to what the own boat draws.
 //! The boats weigh most to the eye and the water least.
 //!
 //! It shows what the other graphics levels show and hides what they hide:
@@ -19,9 +23,9 @@ use std::f64::consts::{PI, TAU};
 
 use bytemuck::{Pod, Zeroable};
 use game::{
-    CelestialLighting, NIGHT_SKY_LIGHT, ZENITH_DAYLIGHT_LUX, celestial_lighting, dinghy_parameters,
-    ocean_wave_table, procedural_ground_elevation_m, procedural_world_environment_interpolated,
-    rain_rate_mm_h, salvage::Goods, sea_orbital_displacement_m,
+    CelestialLighting, NIGHT_SKY_LIGHT, SEA_ICE_HEIGHT_M, ZENITH_DAYLIGHT_LUX, celestial_lighting,
+    dinghy_parameters, ocean_wave_table, procedural_ground_elevation_m,
+    procedural_world_environment_interpolated, rain_rate_mm_h, salvage::Goods,
 };
 use half::f16;
 use rapier2d_f64::glamx::Vec2 as Vector;
@@ -42,8 +46,14 @@ const GROUND_TEXELS: u32 = 72;
 const FINEST_CELL_M: f64 = 0.5;
 /// No ground this deep shows, and a floe's edge stays sharp over it.
 const DEEPEST_M: f32 = -12.0;
-/// The grid repeats after this, which divides the world's width.
+/// The dots and the hatching repeat after this, which divides the world's width.
 const GRID_PERIOD_M: f64 = 64.0;
+/// From one dot or diagonal line to the next, or a power of two more where they
+/// would come closer than `STEP_PIXELS`. At 6 m/s and 30 frames a second a dot
+/// moves a fifth of it in a frame; near half of it, the water would seem to run
+/// backward.
+const FINEST_STEP_M: f64 = 1.0;
+const STEP_PIXELS: f64 = 24.0;
 const MAXIMUM_WAVES: usize = 63;
 const LANTERN_HEIGHT_M: f32 = 0.8;
 /// What the eye adapts to when a lantern lights the own deck, over the view.
@@ -57,20 +67,17 @@ const DASH_SECONDS: f64 = 0.8;
 
 /// A color by day and by night, as sRGB display values.
 type Ink = [u32; 2];
-/// Water from the deepest of `DEPTH_STEPS_M` in simple-trial.wgsl to the shore.
-const WATER: [Ink; 4] = [
-    [0x1b4f8a, 0x0a1a30],
-    [0x2f6ba8, 0x3a6791],
-    [0x5290c6, 0x5a8bb4],
-    [0x86b9de, 0x7fabcc],
-];
-/// The wind, and fainter the grid.
+const WATER: Ink = [0x1b4f8a, 0x0a1a30];
+/// Water aboard a boat.
+const BILGE: Ink = [0x5290c6, 0x5a8bb4];
+/// The wind, and the dots on the water.
 const PALE: Ink = [0x9cc8f2, 0x7fa6c8];
 /// Boats and their paths.
 const WHITE: Ink = [0xffffff, 0xd3e0ea];
-/// Land, ice and wrecks, and their edges.
+const OUTLINE: Ink = [0x0a1f3a, 0x040b16];
+/// Land and wrecks.
 const STOP: Ink = [0xf0c24b, 0xc9a24a];
-const STOP_EDGE: Ink = [0x6b4a10, 0x4a350f];
+const ICE: Ink = [0xe6f4ff, 0xb4c8d8];
 const HIT: Ink = [0xff4a3d, 0xff4a3d];
 const CARGO: Ink = [0x8fe07c, 0x74b866];
 
@@ -150,7 +157,12 @@ impl Sight {
                 light * height_m / distance_m.powi(3)
             })
             .sum();
-        let share = ((self.light + lanterns) * self.gain).min(1.0);
+        self.under(self.light + lanterns)
+    }
+
+    /// The same under `light` alone.
+    fn under(&self, light: f32) -> f32 {
+        let share = (light * self.gain).min(1.0);
         (share - FAINTEST_SIGHT).max(0.0) / (1.0 - FAINTEST_SIGHT)
     }
 }
@@ -182,28 +194,32 @@ fn rain_transmittance(rain_index: f32) -> f32 {
 struct Uniforms {
     view_m: [f32; 2],
     first_vertex_m: [f32; 2],
-    drifting_m: [f32; 2],
-    center_displacement_m: [f32; 2],
+    first_dot_m: [f32; 2],
+    center_m: [f32; 2],
     cell_m: f32,
     pixel_m: f32,
     line_m: f32,
+    step_m: f32,
+    dots_across: u32,
+    wave_count: u32,
     water_height_m: f32,
     sea_height_m: f32,
+    draft_m: f32,
     rain_transmittance: f32,
-    travel_rad: f32,
-    wave_count: u32,
-    colors: [[f32; 4]; 7],
+    seen_by_sky: f32,
+    _padding: f32,
+    colors: [[f32; 4]; 4],
     waves: [[f32; 4]; MAXIMUM_WAVES],
 }
 
-/// The ground's height at the corners of world-fixed cells over the view, kept
-/// while they stay in it.
+/// The ground's height at the corners of world-fixed cells over the view, and
+/// whether sea ice covers it, kept while they stay in it.
 struct Ground {
     world: Option<(WorldGeometry, u64)>,
     cell_m: f64,
     first: [i64; 2],
     size: [usize; 2],
-    elevation_m: Vec<f16>,
+    vertices: Vec<(f16, bool)>,
 }
 
 impl Ground {
@@ -212,7 +228,7 @@ impl Ground {
         cell_m: 0.0,
         first: [0; 2],
         size: [0; 2],
-        elevation_m: Vec::new(),
+        vertices: Vec::new(),
     };
 
     /// Covers a view of `view_m` around `camera_m`, and tells whether anything
@@ -241,22 +257,24 @@ impl Ground {
             return false;
         }
         let kept = (self.world == Some(world) && self.cell_m == cell_m).then_some(&*self);
-        let mut elevation_m = Vec::with_capacity(size[0] * size[1]);
+        let mut vertices = Vec::with_capacity(size[0] * size[1]);
         for y in 0..size[1] as i64 {
             for x in 0..size[0] as i64 {
                 let vertex = [first[0] + x, first[1] + y];
-                elevation_m.push(kept.and_then(|kept| kept.at(vertex)).unwrap_or_else(|| {
+                vertices.push(kept.and_then(|kept| kept.at(vertex)).unwrap_or_else(|| {
                     let position_m = world
                         .0
                         .wrap_position_m(vertex.map(|index| index as f64 * cell_m));
-                    f16::from_f32(
-                        procedural_ground_elevation_m(
-                            world.0,
-                            world.1,
-                            world_time_seconds,
-                            Vector::from(position_m.map(|length_m| length_m as f32)),
-                        )
-                        .max(DEEPEST_M),
+                    let elevation_m = procedural_ground_elevation_m(
+                        world.0,
+                        world.1,
+                        world_time_seconds,
+                        Vector::from(position_m.map(|length_m| length_m as f32)),
+                    );
+                    (
+                        f16::from_f32(elevation_m.max(DEEPEST_M)),
+                        // Rounded to 16 bits, some ground would be as high.
+                        elevation_m == SEA_ICE_HEIGHT_M,
                     )
                 }));
             }
@@ -266,19 +284,19 @@ impl Ground {
             cell_m,
             first,
             size,
-            elevation_m,
+            vertices,
         };
         true
     }
 
-    fn at(&self, vertex: [i64; 2]) -> Option<f16> {
+    fn at(&self, vertex: [i64; 2]) -> Option<(f16, bool)> {
         let x = usize::try_from(vertex[0] - self.first[0])
             .ok()
             .filter(|x| *x < self.size[0])?;
         let y = usize::try_from(vertex[1] - self.first[1])
             .ok()
             .filter(|y| *y < self.size[1])?;
-        Some(self.elevation_m[y * self.size[0] + x])
+        Some(self.vertices[y * self.size[0] + x])
     }
 }
 
@@ -324,13 +342,6 @@ impl Shapes {
             .extend([0, 1, 2, 2, 1, 3].map(|index| corners[index]));
     }
 
-    /// A line through all the points.
-    fn path(&mut self, points: &[Vector], width_m: f32, color: [f32; 4]) {
-        for ends in points.windows(2) {
-            self.line(ends[0], ends[1], width_m, color);
-        }
-    }
-
     /// A shape its first corner sees whole.
     fn fill(&mut self, corners: &[Vector], color: [f32; 4]) {
         for pair in corners[1..].windows(2) {
@@ -373,11 +384,36 @@ fn from_camera(world_geometry: WorldGeometry, camera_m: Vector, position_m: Vect
     )
 }
 
-/// Compromise: three times its true length, or a phone would hardly show its
-/// angle.
-fn drawn_rudder(scene: &BoatScene, camera_m: Vector) -> [Vector; 2] {
-    let [hinge, end] = scene.rudder_m.map(|point| point - camera_m);
-    [hinge, hinge + 3.0 * (end - hinge)]
+/// A smooth curve through the corners of a hull, whose bow and stern corners stay
+/// sharp. Each side takes half of the points, from the bow to starboard first.
+fn rounded(hull: &[Vector; 15]) -> Vec<Vector> {
+    const STEPS: usize = 4;
+    let side = |corners: [Vector; 8]| {
+        let slope = move |index: usize| {
+            let [before, after] = [index.saturating_sub(1), (index + 1).min(7)];
+            let length_m: f32 = (before..after)
+                .map(|index| corners[index].distance(corners[index + 1]))
+                .sum();
+            (corners[after] - corners[before]) / length_m
+        };
+        (0..7 * STEPS + 1).map(move |step| {
+            let index = (step / STEPS).min(6);
+            let share = step as f32 / STEPS as f32 - index as f32;
+            let [from, to] = [corners[index], corners[index + 1]];
+            let length_m = from.distance(to);
+            // A cubic Hermite curve.
+            let rest = 1.0 - share;
+            from * rest * rest * (1.0 + 2.0 * share)
+                + to * share * share * (3.0 - 2.0 * share)
+                + length_m * share * rest * (rest * slope(index) - share * slope(index + 1))
+        })
+    };
+    let starboard = std::array::from_fn(|index| hull[index]);
+    let port = std::array::from_fn(|index| hull[(index + 8) % 15]);
+    let mut curve: Vec<_> = side(starboard).chain(side(port)).collect();
+    // The bow begins it already.
+    curve.pop();
+    curve
 }
 
 /// The marks over the water, around the view's centre.
@@ -385,7 +421,6 @@ struct Sketch {
     shapes: Shapes,
     sun_height: f32,
     line_m: f32,
-    seconds: f64,
 }
 
 impl Sketch {
@@ -422,38 +457,44 @@ impl Sketch {
         }
     }
 
+    /// Hatched like land, for it is as solid.
     fn wreck(&mut self, scene: &BoatScene, camera_m: Vector, sight: &Sight) {
         let hull = scene.hull_m.map(|point| point - camera_m);
+        let middle = hull[4].midpoint(hull[11]);
         let afloat = 1.0 - scene.foundering_seconds / FOUNDERING_SECONDS as f32;
-        let shown = afloat.max(0.0) * sight.of(hull[4].midpoint(hull[11]));
-        // The bow stands out of the water in front of a ragged break, and the rest
-        // is awash but as solid to run into. Compromise: every wreck lies like
-        // this, at any depth, or it would pass for a boat afloat.
-        let aft = 0.12 * (hull[7].midpoint(hull[8]) - hull[0]);
-        let torn = [0.2, -0.6, 0.5, -0.3]
-            .iter()
-            .enumerate()
-            .map(|(index, tear)| hull[3].lerp(hull[12], 0.2 * (index + 1) as f32) + aft * tear);
-        let bow: Vec<_> = (hull[..4].iter().copied())
-            .chain(torn)
-            .chain(hull[12..].iter().copied())
-            .collect();
-        self.shapes.fill(&hull, self.ink(STOP, 0.45 * shown));
-        self.shapes.fill(&bow, self.ink(STOP, shown));
-        self.outline(&bow, 2.0, self.ink(STOP_EDGE, shown));
+        let shown = afloat.max(0.0) * sight.of(middle);
+        let edge = rounded(&hull);
+        self.shapes.fill(&edge, self.ink(OUTLINE, shown));
+        let color = self.ink(STOP, shown);
+        let ahead = (hull[0] - middle).normalize_or_zero();
+        let across = (ahead + ahead.perp()).normalize_or_zero();
+        for index in -4..=4 {
+            let offset_m = 0.4 * index as f32;
+            let mut ends =
+                edge.iter()
+                    .zip(edge.iter().cycle().skip(1))
+                    .filter_map(|(&from, &to)| {
+                        let [before, after] =
+                            [from, to].map(|point| across.dot(point - middle) - offset_m);
+                        (before * after < 0.0).then(|| from.lerp(to, before / (before - after)))
+                    });
+            if let (Some(from), Some(to)) = (ends.next(), ends.next()) {
+                self.shapes.line(from, to, 1.6 * self.line_m, color);
+            }
+        }
+        self.outline(&edge, 3.0, color);
     }
 
     /// Carries its own light at night, so darkness never hides it.
     fn boat(&mut self, scene: &BoatScene, camera_m: Vector) {
-        let hull = scene.hull_m.map(|point| point - camera_m);
-        let fill = if scene.is_local { WHITE } else { WATER[0] };
-        self.shapes.fill(&hull, self.ink(fill, 1.0));
-        let outline = if scene.recently_damaged { HIT } else { WHITE };
-        self.outline(&hull, 2.4, self.ink(outline, 1.0));
+        let hull = rounded(&scene.hull_m.map(|point| point - camera_m));
+        let outline = if scene.recently_damaged { HIT } else { OUTLINE };
+        self.shapes.fill(&hull, self.ink(WHITE, 1.0));
+        self.outline(&hull, 3.0, self.ink(outline, 1.0));
         self.water_aboard(scene, &hull);
 
-        let [hinge, tip] = drawn_rudder(scene, camera_m);
-        for (width, ink) in [(8.0, WATER[0]), (5.5, WHITE)] {
+        let [hinge, tip] = scene.rudder_m.map(|point| point - camera_m);
+        for (width, ink) in [(5.5, OUTLINE), (3.0, WHITE)] {
             self.shapes
                 .line(hinge, tip, width * self.line_m, self.ink(ink, 1.0));
         }
@@ -464,26 +505,29 @@ impl Sketch {
     /// boat_sprites.rs draws it. Compromise: a lean shows as water that reaches in
     /// from a low side, the further the nearer the rail there comes to the sea,
     /// though it comes in only once the rail is under.
-    fn water_aboard(&mut self, scene: &BoatScene, hull: &[Vector; 15]) {
+    fn water_aboard(&mut self, scene: &BoatScene, hull: &[Vector]) {
         const LOW_RAIL_M: f32 = 0.25;
-        let color = self.ink(WATER[2], 1.0);
-        let middle = hull[4].midpoint(hull[11]);
+        let color = self.ink(BILGE, 1.0);
+        let side = hull.len() / 2;
+        let middle = hull[side / 2].midpoint(hull[hull.len() - side / 2]);
         if scene.flooded > 0.0 {
             let spread = 0.78 * (scene.flooded / 0.25).min(1.0).sqrt();
-            let pool = hull.map(|corner| middle.lerp(corner, spread));
+            let pool: Vec<_> = (hull.iter())
+                .map(|corner| middle.lerp(*corner, spread))
+                .collect();
             self.shapes.fill(&pool, color);
             self.outline(&pool, 1.0, color);
         }
         let ahead = (hull[0] - middle).normalize_or_zero();
         let freeboard_m = BOAT_SHEER_ABOVE_KEEL_M - BOAT_HULL_DRAFT_M - scene.sinkage_m;
-        for (first, to_port) in [(0, -1.0), (8, 1.0)] {
+        for (first, to_port) in [(0, -1.0), (side + 1, 1.0)] {
             let rail_m = freeboard_m - to_port * scene.heel * 0.5 * scene.hull.beam_m as f32;
             let reach = 0.8 * (1.0 - rail_m / LOW_RAIL_M).clamp(0.0, 1.0);
             if reach > 0.0 {
                 let inner = |corner: Vector| {
                     corner.lerp(middle + ahead * ahead.dot(corner - middle), reach)
                 };
-                for index in first..first + 7 {
+                for index in first..first + side {
                     let [from, to] = [hull[index], hull[(index + 1) % hull.len()]];
                     let [inner_from, inner_to] = [inner(from), inner(to)];
                     self.shapes.fill(&[from, to, inner_to, inner_from], color);
@@ -499,8 +543,9 @@ impl Sketch {
         let hull = scene.hull_m.map(|point| point - camera_m);
         let middle = hull[4].midpoint(hull[11]);
         let shown = sight.of(middle);
-        self.shapes.fill(&hull, self.ink(WATER[0], shown));
-        self.outline(&hull, 2.4, self.ink(WHITE, shown));
+        let edge = rounded(&hull);
+        self.shapes.fill(&edge, self.ink(WHITE, shown));
+        self.outline(&edge, 3.0, self.ink(OUTLINE, shown));
         let ahead = (hull[0] - middle).normalize_or_zero();
         for along_m in [-2.2, -1.1, 0.0, 1.1] {
             for across_m in [-0.5, 0.5] {
@@ -517,27 +562,18 @@ impl Sketch {
         }
     }
 
-    /// The sail bellies as far as the wind across it fills it, to the side the
-    /// wind blows it, and shivers where the wind blows along it. It is the
-    /// thicker the harder it pulls.
+    /// Solid while it fills, the thicker the harder it pulls, and broken into thin
+    /// dashes, the shorter the more the wind blows along it, where it shivers.
     fn sail(&mut self, scene: &BoatScene, camera_m: Vector) {
-        const POINTS: usize = 19;
+        const DASHES: usize = 6;
         let [mast, boom_end] = scene.sail_m.map(|point| point - camera_m);
         let boom = boom_end - mast;
-        let across = boom.normalize_or_zero().perp();
         let wind = scene.apparent_wind_velocity_m_s;
-        let attack = across.dot(wind.normalize_or_zero());
+        let attack = boom
+            .normalize_or_zero()
+            .perp()
+            .dot(wind.normalize_or_zero());
         let full = (attack.abs() / 0.26).min(1.0) * (wind.length() / 2.0).min(1.0);
-        let shiver_rad = (2.6 * self.seconds).fract() as f32 * std::f32::consts::TAU;
-        let sail: [Vector; POINTS] = std::array::from_fn(|index| {
-            let share = index as f32 / (POINTS - 1) as f32;
-            let belly = 0.65 * full * attack.signum() * share.sqrt() * (1.0 - share);
-            let shiver = 0.05
-                * (1.0 - full)
-                * (std::f32::consts::PI * share).sin()
-                * (shiver_rad - 7.0 * share).sin();
-            mast + boom * share + across * boom.length() * (belly + shiver)
-        });
         let parameters = dinghy_parameters();
         let force_n = flat_plate_force(
             wind.as_dvec2(),
@@ -547,12 +583,19 @@ impl Sketch {
             parameters.sail_base_drag_coefficient,
         )
         .length() as f32;
-        let pull = force_n / (force_n + 250.0);
-        let width = 1.5 + 6.0 * pull;
-        // The casing sets it off from the own hull and from shallow water.
-        for (width, ink) in [(width + 2.5, WATER[0]), (width, WHITE)] {
+        let width = 1.8 + 6.0 * force_n / (force_n + 250.0);
+        // The casing sets it off from the own hull and keeps its length in sight.
+        self.shapes.line(
+            mast,
+            boom_end,
+            (width + 3.0) * self.line_m,
+            self.ink(OUTLINE, 1.0),
+        );
+        for dash in 0..DASHES {
+            let [from, to] = [dash as f32, dash as f32 + 0.35 + 0.65 * full]
+                .map(|along| mast + boom * along / DASHES as f32);
             self.shapes
-                .path(&sail, width * self.line_m, self.ink(ink, 1.0));
+                .line(from, to, width * self.line_m, self.ink(WHITE, 1.0));
         }
     }
 
@@ -567,7 +610,7 @@ impl Sketch {
             let stretch = 0.15 + 0.6 / gust.wind_m_s.length().max(1.0);
             let end = start + stretch * gust.wind_m_s;
             self.shapes
-                .fading_line(start, end, 2.0 * self.line_m, colors);
+                .fading_line(start, end, 2.6 * self.line_m, colors);
         }
     }
 
@@ -599,6 +642,7 @@ impl Sketch {
             at + along - across,
         ];
         self.shapes.fill(&corners, self.ink(CARGO, shown));
+        self.outline(&corners, 1.5, self.ink(OUTLINE, shown));
     }
 }
 
@@ -711,6 +755,7 @@ pub struct SimpleTrialFrame<'a> {
 
 pub struct SimpleTrialPicture {
     surface: wgpu::RenderPipeline,
+    dot: wgpu::RenderPipeline,
     shape: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     uniforms: wgpu::Buffer,
@@ -719,7 +764,7 @@ pub struct SimpleTrialPicture {
     fog_texture: wgpu::Texture,
     vertices: wgpu::Buffer,
     ground: Ground,
-    /// How far the water has carried the grid. Only its motion shows, so it
+    /// How far the water has carried the dots. Only its motion shows, so it
     /// starts anywhere. Compromise: the whole view drifts with the water at its
     /// centre.
     drift_m: [f64; 2],
@@ -762,7 +807,7 @@ impl SimpleTrialPicture {
                 texture_entry(1),
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
@@ -806,6 +851,7 @@ impl SimpleTrialPicture {
             })
         };
         let surface = pipeline("surface", wgpu::PrimitiveTopology::TriangleStrip, &[]);
+        let dot = pipeline("dot", wgpu::PrimitiveTopology::TriangleStrip, &[]);
         let shape = pipeline(
             "shape",
             wgpu::PrimitiveTopology::TriangleList,
@@ -838,7 +884,7 @@ impl SimpleTrialPicture {
             })
         };
         let ground_texture = vertex_texture("Simple ground", wgpu::TextureFormat::R16Float);
-        let sight_texture = vertex_texture("Simple sight", wgpu::TextureFormat::R8Unorm);
+        let sight_texture = vertex_texture("Simple sight", wgpu::TextureFormat::Rg8Unorm);
         let fog_texture = vertex_texture("Simple fog", wgpu::TextureFormat::R8Unorm);
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Simple"),
@@ -880,6 +926,7 @@ impl SimpleTrialPicture {
         });
         Self {
             surface,
+            dot,
             shape,
             bind_group,
             uniforms,
@@ -954,8 +1001,15 @@ impl SimpleTrialPicture {
             camera_m,
             view_m.map(f64::from),
         ) {
-            let elevation_m = bytemuck::cast_slice(&self.ground.elevation_m);
-            write_texels(queue, &self.ground_texture, self.ground.size, elevation_m);
+            let elevation_m: Vec<_> = (self.ground.vertices.iter())
+                .map(|(elevation_m, _)| *elevation_m)
+                .collect();
+            write_texels(
+                queue,
+                &self.ground_texture,
+                self.ground.size,
+                bytemuck::cast_slice(&elevation_m),
+            );
         }
         let first_vertex_m: [f64; 2] = std::array::from_fn(|axis| {
             self.ground.first[axis] as f64 * self.ground.cell_m - camera_m[axis]
@@ -968,12 +1022,16 @@ impl SimpleTrialPicture {
             sky_under_rain(sky, environment.weather.rain_intensity),
         );
         let seen: Vec<u8> = (0..self.ground.size[0] * self.ground.size[1])
-            .map(|index| {
+            .flat_map(|index| {
                 let cell = [index % self.ground.size[0], index / self.ground.size[0]];
                 let at_m = std::array::from_fn(|axis| {
                     (first_vertex_m[axis] + cell[axis] as f64 * self.ground.cell_m) as f32
                 });
-                (255.0 * sight.of(Vector::from_array(at_m))).round() as u8
+                let (_, ice) = self.ground.vertices[index];
+                [
+                    (255.0 * sight.of(Vector::from_array(at_m))).round() as u8,
+                    255 * u8::from(ice),
+                ]
             })
             .collect();
         write_texels(queue, &self.sight_texture, self.ground.size, &seen);
@@ -998,7 +1056,6 @@ impl SimpleTrialPicture {
             },
             sun_height,
             line_m,
-            seconds,
         };
         sketch.wind(
             &mut self.gusts,
@@ -1023,7 +1080,7 @@ impl SimpleTrialPicture {
                 .into_iter()
                 .map(|(time_s, at_m)| (time_s, at_m.as_vec2()))
                 .collect();
-            let [_, rudder_tip] = drawn_rudder(scene, frame.camera_m);
+            let rudder_tip = scene.rudder_m[1] - frame.camera_m;
             if let Some(&(_, boat)) = path.last() {
                 sketch.path_sailed(&path, rudder_tip.distance(boat) + 0.15);
             }
@@ -1067,9 +1124,14 @@ impl SimpleTrialPicture {
             *drift_m = (*drift_m + speed_m_s * frame.elapsed_seconds).rem_euclid(GRID_PERIOD_M);
         }
         let table = ocean_wave_table(world_geometry, match_seed, tick, fraction);
+        let step_m = FINEST_STEP_M
+            * (STEP_PIXELS * f64::from(pixel_m) / FINEST_STEP_M)
+                .log2()
+                .ceil()
+                .max(0.0)
+                .exp2();
         let mut waves = [[0.0; 4]; MAXIMUM_WAVES];
         let mut wave_count = 0;
-        let mut travel = [0.0; 2];
         let mut squares_m2 = 0.0;
         for (wave, (mode, amplitude_m)) in waves
             .iter_mut()
@@ -1079,51 +1141,49 @@ impl SimpleTrialPicture {
             let phase_rad =
                 number_per_m[0] * camera_m[0] + number_per_m[1] * camera_m[1] + mode.phase_rad;
             let length_per_m = number_per_m[0].hypot(number_per_m[1]);
-            for (sum, number_per_m) in travel.iter_mut().zip(number_per_m) {
-                *sum += amplitude_m * amplitude_m * number_per_m / length_per_m;
-            }
             squares_m2 += amplitude_m * amplitude_m;
-            // Waves too short for the vertices to follow fade out.
-            let cells = TAU / (length_per_m * self.ground.cell_m);
+            // Waves too short for the dots to follow fade out.
+            let steps = TAU / (length_per_m * step_m);
             *wave = [
                 number_per_m[0] as f32,
                 number_per_m[1] as f32,
                 phase_rad.rem_euclid(TAU) as f32,
-                amplitude_m as f32 * smoothstep(2.0, 4.0, cells as f32),
+                amplitude_m as f32 * smoothstep(2.0, 4.0, steps as f32),
             ];
             wave_count += 1;
         }
+        let sea_height_m = 4.0 * (0.5 * squares_m2).sqrt();
+        // Waves carry dots into the view from this far outside it.
+        let reach_m = view_m.map(|length_m| 0.5 * f64::from(length_m) + sea_height_m);
+        let dots = reach_m.map(|reach_m| (2.0 * reach_m / step_m) as u32 + 1);
+        let sinkage_m = (frame.scenes.iter())
+            .find(|scene| scene.is_local)
+            .map_or(0.0, |scene| scene.sinkage_m);
         queue.write_buffer(
             &self.uniforms,
             0,
             bytemuck::bytes_of(&Uniforms {
                 view_m,
                 first_vertex_m: first_vertex_m.map(|length_m| length_m as f32),
-                drifting_m: std::array::from_fn(|axis| {
-                    (camera_m[axis] - self.drift_m[axis]).rem_euclid(GRID_PERIOD_M) as f32
+                first_dot_m: std::array::from_fn(|axis| {
+                    let west_m = camera_m[axis] - self.drift_m[axis] - reach_m[axis];
+                    ((-west_m).rem_euclid(step_m) - reach_m[axis]) as f32
                 }),
-                center_displacement_m: sea_orbital_displacement_m(
-                    world_geometry,
-                    match_seed,
-                    tick,
-                    fraction,
-                    Vector::from(camera_m.map(|length_m| length_m as f32)),
-                    &environment.sea,
-                )
-                .as_vec2()
-                .to_array(),
+                center_m: camera_m.map(|length_m| length_m.rem_euclid(GRID_PERIOD_M) as f32),
                 cell_m: self.ground.cell_m as f32,
                 pixel_m,
                 line_m,
-                water_height_m: environment.water_height_m,
-                sea_height_m: 4.0 * (0.5 * squares_m2).sqrt() as f32,
-                rain_transmittance: rain_transmittance(environment.weather.rain_intensity),
-                travel_rad: travel[1].atan2(travel[0]) as f32,
+                step_m: step_m as f32,
+                dots_across: dots[0],
                 wave_count,
-                colors: [
-                    WATER[0], WATER[1], WATER[2], WATER[3], STOP, STOP_EDGE, PALE,
-                ]
-                .map(|ink| inked(ink, sun_height, 1.0)),
+                water_height_m: environment.water_height_m,
+                sea_height_m: sea_height_m as f32,
+                // With the board down, which a Salvage Run lifts over shoals.
+                draft_m: dinghy_parameters().draft_m as f32 + sinkage_m,
+                rain_transmittance: rain_transmittance(environment.weather.rain_intensity),
+                seen_by_sky: sight.under(sight.light),
+                _padding: 0.0,
+                colors: [WATER, STOP, ICE, PALE].map(|ink| inked(ink, sun_height, 1.0)),
                 waves,
             }),
         );
@@ -1158,6 +1218,8 @@ impl SimpleTrialPicture {
             0..2 * self.ground.size[0] as u32,
             0..self.ground.size[1] as u32 - 1,
         );
+        pass.set_pipeline(&self.dot);
+        pass.draw(0..4, 0..dots[0] * dots[1]);
         pass.set_pipeline(&self.shape);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.draw(0..shapes.vertices.len() as u32, 0..1);
@@ -1216,11 +1278,28 @@ mod tests {
                     (corner_m[0] / 0.5) as i64 + x,
                     (corner_m[1] / 0.5) as i64 + y,
                 ];
-                let elevation_m = moved.at(vertex);
-                assert!(elevation_m.is_some());
-                assert_eq!(elevation_m, fresh.at(vertex));
+                let kept = moved.at(vertex);
+                assert!(kept.is_some());
+                assert_eq!(kept, fresh.at(vertex));
             }
         }
+    }
+
+    #[test]
+    fn only_sea_ice_counts_as_ice() {
+        let ice = |seed, world_time_seconds, camera_m| {
+            let mut ground = Ground::EMPTY;
+            ground.follow(
+                (WorldGeometry::default(), seed),
+                world_time_seconds,
+                camera_m,
+                [30.0, 15.0],
+            );
+            ground.vertices.iter().filter(|(_, ice)| *ice).count()
+        };
+        // Some of this coast is within a millimetre of the ice's height.
+        assert_eq!(ice(0, 40_000.0, [-12055.0, 3917.0]), 0);
+        assert!(ice(0x5eed, 21_600.0, [26882.0, -25966.0]) > 100);
     }
 
     #[test]
@@ -1301,6 +1380,22 @@ mod tests {
     }
 
     #[test]
+    fn a_boat_looks_as_large_as_it_is_to_run_into() {
+        let hull = simulation::hull_outline_m(dinghy_parameters().hull).map(|at| at.as_vec2());
+        for point in rounded(&hull) {
+            let away_m = (0..hull.len())
+                .map(|index| {
+                    let [from, to] = [hull[index], hull[(index + 1) % hull.len()]];
+                    let way = to - from;
+                    let along = (point - from).dot(way) / way.length_squared();
+                    point.distance(from + along.clamp(0.0, 1.0) * way)
+                })
+                .fold(f32::MAX, f32::min);
+            assert!(away_m < 0.03, "{away_m} m at {point}");
+        }
+    }
+
+    #[test]
     fn dashes_stay_where_the_boat_laid_them() {
         // It sails 2 m/s along x until 6.1 s, then backs at 1 m/s.
         let place = |time_s: f64| {
@@ -1319,7 +1414,6 @@ mod tests {
                 },
                 sun_height: 1.0,
                 line_m: 0.02,
-                seconds,
             };
             sketch.path_sailed(&path, 0.0);
             let lengths_m = sketch.shapes.vertices.chunks(6).map(|dash| {
@@ -1367,7 +1461,6 @@ mod tests {
                 },
                 sun_height: 1.0,
                 line_m: 0.02,
-                seconds,
             };
             sketch.path_sailed(&path, 3.0);
             let dashes = sketch.shapes.vertices.chunks(6);
@@ -1396,7 +1489,6 @@ mod tests {
             },
             sun_height: 1.0,
             line_m: 0.02,
-            seconds: 0.0,
         };
         sketch.flotsam(
             &Flotsam {

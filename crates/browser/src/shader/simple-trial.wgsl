@@ -1,18 +1,6 @@
-// The simple picture's two draws: the sea and ground on a coarse mesh, and flat
-// shapes over it. simple_trial.rs says what they show; `Uniforms` there lays out
-// the state.
-const GRID_STEP_M = 2.0;
-// How many pixels apart grid lines may come before the grid gets coarser.
-const GRID_PIXELS = 24.0;
-// Where the water changes color. A boat grounds in less water than the last
-// step's, so none of them tells where.
-const DEPTH_STEPS_M = vec3<f32>(5.0, 2.0, 1.0);
-// How much more the drawn grid is squeezed than the water.
-// Compromise: a gale's long waves would hardly show otherwise. Measured from the
-// view's centre, so the water beside the boat still passes at its true speed.
-const EXAGGERATION = 2.8;
-// Waves much shorter than this barely lift a hull and make no crest here.
-const HULL_M = 1.5;
+// The simple picture's three draws: the ground on a coarse mesh, dots that float on
+// the sea, and flat shapes over both. simple_trial.rs says what they show;
+// `Uniforms` there lays out the state.
 
 struct Wave {
     wave_number_per_m: vec2<f32>,
@@ -21,34 +9,37 @@ struct Wave {
 }
 struct Simple {
     view_m: vec2<f32>,
-    // The south-west corner of the vertices from the view's centre.
+    // The south-west corner of the ground's vertices from the view's centre.
     first_vertex_m: vec2<f32>,
-    // The view centre's place on the grid that drifts with the water.
-    drifting_m: vec2<f32>,
-    // How far the waves have moved the water at the view's centre.
-    center_displacement_m: vec2<f32>,
+    // Where the south-west dot would float on a calm sea.
+    first_dot_m: vec2<f32>,
+    // The view centre's place on the grid that the hatching follows.
+    center_m: vec2<f32>,
     cell_m: f32,
     pixel_m: f32,
     line_m: f32,
+    step_m: f32,
+    dots_across: u32,
+    wave_count: u32,
     water_height_m: f32,
     sea_height_m: f32,
+    // How much water the own boat needs.
+    draft_m: f32,
     // The share of the light from below that rain lets through.
     rain_transmittance: f32,
-    // Where most of the sea runs to, anticlockwise from east.
-    travel_rad: f32,
-    wave_count: u32,
-    // Water from the deepest step to the shallowest.
-    water: array<vec4<f32>, 4>,
+    // How well the eye makes out something unlit away from the lanterns.
+    seen_by_sky: f32,
+    water: vec4<f32>,
     stop: vec4<f32>,
-    stop_edge: vec4<f32>,
+    ice: vec4<f32>,
     pale: vec4<f32>,
     waves: array<Wave, 63>,
 }
 @group(0) @binding(0) var<uniform> simple: Simple;
 @group(0) @binding(1) var ground: texture_2d<f32>;
 @group(0) @binding(2) var linear_sampler: sampler;
-// How well the eye makes out something unlit at each vertex, from `Sight::of` in
-// simple_trial.rs.
+// At each vertex how well the eye makes out something unlit, from `Sight::of` in
+// simple_trial.rs, and whether sea ice covers it.
 @group(0) @binding(3) var sight: texture_2d<f32>;
 
 // The share of contrast that fog leaves at 9 by 9 nodes from the view's top left
@@ -66,7 +57,7 @@ fn through_air(color: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> {
         (node + 0.5) / vec2<f32>(textureDimensions(fog)),
         0.0,
     ).r;
-    return mix(simple.water[0].rgb, color, simple.rain_transmittance * fog_visibility);
+    return mix(simple.water.rgb, color, simple.rain_transmittance * fog_visibility);
 }
 
 fn clip(position_m: vec2<f32>) -> vec4<f32> {
@@ -76,55 +67,26 @@ fn clip(position_m: vec2<f32>) -> vec4<f32> {
 struct Surface {
     @builtin(position) position: vec4<f32>,
     @location(0) position_m: vec2<f32>,
-    // Where the vertex lies on the grid the waves carry.
-    @location(1) carried_m: vec2<f32>,
-    @location(2) texel: vec2<f32>,
-    // The waves' height, its slope the way they travel, and how that slope
-    // changes along and across that way.
-    @location(3) wave: vec4<f32>,
-    @location(4) seen: f32,
+    @location(1) texel: vec2<f32>,
+    @location(2) seen_and_ice: vec2<f32>,
 }
 
 @vertex
 fn vertex_surface(@builtin(vertex_index) vertex: u32, @builtin(instance_index) row: u32) -> Surface {
     let cell = vec2<u32>(vertex >> 1u, row + (vertex & 1u));
     let position_m = simple.first_vertex_m + simple.cell_m * vec2<f32>(cell);
-    let depth_m = simple.water_height_m - textureLoad(ground, cell, 0).r;
-    var displacement_m = vec2<f32>(0.0);
-    let travel = vec2<f32>(cos(simple.travel_rad), sin(simple.travel_rad));
-    var wave_shape = vec4<f32>(0.0);
-    for (var index = 0u; index < simple.wave_count; index++) {
-        let wave = simple.waves[index];
-        let phase = dot(wave.wave_number_per_m, position_m) + wave.phase_rad;
-        let sine = wave.amplitude_m * sin(phase);
-        displacement_m -= sine * normalize(wave.wave_number_per_m);
-        let across = wave.wave_number_per_m * HULL_M;
-        let lift = exp(-dot(across, across));
-        let along = dot(wave.wave_number_per_m, travel);
-        let sideways = dot(wave.wave_number_per_m, vec2<f32>(-travel.y, travel.x));
-        let height_m = wave.amplitude_m * cos(phase);
-        wave_shape += lift
-            * vec4<f32>(height_m, -along * sine, -along * vec2<f32>(along, sideways) * height_m);
-    }
-    // `depth_scale` in ocean.rs.
-    let limit_m = 0.78 * max(depth_m, 0.0);
-    var share = 0.0;
-    if limit_m > 0.0 && simple.sea_height_m > 0.0 {
-        share = limit_m * tanh(min(simple.sea_height_m / limit_m, 20.0)) / simple.sea_height_m;
-    }
-    let visible = textureLoad(sight, cell, 0).r;
-    // Calm water would give away a shoal in the dark.
-    share = mix(1.0, share, visible);
-    let bent_m = share * displacement_m;
     return Surface(
         clip(position_m),
         position_m,
-        simple.drifting_m + position_m
-            - simple.center_displacement_m - EXAGGERATION * (bent_m - simple.center_displacement_m),
         vec2<f32>(cell),
-        share * wave_shape,
-        visible,
+        textureLoad(sight, cell, 0).rg,
     );
+}
+
+// The ground's texel at a place, or at the nearest that has one.
+fn texel_at(position_m: vec2<f32>) -> vec2<f32> {
+    let edge_m = 0.5 * simple.view_m;
+    return (clamp(position_m, -edge_m, edge_m) - simple.first_vertex_m) / simple.cell_m;
 }
 
 // The elevation through a cubic B-spline, whose shores are round where
@@ -161,54 +123,90 @@ fn line(pixels: f32, width_m: f32) -> f32 {
     return clamp(0.5 * width_m / simple.pixel_m + 0.5 - pixels, 0.0, 1.0);
 }
 
-// The pixel's share of a square grid's lines.
-fn grid(at_m: vec2<f32>, step_m: f32) -> f32 {
-    let slope = max(sqrt(dpdx(at_m) * dpdx(at_m) + dpdy(at_m) * dpdy(at_m)), vec2<f32>(1.0e-6));
-    let pixels = abs(fract(at_m / step_m + 0.5) - 0.5) * step_m / slope;
-    return line(min(pixels.x, pixels.y), simple.line_m);
+// How far lanterns bring out the marks on the water where the eye makes out `seen`.
+// Compromise: more than they bring out solid things close by, for dots and lines
+// cover too little to look lit otherwise.
+fn lantern_glow(seen: f32) -> f32 {
+    let lantern = max(seen - simple.seen_by_sky, 0.0);
+    return min(lantern * (1.0 + 3.0 * lantern), 1.0);
 }
 
-// How strongly a wave's crest shows: a band with a crisp edge the way the wave
-// runs, which fades out behind, wider and stronger the higher the crest is.
-fn crest(wave: vec4<f32>) -> f32 {
-    let height_m = max(wave.x, 0.0);
-    if wave.z >= 0.0 {
-        return 0.0;
-    }
-    // The slope falls to nothing at the top.
-    let change = length(wave.zw);
-    let ahead_m = -wave.y / change;
-    // A top that runs along the way of the sea belongs to no wave of it.
-    let square = wave.z * wave.z / (change * change);
-    let front = 1.0 - smoothstep(0.0, 0.15, ahead_m);
-    let behind = exp(min(ahead_m, 0.0) / (0.3 + 0.5 * height_m));
-    return 0.5 * height_m / (height_m + 0.4) * square * front * behind;
+// The pixel's share of diagonal lines, one step apart along either axis, where
+// `along_m` grows by as much from one to the next.
+fn hatch(along_m: f32) -> f32 {
+    let away_m = abs(fract(along_m / simple.step_m + 0.5) - 0.5) * simple.step_m / sqrt(2.0);
+    return line(away_m / simple.pixel_m, 1.6 * simple.line_m);
 }
 
 @fragment
 fn fragment_surface(surface: Surface) -> @location(0) vec4<f32> {
     let depth_m = simple.water_height_m - smooth_elevation_m(surface.texel);
     let slope = max(length(vec2<f32>(dpdx(depth_m), dpdy(depth_m))), 1.0e-6);
-    let visible = surface.seen;
+    let seen = surface.seen_and_ice.x;
+    let ice = step(0.5, surface.seen_and_ice.y);
+    let solid = mix(simple.stop.rgb, simple.ice.rgb, ice);
+    let world_m = simple.center_m + surface.position_m;
+    let lines = max(hatch(world_m.x + world_m.y), ice * hatch(world_m.x - world_m.y));
 
-    // Little light comes back up through water, so darkness hides the bed first.
-    let steps = visible * visible * clamp(0.5 - (depth_m - DEPTH_STEPS_M) / slope, vec3<f32>(0.0), vec3<f32>(1.0));
-    var water = simple.water[0].rgb;
-    water = mix(water, simple.water[1].rgb, steps.x);
-    water = mix(water, simple.water[2].rgb, steps.y);
-    water = mix(water, simple.water[3].rgb, steps.z);
-    let level = max(ceil(0.5 * log2(GRID_PIXELS * simple.pixel_m / GRID_STEP_M)), 0.0);
-    let lines = grid(surface.carried_m, GRID_STEP_M * exp2(2.0 * level));
-    let height_m = surface.wave.x;
-    let lit = 0.34 + 0.26 * height_m / (abs(height_m) + 0.8);
-    water = mix(water, simple.pale.rgb, (0.5 + 0.5 * visible) * max(lit * lines, crest(surface.wave)));
+    let ashore = clamp(0.5 - depth_m / slope, 0.0, 1.0);
+    let shoal = max(seen, lantern_glow(seen)) * clamp(1.0 - depth_m / simple.draft_m, 0.0, 1.0);
+    let grounds = mix(shoal, seen, ashore);
+    var color = mix(simple.water.rgb, solid, 0.2 * seen * ashore);
+    color = mix(color, solid, grounds * lines);
+    color = mix(color, solid, seen * line(abs(depth_m) / slope, 5.0 * simple.line_m));
+    return vec4<f32>(through_air(color, surface.position.xy), 1.0);
+}
 
-    let color = mix(water, simple.stop.rgb, visible * clamp(0.5 - depth_m / slope, 0.0, 1.0));
-    let edge = line(abs(depth_m) / slope, 2.4 * simple.line_m);
-    return vec4<f32>(
-        through_air(mix(color, simple.stop_edge.rgb, visible * edge), surface.position.xy),
-        1.0,
+struct Dot {
+    @builtin(position) position: vec4<f32>,
+    @location(0) from_center_m: vec2<f32>,
+    @location(1) @interpolate(flat) radius_m: f32,
+    @location(2) @interpolate(flat) alpha: f32,
+}
+
+// A piece of the water's surface, which the waves carry around its place in calm
+// water as `sea_orbital_displacement_m` in ocean.rs does.
+@vertex
+fn vertex_dot(@builtin(vertex_index) vertex: u32, @builtin(instance_index) dot_index: u32) -> Dot {
+    let place = vec2<u32>(dot_index % simple.dots_across, dot_index / simple.dots_across);
+    let calm_m = simple.first_dot_m + simple.step_m * vec2<f32>(place);
+    var displacement_m = vec2<f32>(0.0);
+    for (var index = 0u; index < simple.wave_count; index++) {
+        let wave = simple.waves[index];
+        let phase = dot(wave.wave_number_per_m, calm_m) + wave.phase_rad;
+        displacement_m -= wave.amplitude_m * sin(phase) * normalize(wave.wave_number_per_m);
+    }
+    // `depth_scale` in ocean.rs.
+    let limit_m = 0.78 * max(simple.water_height_m - smooth_elevation_m(texel_at(calm_m)), 0.0);
+    var share = 0.0;
+    if limit_m > 0.0 && simple.sea_height_m > 0.0 {
+        share = limit_m * tanh(min(simple.sea_height_m / limit_m, 20.0)) / simple.sea_height_m;
+    }
+    let texels = vec2<f32>(textureDimensions(sight));
+    let seen = textureSampleLevel(sight, linear_sampler, (texel_at(calm_m) + 0.5) / texels, 0.0).r;
+    // Calm water would give away a shoal in the dark.
+    share = mix(1.0, share, seen);
+    let at_m = calm_m + share * displacement_m;
+    let depth_m = simple.water_height_m - smooth_elevation_m(texel_at(at_m));
+    // A gap would give away an island too dark to make out.
+    let hides = smoothstep(0.0, 0.02, seen);
+    let afloat = mix(1.0, clamp(depth_m / 0.05, 0.0, 1.0), hides);
+
+    let radius_m = 2.7 * simple.line_m;
+    let corner = vec2<f32>(vec2<u32>(vertex & 1u, vertex >> 1u)) * 2.0 - 1.0;
+    let from_center_m = corner * (radius_m + simple.pixel_m);
+    return Dot(
+        clip(at_m + from_center_m),
+        from_center_m,
+        radius_m,
+        afloat * mix(0.3 + 0.45 * seen, 1.0, lantern_glow(seen)),
     );
+}
+
+@fragment
+fn fragment_dot(point: Dot) -> @location(0) vec4<f32> {
+    let share = clamp(0.5 - (length(point.from_center_m) - point.radius_m) / simple.pixel_m, 0.0, 1.0);
+    return vec4<f32>(through_air(simple.pale.rgb, point.position.xy), 1.0) * point.alpha * share;
 }
 
 struct Shape {

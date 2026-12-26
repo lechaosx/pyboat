@@ -60,10 +60,11 @@ Only the owner drops or reorders wanted items.
 - **Four levels: Minimal, Performance, Balanced and Quality.** Performance holds
   a steady 30 FPS on a phone, Balanced is meant for laptops, and Quality gives a
   desktop as much as possible.
-- **Minimal** draws only what matters for play as simple flat shapes, with a grid
-  instead of the sea, for the weakest phones. It shows the same amount of sea as
-  the other levels. Published as the trial "Simple graphics"; whether it becomes
-  a level is open until it has been played on a real phone.
+- **Minimal** draws only what matters for play as simple flat shapes, with dots
+  that move with the water instead of the sea, for the weakest phones. It shows
+  the same amount of sea as the other levels. Published as the trial "Simple
+  graphics"; whether it becomes a level is open until it has been played on a
+  real phone.
 
 ### Life, air and sky
 
