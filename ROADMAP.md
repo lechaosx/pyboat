@@ -119,9 +119,9 @@ proved to be fun.
   the same offline, where computer captains take the place of players. There are
   no friendly ships and no trader. A little cargo drifts in, but most comes from
   boats that sink, at first by ramming. It weighs the boat down, and sinking
-  spills it. A player can end a run at once and keep what is aboard, but not to
-  dodge a fight. Open: what rules that out without letting harmless boats around
-  a strong one keep it from leaving. The screen always shows how things stand.
+  spills it. For now a player can go home at any moment and keep what is aboard.
+  Open: whether leaving a fight should be harder. A ban lets harmless boats
+  around a strong one keep it from leaving.
 - **Guns and cards:** weapons such as cannons and exploding barrels, and
   upgrades chosen during a run.
 - **Online:** the same rules on a shared sea. Proposed: computer captains fill
