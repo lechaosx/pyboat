@@ -153,7 +153,7 @@ pub struct BoatSprites {
     targets: Option<BoatTargets>,
     target_buffer: wgpu::Buffer,
     composite_layout: wgpu::BindGroupLayout,
-    /// Lays the boats over a view, or over the birds.
+    /// Lays the boats over a view, or into the birds' picture.
     composite_pipeline: wgpu::RenderPipeline,
     /// Made for the first bird and then kept, because gulls at the view's edge
     /// come and go several times a minute.
@@ -175,7 +175,7 @@ struct BoatTargets {
     composite: wgpu::BindGroup,
 }
 
-/// The output's birds with the boats over them, for the eye's pass. Birds need
+/// The output's boats with the birds over them, for the eye's pass. Birds need
 /// no multisampling, and a boat window that reached them would hold four samples
 /// of all the sea between.
 struct BirdPicture {
@@ -1028,9 +1028,10 @@ impl BoatSprites {
         );
     }
 
-    /// Draws the birds and lays the boats, which fill `boats` of the output,
-    /// over them, so a gull that strays over a boat never hides it. Without a
-    /// `view` they go into the `picture`, and boats alone are one already.
+    /// Lays down the boats, which fill `boats` of the output, and draws the
+    /// birds over them. Without a `view` they go into the `picture`, and boats
+    /// alone are one already.
+    /// Compromise: a bird lower than the masthead is drawn over the sail too.
     fn compose(
         &mut self,
         device: &wgpu::Device,
@@ -1075,21 +1076,22 @@ impl BoatSprites {
             },
         };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Birds and boat composite"),
+            label: Some("Boat composite and birds"),
             color_attachments: &[Some(attachment(color)), auxiliary.map(attachment)],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        if self.birds.seen {
-            self.birds.draw(&mut pass, scene_bind_group);
-        }
         if let (Some(rect), Some(targets)) = (boats, &self.targets) {
             pass.set_scissor_rect(rect[0], rect[1], rect[2], rect[3]);
             pass.set_pipeline(&self.composite_pipeline);
             pass.set_bind_group(0, &targets.composite, &[]);
             pass.draw(0..3, 0..1);
+            pass.set_scissor_rect(0, 0, output_size.0, output_size.1);
+        }
+        if self.birds.seen {
+            self.birds.draw(&mut pass, scene_bind_group);
         }
     }
 }
