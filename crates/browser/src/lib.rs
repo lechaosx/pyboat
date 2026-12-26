@@ -376,8 +376,13 @@ pub fn playground_diagnostic_shader_source(name: &str) -> Option<&'static str> {
     generated_playground_diagnostic_shader(name)
 }
 const TICK_SECONDS: f64 = 1.0 / TICKS_PER_SECOND as f64;
-const MAXIMUM_PREDICTION_SECONDS: f64 = 0.25;
-const MAXIMUM_REPLAY_COMMANDS: usize = 15;
+/// The most of a long frame that is simulated and sent.
+const MAXIMUM_FRAME_SECONDS: f64 = 0.25;
+/// How far boats are drawn ahead of the newest snapshot. Beyond it their places
+/// follow the snapshots' uneven arrival, so it has to hold the round trip and
+/// the unevenness of a slow connection.
+const MAXIMUM_REPLAY_COMMANDS: usize = 30;
+const MAXIMUM_PREDICTION_SECONDS: f64 = MAXIMUM_REPLAY_COMMANDS as f64 * TICK_SECONDS;
 const CORRECTION_SECONDS: f64 = 0.1;
 const WINDSOCK_FULL_EXTENSION_SPEED_M_S: f32 = 7.716_666_7;
 
@@ -924,7 +929,7 @@ impl MultiplayerClient {
         self.time_seconds += elapsed_seconds;
         self.foundering_wrecks
             .retain(|wreck| self.time_seconds - wreck.since_seconds < FOUNDERING_SECONDS);
-        self.input_accumulator_seconds += elapsed_seconds.min(MAXIMUM_PREDICTION_SECONDS);
+        self.input_accumulator_seconds += elapsed_seconds;
         let local_wreck = self
             .player_id
             .as_ref()
@@ -932,6 +937,8 @@ impl MultiplayerClient {
             .is_some_and(|boat| boat.snapshot.wreck);
         let mut inputs = Vec::new();
         while self.input_accumulator_seconds >= TICK_SECONDS {
+            self.input_accumulator_seconds -= TICK_SECONDS;
+            let simulated = self.input_accumulator_seconds < MAXIMUM_FRAME_SECONDS;
             if self.is_ready() && self.player_id.is_some() && !local_wreck {
                 let command = InputCommand {
                     sequence: self.next_input_sequence,
@@ -941,18 +948,23 @@ impl MultiplayerClient {
                     self.input_history.remove(0);
                 }
                 self.input_history.push(command);
-                inputs.push(ClientMessage::Input {
-                    sequence: command.sequence,
-                    forward: command.intent.forward as f32,
-                    turn: command.intent.turn as f32,
-                });
+                if simulated {
+                    inputs.push(ClientMessage::Input {
+                        sequence: command.sequence,
+                        forward: command.intent.forward as f32,
+                        turn: command.intent.turn as f32,
+                    });
+                }
+                // Also counts the ticks left out, because the server goes on
+                // counting: the numbers are this client's clock.
                 self.next_input_sequence += 1;
             }
-            self.advance_prediction(self.motion_intent);
-            if self.player_id.is_none() {
-                self.prediction_tick += 1;
+            if simulated {
+                self.advance_prediction(self.motion_intent);
+                if self.player_id.is_none() {
+                    self.prediction_tick += 1;
+                }
             }
-            self.input_accumulator_seconds -= TICK_SECONDS;
         }
         inputs
     }
@@ -961,7 +973,10 @@ impl MultiplayerClient {
     /// and the server keeps steering by the last one it got.
     pub fn release_controls(&mut self) -> Vec<ClientMessage> {
         self.set_motion_intent(0.0, 0.0);
-        self.take_inputs(3.0 * TICK_SECONDS)
+        let inputs = self.take_inputs(3.0 * TICK_SECONDS);
+        // The next frame's time holds these ticks as well.
+        self.input_accumulator_seconds -= 3.0 * TICK_SECONDS;
+        inputs
     }
 
     pub fn camera_m(&self) -> Option<Vector> {
@@ -976,8 +991,8 @@ impl MultiplayerClient {
         Some(PhysicsVector::from(self.world_geometry?.wrap_position_m(position_m.into())).as_vec2())
     }
 
-    #[cfg(any(target_arch = "wasm32", test))]
-    pub(crate) fn render_clock(&self) -> Option<(u64, f32)> {
+    /// The tick and the part of the next that waves, clouds and light are drawn at.
+    pub fn render_clock(&self) -> Option<(u64, f32)> {
         self.tick?;
         Some((
             self.prediction_tick,
@@ -2260,12 +2275,21 @@ mod tests {
             impacts: Vec::new(),
         });
         for _ in 0..10 {
-            client.take_inputs(MAXIMUM_PREDICTION_SECONDS);
+            client.take_inputs(MAXIMUM_FRAME_SECONDS);
         }
 
         assert_eq!(client.input_history.len(), MAXIMUM_REPLAY_COMMANDS);
-        assert_eq!(client.input_history[0].sequence, 136);
-        assert_eq!(client.input_history[14].sequence, 150);
+        assert_eq!(client.input_history[0].sequence, 121);
+        assert_eq!(client.input_history[29].sequence, 150);
+
+        // A frozen page sends no more than a frame's commands, but their numbers
+        // go on with the time that has passed.
+        let inputs = client.take_inputs(2.0);
+        assert!(inputs.len() <= 16, "{} commands at once", inputs.len());
+        let Some(ClientMessage::Input { sequence, .. }) = inputs.last() else {
+            panic!("a long frame must emit commands");
+        };
+        assert!((269..=270).contains(sequence), "command {sequence}");
     }
 
     #[test]

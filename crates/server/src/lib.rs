@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     error::Error,
     future::Future,
     io,
@@ -44,10 +44,17 @@ const MAX_PENDING_INPUT_COMMANDS: usize = 15;
 // from where it stood.
 const MAX_CATCH_UP: Duration =
     Duration::from_millis(1000 * MAX_PENDING_INPUT_COMMANDS as u64 / TICKS_PER_SECOND);
-// Commands left waiting without a break for this long are a standing delay,
-// which a connection hiccup leaves behind. A page that draws slowly also leaves
-// several waiting, but only until its next frame, at most 0.25 s later.
+// Commands left waiting without a break for this long came earlier than they
+// need to. A page that draws slowly also leaves several waiting, but only until
+// its next frame, at most 0.25 s later.
 const STANDING_DELAY_TICKS: u64 = TICKS_PER_SECOND / 2;
+// So many of them are a backlog that came at once, after a silence or a stall.
+const BACKLOG_COMMANDS: i64 = MAX_PENDING_INPUT_COMMANDS as i64 / 2;
+// A command that misses its tick counts this many times one that makes it. The
+// client's clock is put forward when more than one in eleven are late, and then
+// after ten late ones, so that a single hiccup moves it by a tick at most.
+const LATE_COMMAND_WEIGHT: u32 = 10;
+const LATE_COMMAND_LIMIT: u32 = 100;
 // A page sends a command every tick while it runs. One that has gone quiet for
 // this long is hidden, frozen or cut off, and its last order no longer counts.
 const ORDER_LAPSE_TICKS: u64 = TICKS_PER_SECOND;
@@ -221,7 +228,7 @@ impl SessionState {
         boat.key = self.key;
         // A delayed datagram from the previous boat must not steer its replacement.
         boat.acknowledged_input = input_sequence - 1;
-        boat.last_received_input = input_sequence - 1;
+        boat.ordered_input = input_sequence - 1;
         self.boat_id = Some(boat_id);
         let flight_m = self.focus_m(game_match) - watched_m;
         let [x_m, y_m] = game_match
@@ -337,9 +344,15 @@ struct Player {
     nickname: String,
     intent: MotionIntent,
     acknowledged_input: i64,
-    last_received_input: i64,
-    pending_inputs: VecDeque<(i64, MotionIntent)>,
+    /// The command that gave `intent`.
+    ordered_input: i64,
+    pending_inputs: BTreeMap<i64, MotionIntent>,
+    /// Before the first command, and again after a silence, ticks use up none.
+    awaits_commands: bool,
+    late_commands: u32,
     caught_up_tick: u64,
+    /// The fewest commands left waiting since then.
+    least_waiting: i64,
     last_command_tick: u64,
     key: Option<u128>,
     adrift_tick: Option<u64>,
@@ -350,6 +363,66 @@ struct Player {
 }
 
 impl Player {
+    /// Takes the order for this tick. Commands are numbered by the ticks of the
+    /// client's clock, and each tick of the match uses up one number, whether
+    /// its command is here, late or lost. So the time between the two clocks
+    /// doesn't follow every delay on the way, which would throw the boat that the
+    /// client predicts back and forth. It changes by a tick at a time, until
+    /// commands come just early enough; only a backlog is skipped in one go,
+    /// because it would delay orders for seconds. A late command still gives the
+    /// order from then on.
+    fn take_command(&mut self, tick: u64) {
+        if self.awaits_commands
+            && let Some((first, _)) = self.pending_inputs.first_key_value()
+        {
+            self.awaits_commands = false;
+            self.acknowledged_input = first - 1;
+            self.caught_up_tick = tick;
+            self.least_waiting = i64::MAX;
+        }
+        if !self.awaits_commands {
+            let newest = self
+                .pending_inputs
+                .last_key_value()
+                .map_or(self.ordered_input, |(&sequence, _)| sequence);
+            let waiting = newest - self.acknowledged_input;
+            let most = MAX_PENDING_INPUT_COMMANDS as i64;
+            let used = if waiting > most {
+                waiting - most + 1
+            } else if tick - self.caught_up_tick >= STANDING_DELAY_TICKS {
+                let least = std::mem::replace(&mut self.least_waiting, i64::MAX);
+                self.caught_up_tick = tick;
+                if least > BACKLOG_COMMANDS { least } else { 2 }
+            } else if self.late_commands >= LATE_COMMAND_LIMIT {
+                self.late_commands = 0;
+                0
+            } else {
+                1
+            };
+            self.acknowledged_input = self.acknowledged_input.saturating_add(used);
+            // One command may wait, so that the next can arrive a little late.
+            if waiting - used <= 1 {
+                self.caught_up_tick = tick;
+                self.least_waiting = i64::MAX;
+            } else {
+                self.least_waiting = self.least_waiting.min(waiting - used);
+            }
+        }
+        let later = self
+            .pending_inputs
+            .split_off(&self.acknowledged_input.saturating_add(1));
+        if let Some((sequence, intent)) =
+            std::mem::replace(&mut self.pending_inputs, later).pop_last()
+        {
+            self.intent = intent;
+            self.ordered_input = sequence;
+            self.last_command_tick = tick;
+        } else if tick - self.last_command_tick >= ORDER_LAPSE_TICKS {
+            self.intent = MotionIntent::default();
+            self.awaits_commands = true;
+        }
+    }
+
     fn make_wreck(&mut self, tick: u64) {
         self.health = 0.0;
         self.wreck = true;
@@ -646,9 +719,12 @@ impl GameMatch {
             nickname: "Sailor".into(),
             intent: MotionIntent::default(),
             acknowledged_input: 0,
-            last_received_input: 0,
-            pending_inputs: VecDeque::new(),
+            ordered_input: 0,
+            pending_inputs: BTreeMap::new(),
+            awaits_commands: true,
+            late_commands: 0,
             caught_up_tick: self.tick,
+            least_waiting: i64::MAX,
             last_command_tick: self.tick,
             key: None,
             adrift_tick: None,
@@ -696,7 +772,8 @@ impl GameMatch {
         player.adrift_tick = None;
         player.pending_inputs.clear();
         player.acknowledged_input = 0;
-        player.last_received_input = 0;
+        player.ordered_input = 0;
+        player.awaits_commands = true;
         Some(player.id.clone())
     }
 
@@ -711,14 +788,19 @@ impl GameMatch {
         if player.wreck {
             return;
         }
-        if sequence <= player.last_received_input {
+        if sequence <= player.ordered_input {
             return;
         }
-        if player.pending_inputs.len() == MAX_PENDING_INPUT_COMMANDS {
-            player.pending_inputs.pop_front();
+        if player.awaits_commands || sequence > player.acknowledged_input {
+            player.late_commands = player.late_commands.saturating_sub(1);
+        } else {
+            player.late_commands =
+                (player.late_commands + LATE_COMMAND_WEIGHT).min(LATE_COMMAND_LIMIT);
         }
-        player.pending_inputs.push_back((sequence, intent));
-        player.last_received_input = sequence;
+        player.pending_inputs.insert(sequence, intent);
+        if player.pending_inputs.len() > MAX_PENDING_INPUT_COMMANDS {
+            player.pending_inputs.pop_first();
+        }
     }
 
     fn advance(&mut self) {
@@ -752,20 +834,7 @@ impl GameMatch {
                 targets.push(None);
                 continue;
             }
-            if let Some((sequence, intent)) = player.pending_inputs.pop_front() {
-                player.intent = intent;
-                player.acknowledged_input = sequence;
-                player.last_command_tick = self.tick;
-            } else if self.tick - player.last_command_tick >= ORDER_LAPSE_TICKS {
-                player.intent = MotionIntent::default();
-            }
-            // One command may wait, so that the next can arrive a little late.
-            let waiting = player.pending_inputs.len();
-            if waiting <= 1 {
-                player.caught_up_tick = self.tick;
-            } else if self.tick - player.caught_up_tick >= STANDING_DELAY_TICKS {
-                player.pending_inputs.drain(..waiting - 1);
-            }
+            player.take_command(self.tick);
             targets.push(Some(sailor_targets(
                 self.parameters,
                 motion,
@@ -1522,6 +1591,9 @@ fn new_match_seed() -> u64 {
 }
 
 #[cfg(test)]
+mod link_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use game::procedural_terrain_elevation_m;
@@ -1549,9 +1621,12 @@ mod tests {
                 nickname: "Sailor".into(),
                 intent: MotionIntent::default(),
                 acknowledged_input: 0,
-                last_received_input: 0,
-                pending_inputs: VecDeque::new(),
+                ordered_input: 0,
+                pending_inputs: BTreeMap::new(),
+                awaits_commands: true,
+                late_commands: 0,
                 caught_up_tick: 0,
+                least_waiting: i64::MAX,
                 last_command_tick: 0,
                 key: None,
                 adrift_tick: None,
@@ -1618,9 +1693,12 @@ mod tests {
                     nickname: "Sailor".into(),
                     intent: MotionIntent::default(),
                     acknowledged_input: 0,
-                    last_received_input: 0,
-                    pending_inputs: VecDeque::new(),
+                    ordered_input: 0,
+                    pending_inputs: BTreeMap::new(),
+                    awaits_commands: true,
+                    late_commands: 0,
                     caught_up_tick: 0,
+                    least_waiting: i64::MAX,
                     last_command_tick: 0,
                     key: None,
                     adrift_tick: None,
@@ -2364,6 +2442,23 @@ mod tests {
                     sent += 1;
                     game_match.set_input("player-1", sent, MotionIntent::default());
                 }
+            }
+            game_match.advance();
+        }
+
+        let late = sent - player(&game_match, "player-1").acknowledged_input;
+        assert!(late <= 1, "commands apply {late} ticks late");
+    }
+
+    #[test]
+    fn a_backlog_of_commands_that_came_at_once_does_not_last() {
+        let mut game_match = game_match_with_boats(WorldGeometry::default(), &[Vector::ZERO]);
+        let mut sent = 0;
+        for tick in 0..60 {
+            // The match stood still while the page sent on.
+            for _ in 0..if tick == 20 { 30 } else { 1 } {
+                sent += 1;
+                game_match.set_input("player-1", sent, MotionIntent::default());
             }
             game_match.advance();
         }

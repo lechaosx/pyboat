@@ -1726,6 +1726,7 @@ dependencies = [
 name = "server"
 version = "0.1.0"
 dependencies = [
+ "browser",
  "game",
  "protocol",
  "rapier2d-f64",
