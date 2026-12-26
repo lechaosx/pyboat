@@ -441,6 +441,8 @@ fn main() {
         &[
             "vertex_surface",
             "fragment_surface",
+            "vertex_dot",
+            "fragment_dot",
             "vertex_shape",
             "fragment_shape",
         ],

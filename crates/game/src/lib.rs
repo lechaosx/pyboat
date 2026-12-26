@@ -4179,7 +4179,7 @@ fn glacier_cover(elevation_m: f32, warm_season_air_temperature_c: f32) -> f32 {
 /// every tide. On a shore the ice reaches up to that height, standing in for
 /// the ice foot that tides and spray build.
 /// `crates/browser/src/shader/components/sea-ice.wgsl` mirrors it.
-const SEA_ICE_HEIGHT_M: f32 = 1.5;
+pub const SEA_ICE_HEIGHT_M: f32 = 1.5;
 
 fn sea_ice_covers(
     world_geometry: WorldGeometry,
