@@ -197,6 +197,9 @@ Start: [main.ts](web/src/main.ts)
   world or predict a boat differently from the server.
 - **Simulation steps are fixed and never wait.** Frame rate, network and disk
   stay outside a step, or server and clients drift apart.
+- **Cost and detail don't depend on the world's size.** Work out only what the
+  boats and the view need around them, as the world may become much larger. The
+  map of open water still covers the whole world and has to become local.
 - **Boats keep double precision** in physics and in what the server sends.
   Rounding shows up as jitter far from the start of the world and as false
   corrections.
