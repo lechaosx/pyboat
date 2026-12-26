@@ -9,8 +9,8 @@
 //! Compromises: one species, the herring gull, stands for every coast's gulls;
 //! the birds gather about the view, as gulls look over a boat, rather than at
 //! a real density, which would show one every few minutes; they keep clear of
-//! boats, which are drawn over a bird that still crosses one; and lift along
-//! coasts and over waves is one rate that grows with the wind.
+//! boats at any height; and lift along coasts and over waves is one rate that
+//! grows with the wind.
 
 use std::f32::consts::{PI, TAU};
 
