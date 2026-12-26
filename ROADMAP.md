@@ -115,12 +115,17 @@ Only the owner drops or reorders wanted items.
 Starts now, beside the work above. Each step starts only when the one before
 proved to be fun.
 
-- **Salvage Run:** an offline run without a clock. Laden computer boats cross
-  the sea and their accidents leave cargo adrift. Hauling it in weighs the boat
-  down, and a trader at anchor buys it.
+- **Prize Run**, which replaces today's Salvage Run: a free-for-all that plays
+  the same offline, where computer captains take the place of players. There are
+  no friendly ships and no trader. A little cargo drifts in, but most comes from
+  boats that sink, at first by ramming. It weighs the boat down, and sinking
+  spills it. A player can end a run at once and keep what is aboard, but not to
+  dodge a fight. Open: what rules that out without letting harmless boats around
+  a strong one keep it from leaving. The screen always shows how things stand.
 - **Guns and cards:** weapons such as cannons and exploding barrels, and
   upgrades chosen during a run.
-- **Online:** the same rules on a shared sea.
+- **Online:** the same rules on a shared sea. Proposed: computer captains fill
+  the empty places, marked as such.
 - **Ship classes.**
 - **Weather as events.**
 - **Logs and trials:** a captain's log and timed courses.
