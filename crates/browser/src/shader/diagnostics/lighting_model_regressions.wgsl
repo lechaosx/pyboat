@@ -247,10 +247,12 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
             return vec4<f32>(0.0);
         }
         let sun = radians(LIGHTING_MODEL_SUN_DEGREES);
+        let view = camera_view_direction(water_height_m);
+        let light = vec3<f32>(cos(sun), 0.0, sin(sun));
         let glint = water_glint(
-            camera_view_direction(water_height_m),
-            vec3<f32>(cos(sun), 0.0, sin(sun)),
-            glint_facets(surface.surface),
+            view,
+            light,
+            glint_facets(surface.surface, fleck_share(view, light)),
             sampled_water_slope_covariance,
             CELESTIAL_DISC_ANGULAR_RADIUS_RAD,
         ) / sin(sun);

@@ -605,6 +605,33 @@ fn a_high_sun_glints_in_flecks() {
     }
 }
 
+/// Flecks as large as the drawn waves would lie about the water like things
+/// afloat where few facets mirror the Sun: under a half-high Sun it shines
+/// softly instead, nowhere brighter than a white sheet.
+#[test]
+fn a_half_high_sun_leaves_no_lone_flecks() {
+    for quality in ["low", "high"] {
+        let view = GlintView {
+            width: 960,
+            height: 600,
+            view_height_m: 40.0,
+            camera_height_m: f64::from(DroneCamera::PRODUCTION_HEIGHT_M),
+            sun_degrees: 45.0,
+            camera_m: OPEN_OCEAN_M,
+            world_time_seconds: OPEN_OCEAN_WORLD_TIME_SECONDS,
+        };
+        let brightest = view
+            .capture(quality)
+            .iter()
+            .map(|pixel| pixel.glint)
+            .fold(0.0, f64::max);
+        assert!(
+            brightest > 0.0 && brightest < 1.0,
+            "{quality}: a pixel glints {brightest} times as bright as a white sheet",
+        );
+    }
+}
+
 /// Under a Sun 75° high toward +x, the camera sees the Sun mirrored by level
 /// water 268 m to the right of the view centre, so a 1 km view glints more on
 /// its right half, where facets nearer level mirror the Sun.
