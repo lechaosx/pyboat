@@ -675,16 +675,34 @@ impl BoatSprites {
             Vec::new()
         };
         let shadows = &mut self.shadows;
-        let (fish_mapping, fish_resized) = shadows.fish.encode(
+        // The fish, the wake and the surf share a texture. All its room is made
+        // before the first of them draws, as replacing it destroys it.
+        let mut room = if self.surf_trial.is_some() {
+            // The wake and the surf's three regions take a quarter of the first
+            // layer each, and the scene looks for the wake only in its own, also
+            // where no surf shows.
+            wake.texels.map(|count| 2 * count)
+        } else if wake.vertices.is_empty() {
+            [1; 2]
+        } else {
+            wake.texels
+        };
+        let mut layers = 1;
+        if !fish.is_empty() {
+            let texels = crate::fish_pass::texels(view_m, scene_footprint_m);
+            room = [0, 1].map(|axis| room[axis].max(texels[axis]));
+            layers = 2;
+        }
+        let field_resized = shadows.wake.make_room(device, room, layers);
+        frame.fish = shadows.fish.encode(
             device,
             queue,
             encoder,
-            &mut shadows.wake,
+            &shadows.wake,
             &fish,
             view_m,
             scene_footprint_m,
         );
-        frame.fish = fish_mapping;
         let surf = self.surf_trial.as_mut().and_then(|surf| {
             surf.view(
                 device,
@@ -697,16 +715,10 @@ impl BoatSprites {
                 scene_footprint_m,
             )
         });
-        let mut wake_resized = false;
         if let Some(surf) = &surf {
             frame.surf_trial = surf.scene;
-            // The wake and the surf's three regions take a quarter of the first
-            // layer each.
-            let layers = 1 + u32::from(!fish.is_empty());
-            let texels = wake.texels.map(|count| 2 * count);
-            wake_resized = shadows.wake.make_room(device, texels, layers);
         }
-        wake_resized |= shadows.wake.encode(device, queue, encoder, &wake);
+        shadows.wake.encode(device, queue, encoder, &wake);
         if wake.mapping[2] != 0.0 {
             let corner_m = [wake.mapping[0], wake.mapping[1]];
             frame.wake = shadows.wake.mapping(corner_m, 2.0 * scene_footprint_m);
@@ -714,7 +726,7 @@ impl BoatSprites {
         if let Some((pass, surf)) = self.surf_trial.as_mut().zip(surf) {
             pass.encode(device, queue, encoder, &surf, shadows.wake.texture());
         }
-        let resized = shadows.update(device, queue, &frame) || wake_resized || fish_resized;
+        let resized = shadows.update(device, queue, &frame) || field_resized;
         self.upload_geometry(device, queue, &vertices, &batches);
         self.shadows.encode(
             encoder,

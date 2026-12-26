@@ -24,6 +24,16 @@ pub(crate) struct FishPass {
     instances: wgpu::Buffer,
 }
 
+/// The texels across and down that fish take over a view of `view_m` at
+/// `texel_m`. A share of the view's whole pixels keeps the count, and so the
+/// texture, through a zoom.
+pub(crate) fn texels(view_m: Vec2, texel_m: f32) -> [u32; 2] {
+    (DRAWN_SHARE * (view_m / texel_m).round())
+        .ceil()
+        .to_array()
+        .map(|count| count as u32)
+}
+
 impl FishPass {
     pub fn new(device: &wgpu::Device) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -79,30 +89,26 @@ impl FishPass {
         }
     }
 
-    /// Draws `fish` into `field` over a view of `view_m` at `texel_m`. Returns
-    /// their layer's corner from the view centre and its inverse width and
-    /// height in metres, zero without fish, and whether the field's texture
-    /// was replaced.
+    /// Draws `fish` into `field`, which has room for `texels` in two layers,
+    /// over a view of `view_m` at `texel_m`. Returns their layer's corner from
+    /// the view centre and its inverse width and height in metres, zero without
+    /// fish.
     #[allow(clippy::too_many_arguments)]
     pub fn encode(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        field: &mut WakeField,
+        field: &WakeField,
         fish: &[SeenFish],
         view_m: Vec2,
         texel_m: f32,
-    ) -> ([f32; 4], bool) {
+    ) -> [f32; 4] {
         if fish.is_empty() {
-            return ([0.0; 4], false);
+            return [0.0; 4];
         }
-        // A share of the view's whole pixels keeps the count of texels, and so
-        // the texture, through a zoom.
-        let texels = (DRAWN_SHARE * (view_m / texel_m).round()).ceil();
-        let size_m = texels * texel_m;
-        let texels = [texels.x as u32, texels.y as u32];
-        let replaced = field.make_room(device, texels, 2);
+        let texels = texels(view_m, texel_m);
+        let size_m = Vec2::from(texels.map(|count| count as f32)) * texel_m;
         let clip_per_m = Vec2::new(2.0, -2.0) / size_m;
         let instances: Vec<_> = fish
             .iter()
@@ -133,7 +139,7 @@ impl FishPass {
         pass.set_vertex_buffer(0, self.instances.slice(..bytes));
         pass.draw(0..4, 0..instances.len() as u32);
         drop(pass);
-        (field.mapping((-0.5 * size_m).to_array(), texel_m), replaced)
+        field.mapping((-0.5 * size_m).to_array(), texel_m)
     }
 }
 
