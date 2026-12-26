@@ -197,7 +197,10 @@ fn fragment_shred(input: ShredVertex) -> CloudFragment {
     if opacity <= 0.0 {
         return CloudFragment(vec4<f32>(0.0), vec4<f32>(0.0));
     }
-    let returned = two_stream_reflectance((1.0 - CLOUD_ASYMMETRY) * optical_depth);
+    // Compromise: all light on scud counts as diffuse, though a beam's path
+    // depends on its height. Scud forms under rain clouds, where nearly all
+    // light is diffuse.
+    let returned = cloud_diffuse_reflectance(optical_depth);
     let color = input.light * (returned + (opacity - returned) * input.ground_albedo) / opacity;
     let adaptation = field_adaptation(input.css_position_px);
     return CloudFragment(

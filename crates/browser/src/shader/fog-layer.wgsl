@@ -59,7 +59,7 @@ fn fog_layer(atmosphere: SurfaceAtmosphereSample, wind_m_s: vec2<f32>) -> FogLay
 fn fog_cover(optical_depth: f32) -> vec2<f32> {
     let depth = max(optical_depth, 1e-6);
     let cover = 1.0 - exp(-depth / (1.0 + depth / 0.7));
-    let reflectance = two_stream_reflectance((1.0 - CLOUD_ASYMMETRY) * 1.66 * depth);
+    let reflectance = cloud_diffuse_reflectance(depth);
     return vec2<f32>(cover, 1.0 - exp(-reflectance / cover));
 }
 

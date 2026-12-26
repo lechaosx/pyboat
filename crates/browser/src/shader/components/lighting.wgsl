@@ -520,9 +520,7 @@ fn calculate_atmospheric_ambient_light(
             vec2<f32>(1.0),
         );
     }
-    let diffuse_transmittance = 1.0 - two_stream_reflectance(
-        (1.0 - CLOUD_ASYMMETRY) * optical_thickness,
-    );
+    let diffuse_transmittance = 1.0 - cloud_diffuse_reflectance(optical_thickness);
     // The canopy's level face takes the ground's split of clear-sky light: the
     // direct part follows the light's height above that level and vanishes at
     // it. Below that level the layer's underside takes the beam a receiver at
@@ -982,8 +980,7 @@ fn clear_sky_radiance_factor(direction: vec3<f32>, light: vec3<f32>) -> f32 {
 
 // Reflectance of a non-absorbing layer by the two-stream approximation
 // (Bohren 1987, Am. J. Phys. 55), for its optical thickness along the light's
-// path scaled by one minus the asymmetry parameter: the layer's own thickness
-// for diffuse light, its slant thickness for a beam.
+// path scaled by one minus the asymmetry parameter.
 fn two_stream_reflectance(scaled_optical_thickness: f32) -> f32 {
     return scaled_optical_thickness / (2.0 + scaled_optical_thickness);
 }
@@ -991,6 +988,14 @@ fn two_stream_reflectance(scaled_optical_thickness: f32) -> f32 {
 // Asymmetry parameter of water-cloud droplets in visible light (Hansen and
 // Travis 1974, Space Sci. Rev. 16).
 const CLOUD_ASYMMETRY: f32 = 0.85;
+
+// Share of diffuse light that a cloud of this optical depth sends back. The
+// light crosses it on a mean path of 1.66 times the depth, which from a depth
+// of 5 on keeps within 0.02 of the thick-layer law 1 - 1 / (1.072 +
+// 0.75 (1 - g) tau) (Atmos. Chem. Phys. 6, 5537, 2006).
+fn cloud_diffuse_reflectance(optical_depth: f32) -> f32 {
+    return two_stream_reflectance((1.0 - CLOUD_ASYMMETRY) * 1.66 * optical_depth);
+}
 
 // Clear air returns ground light by isotropic Rayleigh scattering through
 // Kasten's 0.12 broadband optical depth at one air mass, and by aerosol with

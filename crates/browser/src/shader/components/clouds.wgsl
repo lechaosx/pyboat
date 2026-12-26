@@ -231,6 +231,8 @@ const CUMULUS_HIGHEST_COVER: f32 = 0.5;
 // over open water warmer than the air.
 fn cumulus_cover(weather: CloudWeatherSample) -> f32 {
     let canopy = regional_canopy_conditions(weather);
+    // Sunlight reaches the deck mostly as a beam, taken here from overhead, so
+    // it crosses the bare depth.
     let canopy_sunlight = mix(
         1.0,
         1.0 - two_stream_reflectance((1.0 - CLOUD_ASYMMETRY) * canopy.mean_optical_thickness),
