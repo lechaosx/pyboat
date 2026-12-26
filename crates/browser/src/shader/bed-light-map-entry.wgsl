@@ -14,6 +14,8 @@
 // Grid vertices along each side of the patch one bake read classifies. Keep
 // synchronized with `PATCH` in bed_light.rs.
 const BED_LIGHT_PATCH: u32 = 4u;
+// Little enough that no cell of level water folds.
+const BED_LIGHT_SCATTER: f32 = 0.3;
 
 // The view centre's conditions, which the whole map takes.
 struct BedLightFrame {
@@ -94,10 +96,51 @@ fn bed_light_texel_m() -> vec2<f32> {
     return bed_light_map_extent_m() / vec2<f32>(bed_light_grid.texels);
 }
 
-// The camera-relative point of the grid's `vertex`.
+// The cells' size in the world, which steps four times an octave as the view's
+// height changes, so that between steps the vertices keep their places. It
+// lies within an eighth of the map's own cells, whose margin about the view
+// takes up the difference.
+fn bed_light_cell_m() -> f32 {
+    let texel = bed_light_texel_m();
+    let cell_m = f32(bed_light_grid_step()) * max(texel.x, texel.y);
+    let octave_m = ldexp(1.0, i32(floor(log2(cell_m))));
+    return 0.25 * round(4.0 * cell_m / octave_m) * octave_m;
+}
+
+// The world's pair of cells that holds the camera, on which the grid centres,
+// so odd rows stay odd as the camera moves.
+fn bed_light_camera_pair() -> vec2<f32> {
+    return floor(scene.camera_and_view_m.xy / (2.0 * bed_light_cell_m()));
+}
+
+// The camera-relative point `place` cells from the grid's first vertex. The
+// large numbers cancel here without rounding: a cell's size has three
+// significant bits, so its product with a whole number of pairs fits single
+// precision anywhere in the world.
+fn bed_light_grid_point_m(place: vec2<f32>) -> vec2<f32> {
+    let cell_m = bed_light_cell_m();
+    let origin_m = 2.0 * cell_m * bed_light_camera_pair() - scene.camera_and_view_m.xy;
+    return origin_m + (place - 0.5 * vec2<f32>(bed_light_grid_cells())) * cell_m;
+}
+
+// The camera-relative point of the grid's `vertex`. Each cell takes one light,
+// and on shallow beds, where the beams hardly move the cells and the shortest
+// tiles change from one to the next, a regular grid's lines show in the
+// caustics. So odd rows stand half a cell along x, which makes the cells
+// near-equilateral, and a scatter of up to `BED_LIGHT_SCATTER` cells either
+// way bends the rows, but for those on which bands meet. The outermost
+// vertices stand on the map's edges, so the grid fills it.
 fn bed_light_reference_m(vertex: vec2<u32>) -> vec2<f32> {
-    return -0.5 * bed_light_map_extent_m()
-        + vec2<f32>(vertex) * f32(bed_light_grid_step()) * bed_light_texel_m();
+    let cells = bed_light_grid_cells();
+    let key = 2u * vec2<u32>(vec2<i32>(bed_light_camera_pair())) + vertex - cells / 2u;
+    let scatter = BED_LIGHT_SCATTER * unpack2x16snorm(hash32(key.x ^ hash32(key.y)));
+    let moved = vec2<f32>(
+        0.5 * f32(vertex.y & 1u) + scatter.x,
+        select(scatter.y, 0.0, vertex.y % bed_light_band_rows() == 0u),
+    );
+    let edge_m = 0.5 * bed_light_map_extent_m();
+    let inner_m = clamp(bed_light_grid_point_m(vec2<f32>(vertex) + moved), -edge_m, edge_m);
+    return select(select(inner_m, edge_m, vertex == cells), -edge_m, vertex == vec2<u32>(0u));
 }
 
 @compute @workgroup_size(1)
@@ -182,10 +225,11 @@ fn bed_light_classify(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(first > cells) {
         return;
     }
-    let step_m = f32(bed_light_grid_step()) * bed_light_texel_m();
     let half = 0.5 * f32(BED_LIGHT_PATCH - 1u);
-    let centre_m = -0.5 * bed_light_map_extent_m() + (vec2<f32>(first) + half) * step_m;
-    if !(bed_light_may_show(centre_m, half * length(step_m)) || EVALUATE_ALL_BRANCHES) {
+    let centre_m = bed_light_grid_point_m(vec2<f32>(first) + half);
+    // The patch's vertices, as far as `bed_light_reference_m` moves them.
+    let reach = half + BED_LIGHT_SCATTER + vec2<f32>(0.5, 0.0);
+    if !(bed_light_may_show(centre_m, length(reach) * bed_light_cell_m()) || EVALUATE_ALL_BRANCHES) {
         return;
     }
     let band = first.y / bed_light_band_rows();
@@ -341,7 +385,9 @@ struct BedLightVertex {
     @location(2) canopy_lit: f32,
 };
 
-// A row of a band's cells as one strip, each vertex where its beam lands.
+// A row of a band's cells as one strip, each vertex where its beam lands. It
+// starts on the even row of vertices, whose first stands further left, or every
+// other strip's triangles would be slivers.
 @vertex
 fn vertex_bed_light_strip(
     @builtin(vertex_index) vertex_index: u32,
@@ -349,7 +395,7 @@ fn vertex_bed_light_strip(
 ) -> BedLightVertex {
     let rows = bed_light_band_rows();
     let row = rows * bed_light_bands[instance / rows] + instance % rows;
-    let reference_m = bed_light_reference_m(vec2<u32>(vertex_index / 2u, row + (vertex_index & 1u)));
+    let reference_m = bed_light_reference_m(vec2<u32>(vertex_index / 2u, row + ((vertex_index ^ row) & 1u)));
     let beam = bed_light_beam(reference_m);
     return BedLightVertex(
         vec4<f32>(2.0 * beam.landing_m / bed_light_map_extent_m(), 0.0, 1.0),
