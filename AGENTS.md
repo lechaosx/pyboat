@@ -23,6 +23,9 @@ edit any of the three pages or rely on its exact wording.
   chosen, if the world, physics, messages and other players' shader programs stay
   the same. Anything else waits on a short branch. A trial ends as part of the
   game or is deleted with its code.
+- The [benchmark page](web/src/bench/main.ts) is a maintained product. Whatever
+  you change in what the game draws, simulates, loads or offers, make the page
+  measure it in the same change.
 - Node stays on the latest LTS line, in `package.json`, `flake.nix` and
   `.github/workflows/frontend.yml` alike.
 
