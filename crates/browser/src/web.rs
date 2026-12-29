@@ -52,9 +52,13 @@ use crate::{
 };
 
 #[wasm_bindgen(inline_js = "
+let opening;
 export function hasDatagrams() { return 'datagrams' in WebTransport.prototype; }
 export async function openTransport(url, certificateHash, datagramsWaiting) {
-    const transport = new WebTransport(url, {
+    // One that has been given up could still get through and take the player's
+    // boat from the next.
+    opening?.close();
+    const transport = opening = new WebTransport(url, {
         allowPooling: false,
         requireUnreliable: true,
         ...certificateHash && { serverCertificateHashes: [{ algorithm: 'sha-256', value: certificateHash }] },
@@ -64,6 +68,7 @@ export async function openTransport(url, certificateHash, datagramsWaiting) {
         incomingMaxBufferedDatagrams: datagramsWaiting, incomingHighWaterMark: datagramsWaiting,
     });
     await transport.ready;
+    if (opening === transport) opening = undefined;
     return transport;
 }
 ")]
@@ -283,8 +288,9 @@ const MAXIMUM_WAITING_DATAGRAMS: u32 = 64;
 /// it spends drawing. The server sends something every tick, so silence means a
 /// connection that carries nothing, such as that of a phone which has left a
 /// network, or Safari's if it takes no more from streams (`protocol::LANES`). A
-/// change of cells should interrupt it for a shorter time.
-const MAXIMUM_SILENCE_SECONDS: f64 = 5.0;
+/// change of cells should interrupt it for a shorter time, after which snapshots
+/// go on at once, while a new connection repeats its lost packets later and later.
+const MAXIMUM_SILENCE_SECONDS: f64 = 3.0;
 
 #[cfg(feature = "playground")]
 #[wasm_bindgen]
@@ -3359,6 +3365,9 @@ fn continue_surf(
 #[wasm_bindgen]
 pub struct BrowserGame {
     client: Rc<RefCell<MultiplayerClient>>,
+    /// The world as the lost connection left it, drawn until the next one that
+    /// looks for the player's boat shows it.
+    last_seen: Option<Rc<RefCell<MultiplayerClient>>>,
     pending_snapshot: Rc<RefCell<Option<ServerMessage>>>,
     connection_status: Rc<Cell<ConnectionStatus>>,
     transport: Rc<RefCell<Option<Session>>>,
@@ -3531,6 +3540,7 @@ impl BrowserGame {
 
         Ok(Self {
             client,
+            last_seen: None,
             pending_snapshot,
             connection_status,
             transport,
@@ -3632,7 +3642,7 @@ impl BrowserGame {
         }
         let nobody_sails = match &self.salvage {
             Some(salvage) => salvage.run().over(),
-            None => self.client.borrow().player_id().is_none(),
+            None => self.shown_client().borrow().player_id().is_none(),
         };
         if let Some(luck) = self.salvage_wanted {
             if !self.run_salvage_ahead() {
@@ -3651,7 +3661,8 @@ impl BrowserGame {
         // The hull forces and the picture need the map, so no snapshot is
         // accepted, predicted from or drawn without it: the page is still
         // loading, and starts from the newest snapshot.
-        if !self.open_water_is_ready() {
+        let accepts_snapshots = self.open_water_is_ready();
+        if !accepts_snapshots && self.last_seen.is_none() {
             return Ok(());
         }
         if self.salvage.is_some() {
@@ -3660,7 +3671,10 @@ impl BrowserGame {
         if self.connection_status.get() == ConnectionStatus::Open {
             // A page that was hidden comes back with one long frame.
             self.silent_seconds = match *self.pending_snapshot.borrow() {
-                Some(_) => 0.0,
+                Some(_) => {
+                    self.last_heard_ms = js_sys::Date::now();
+                    0.0
+                }
                 None => self.silent_seconds + elapsed_seconds.min(1.0),
             };
             if self.silent_seconds > MAXIMUM_SILENCE_SECONDS {
@@ -3679,14 +3693,19 @@ impl BrowserGame {
             // meanwhile. Without a boat there is nothing to replay, and the
             // clock runs from the snapshot's arrival.
             if client.is_ready()
+                && accepts_snapshots
                 && (frame_permit.is_some() || client.player_id().is_none())
                 && let Some(snapshot) = self.pending_snapshot.borrow_mut().take()
             {
                 client.accept(snapshot);
-                self.last_heard_ms = js_sys::Date::now();
+                self.last_seen = None;
             }
         }
-        let client = self.client.borrow();
+        if let Some(last_seen) = &self.last_seen {
+            last_seen.borrow_mut().take_inputs(elapsed_seconds);
+        }
+        let shown_client = Rc::clone(self.shown_client());
+        let client = shown_client.borrow();
         let boat_id = client.player_id().map(str::to_owned);
         if boat_id != self.camera_boat_id {
             if boat_id.is_some() {
@@ -3742,7 +3761,7 @@ impl BrowserGame {
         let Some(frame_permit) = frame_permit else {
             return Ok(());
         };
-        let client = self.client.borrow();
+        let client = shown_client.borrow();
         // Without a world the last picture stays, as while reconnecting.
         if client.tick().is_none() {
             return Ok(());
@@ -3901,13 +3920,15 @@ impl BrowserGame {
         playback_epoch: u32,
         salvage_waits: bool,
     ) -> Vec<f32> {
+        let shown_client = Rc::clone(self.shown_client());
         let sampler = &mut self.sound_sampler;
         let mut scene = if let Some(salvage) = &self.salvage {
             salvage.sound_scene(sampler, now_seconds, playback_epoch)
         } else {
             let spectator_m = self.camera_m.unwrap_or(Vector::ZERO);
-            let client = self.client.borrow();
-            client.sound_scene(sampler, spectator_m, now_seconds, playback_epoch)
+            shown_client
+                .borrow()
+                .sound_scene(sampler, spectator_m, now_seconds, playback_epoch)
         };
         if !scene.is_empty() && !salvage_waits {
             // From the view's centre: the listener's place except while the
@@ -3971,11 +3992,33 @@ impl BrowserGame {
     }
 
     pub fn reconnect(&mut self) -> Result<(), JsValue> {
-        self.shutdown();
         self.salvage = None;
         self.salvage_wanted = None;
         self.renderer.set_flotsam(Vec::new());
         self.reference_view_height_m = DEFAULT_VIEW_HEIGHT_M;
+        self.last_seen = None;
+        self.open_water_build = None;
+        self.world_presented = false;
+        self.camera_m = None;
+        self.camera_boat_id = None;
+        self.spawn_camera = None;
+        self.connect()
+    }
+
+    /// Connects again for the player's boat, over the world as it was last seen.
+    pub fn seek_boat(&mut self) -> Result<(), JsValue> {
+        self.last_seen
+            .get_or_insert_with(|| Rc::clone(&self.client));
+        self.connect()
+    }
+
+    /// The next connection asks for the boat under `key` instead.
+    pub fn forget_boat(&mut self, key: String) {
+        self.boat_key = key;
+    }
+
+    fn connect(&mut self) -> Result<(), JsValue> {
+        self.shutdown();
         self.client = Rc::new(RefCell::new(MultiplayerClient::new()));
         self.pending_snapshot = Rc::new(RefCell::new(None));
         self.connection_status = Rc::new(Cell::new(ConnectionStatus::Connecting));
@@ -3984,11 +4027,6 @@ impl BrowserGame {
         self.silent_seconds = 0.0;
         self.joining_seconds = None;
         self.leaving = false;
-        self.open_water_build = None;
-        self.world_presented = false;
-        self.camera_m = None;
-        self.camera_boat_id = None;
-        self.spawn_camera = None;
         connect_webtransport(
             &self.boat_key,
             Rc::clone(&self.client),
@@ -3999,8 +4037,12 @@ impl BrowserGame {
         )
     }
 
+    fn shown_client(&self) -> &Rc<RefCell<MultiplayerClient>> {
+        self.last_seen.as_ref().unwrap_or(&self.client)
+    }
+
     pub fn players(&self) -> js_sys::Array {
-        let client = self.client.borrow();
+        let client = self.shown_client().borrow();
         client
             .players()
             .iter()
@@ -4037,7 +4079,9 @@ impl BrowserGame {
             ConnectionStatus::Restarting => "restarting",
             ConnectionStatus::Rejected => "rejected",
             ConnectionStatus::Lost => "lost",
-            ConnectionStatus::Open if !self.world_presented => "loading",
+            ConnectionStatus::Open if !self.world_presented || self.last_seen.is_some() => {
+                "loading"
+            }
             ConnectionStatus::Open if self.joining_seconds.is_some() => "joining",
             ConnectionStatus::Open if self.leaving => "leaving",
             ConnectionStatus::Open => match self.client.borrow().health() {
@@ -4135,7 +4179,11 @@ impl BrowserGame {
     pub fn rudder_angle_rad(&self) -> f64 {
         match &self.salvage {
             Some(salvage) => salvage.rudder_angle_rad(),
-            None => self.client.borrow().rudder_angle_rad().unwrap_or(0.0),
+            None => self
+                .shown_client()
+                .borrow()
+                .rudder_angle_rad()
+                .unwrap_or(0.0),
         }
     }
 }

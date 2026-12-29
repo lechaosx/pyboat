@@ -382,6 +382,11 @@ const MAXIMUM_FRAME_SECONDS: f64 = 0.25;
 /// follow the snapshots' uneven arrival, so it has to hold the round trip and
 /// the unevenness of a slow connection.
 const MAXIMUM_REPLAY_COMMANDS: usize = 30;
+/// Has to agree with the server's `ORDER_LAPSE_TICKS`, after which a silent
+/// player's order lapses, so that a boat drawn without news drifts as its
+/// original does. Compromise: when only the way from the server is cut, the
+/// original still obeys, and the drawn boat jumps to it once news return.
+const ORDER_LAPSE_SECONDS: f64 = 1.0;
 const MAXIMUM_PREDICTION_SECONDS: f64 = MAXIMUM_REPLAY_COMMANDS as f64 * TICK_SECONDS;
 const CORRECTION_SECONDS: f64 = 0.1;
 const WINDSOCK_FULL_EXTENSION_SPEED_M_S: f32 = 7.716_666_7;
@@ -677,6 +682,7 @@ pub struct MultiplayerClient {
     /// The watched boat the server was last told, none to begin with.
     sent_spectator_target: Option<String>,
     time_seconds: f64,
+    snapshot_at_seconds: f64,
     prediction: SharedSimulation,
     predicted_boats: HashMap<String, PredictedBoat>,
     foundering_wrecks: Vec<FounderingWreck>,
@@ -723,6 +729,7 @@ impl MultiplayerClient {
             next_viewport_sequence: 1,
             sent_spectator_target: None,
             time_seconds: 0.0,
+            snapshot_at_seconds: 0.0,
             prediction: SharedSimulation::new(),
             predicted_boats: HashMap::new(),
             foundering_wrecks: Vec::new(),
@@ -797,6 +804,7 @@ impl MultiplayerClient {
                 }
                 self.impacts = impacts;
                 self.tick = Some(tick);
+                self.snapshot_at_seconds = self.time_seconds;
                 self.rebuild_prediction(&visible_player_ids);
                 self.start_correction(previous_motion, &visible_player_ids);
             }
@@ -864,19 +872,6 @@ impl MultiplayerClient {
     pub fn disconnect(&mut self) {
         self.session_state = ClientSessionState::Disconnected;
         self.input_history.clear();
-        let player_id = self.player_id.as_ref();
-        for (boat_id, boat) in &mut self.boats {
-            if Some(boat_id) == player_id {
-                continue;
-            }
-            boat.snapshot.health = 0.0;
-            boat.snapshot.wreck = true;
-        }
-        for (boat_id, boat) in &mut self.predicted_boats {
-            if Some(boat_id) != player_id {
-                boat.wreck = true;
-            }
-        }
     }
 
     pub fn tick(&self) -> Option<u64> {
@@ -1170,6 +1165,7 @@ impl MultiplayerClient {
             return;
         };
         local.intent = local_intent;
+        let orders_lapsed = self.time_seconds - self.snapshot_at_seconds >= ORDER_LAPSE_SECONDS;
 
         let mut environments = vec![Environment::default(); self.predicted_boats.len()];
         let mut targets = vec![None; self.predicted_boats.len()];
@@ -1188,7 +1184,11 @@ impl MultiplayerClient {
                     dinghy_parameters(),
                     motion,
                     environment,
-                    boat.intent,
+                    if orders_lapsed {
+                        MotionIntent::default()
+                    } else {
+                        boat.intent
+                    },
                 ));
             }
         }
@@ -1750,13 +1750,15 @@ mod tests {
                     )
                 })
                 .collect::<Vec<_>>();
-            let targets = sailor_targets(
-                dinghy_parameters(),
-                reference.motion(0),
-                environments[0],
-                intent,
-            );
-            reference.advance_controlled_with_environments(&environments, &[Some(targets), None]);
+            let targets = [0, 1].map(|index| {
+                Some(sailor_targets(
+                    dinghy_parameters(),
+                    reference.motion(index),
+                    environments[index],
+                    intent,
+                ))
+            });
+            reference.advance_controlled_with_environments(&environments, &targets);
             assert_eq!(
                 client.predicted_motion("player-0").unwrap(),
                 reference.motion(0)

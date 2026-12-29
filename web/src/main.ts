@@ -48,6 +48,7 @@ const watchNext = document.querySelector<HTMLButtonElement>("#watch-next")!;
 const captains = document.querySelector<HTMLElement>("#captains")!;
 const errorDetails = document.querySelector<HTMLDetailsElement>("#error-details")!;
 const errorMessage = document.querySelector<HTMLElement>("#error-message")!;
+const lostMessage = document.querySelector<HTMLElement>("#lost")!;
 const steeringHint = document.querySelector<HTMLElement>("#steering-hint")!;
 const scale = document.querySelector<HTMLElement>("#scale")!;
 const scaleLabel = document.querySelector<HTMLElement>("#scale-label")!;
@@ -277,7 +278,7 @@ if ("pressed" in joinForm.dataset && document.hasFocus()) pressEarly();
 else if (matchMedia("(pointer: fine)").matches) joinButton.focus();
 function showFailure(title: string, message: string, detail: unknown, action = "Reload", act = (): void => location.reload()): void {
   showPanel("home");
-  for (const element of [course, captain, leaveButton, salvageOffer, copyLinkButton, watch, runBar, traderMark, actions, steeringHint]) element.hidden = true;
+  for (const element of [course, captain, leaveButton, salvageOffer, copyLinkButton, watch, runBar, traderMark, actions, lostMessage, steeringHint]) element.hidden = true;
   welcomeTitle.textContent = title; status.textContent = message;
   errorMessage.textContent = String(detail); errorDetails.hidden = false;
   sailWhenReady = false; joinButton.classList.remove("waiting");
@@ -389,17 +390,20 @@ async function downloadEngine(): Promise<void> {
   sailCourse(.84, 40_000, true);
   course.ariaValueNow = null;
 }
+const newBoatKey = (): string => crypto.randomUUID().replaceAll("-", "");
+let keepsBoatKey = false;
 /**
  * The secret by which the server knows whose boat it keeps after a connection
  * ends. It is stored, so a page that is reloaded, or closed and opened again,
  * returns to its boat. A second page beside it is a player of its own.
  */
 function boatKey(): Promise<string> {
-  const newKey = crypto.randomUUID().replaceAll("-", "");
+  const newKey = newBoatKey();
   return new Promise(resolve => {
     const locked = async (): Promise<void> => navigator.locks.request("boat", { ifAvailable: true }, lock => {
       if (!lock) { resolve(newKey); return; }
       let key = newKey;
+      keepsBoatKey = true;
       try {
         key = localStorage.getItem("boat-key") ?? newKey;
         localStorage.setItem("boat-key", key);
@@ -426,7 +430,8 @@ try {
   let shownPixelRatio = 0;
   let currentState = "";
   atSea = () => currentState === "joining" || playing() || currentState === "salvaged";
-  const playing = (): boolean => currentState === "playing" || currentState === "salvaging";
+  const aboard = (state = currentState): boolean => state === "playing" || state === "returning";
+  const playing = (): boolean => aboard() || currentState === "salvaging";
   let renderingStopped = false;
   let pageEnded = false;
   let nextRosterMs = 0;
@@ -447,6 +452,14 @@ try {
   let retryAtMs = 0;
   let lostBoat = false;
   let matchEnded = false;
+  // The server keeps a boat for 30 s after it notices the loss, so for at least
+  // as long after the last news.
+  const boatKeptMs = 30_000;
+  let newsMs = 0;
+  /** When the page last came back from sleep, in which it could hear nothing. */
+  let wokenMs = 0;
+  let soughtAtMs = -Infinity;
+  let gaveUpBoat = false;
 
   function endSession(): void {
     if (pageEnded) return;
@@ -508,8 +521,41 @@ try {
     savedGraphics = new URLSearchParams(); applyGraphics();
   });
 
+  /** From now on nothing brings the player back to the boat they had. */
+  function giveUpBoat(): void {
+    const key = newBoatKey();
+    if (keepsBoatKey) try { localStorage.setItem("boat-key", key); } catch { /* The next visit has a new key then as well. */ }
+    gaveUpBoat = true;
+    lostMessage.hidden = true;
+    game.forget_boat(key);
+    game.reconnect();
+  }
+  /**
+   * The engine's state, or `returning` once the player's boat has been silent for
+   * a second, until it is back or given up.
+   */
+  function sessionState(): string {
+    const state = game.session_state();
+    if (state === "playing") newsMs = game.last_heard_ms();
+    else if (!aboard() || gaveUpBoat || !["lost", "unreachable", "connecting", "loading"].includes(state)) { lostMessage.hidden = true; return state; }
+    const nowMs = Date.now(), leftMs = Math.max(newsMs + boatKeptMs, wokenMs + 10_000) - nowMs;
+    // A server that has just answered may be about to show the boat.
+    if (state !== "playing" && leftMs <= (state === "loading" ? -4000 : 0)) { giveUpBoat(); return "lost"; }
+    lostMessage.hidden = nowMs - Math.max(newsMs, wokenMs) < 1000;
+    const seconds = leftMs > 0 ? String(Math.ceil(leftMs / 1000)) : "", count = lostMessage.querySelector("b")!;
+    if (count.textContent !== seconds) count.textContent = seconds;
+    return state === "playing" && lostMessage.hidden ? state : "returning";
+  }
+  function seekBoat(timeMs: number): void {
+    const state = game.session_state();
+    // A handshake that lost its packets waits ever longer before it repeats them.
+    if (state === "playing" || state === "loading" || timeMs - soughtAtMs < (state === "connecting" ? 4000 : 1000)) return;
+    soughtAtMs = timeMs;
+    game.seek_boat();
+  }
+  window.addEventListener("online", () => { soughtAtMs = -Infinity; });
   function updateSession(): void {
-    const next = game.session_state();
+    const next = sessionState();
     if (next === currentState) return;
     const previous = currentState, previousTrouble = trouble;
     const typing = document.activeElement === nickname;
@@ -524,8 +570,8 @@ try {
       // A trouble that lasts, such as a full match, is worth fewer requests.
       retryAtMs = nowMs + (nowMs - troubleSinceMs < 180_000 ? 5000 : 30_000);
       // A connection that had long fallen silent is replaced at once.
-      if (!previousTrouble && currentState === "lost") retryAtMs -= Date.now() - game.last_heard_ms();
-      if (!previousTrouble) { lostBoat = previous === "playing"; matchEnded = false; }
+      if (!previousTrouble && currentState === "lost" && !gaveUpBoat) retryAtMs -= Date.now() - game.last_heard_ms();
+      if (!previousTrouble) { lostBoat = aboard(previous); matchEnded = false; }
       if (currentState === "restarting") matchEnded = true;
       if (trouble !== "full") takeBackPress();
       // A server that stopped for an update needs the page published with it.
@@ -536,7 +582,8 @@ try {
       canvas.classList.add("shown");
     }
     canvas.classList.toggle("still", trouble !== undefined);
-    if (currentState === "playing") lostBoat = false;
+    if (currentState === "playing") lostBoat = gaveUpBoat = false;
+    else if (currentState === "returning") { lostBoat = true; matchEnded = false; }
     // A page that returns to its boat, or that was pressed while a run loaded,
     // can still hold a press.
     if (playing()) takeBackPress();
@@ -548,8 +595,10 @@ try {
     // After leaving the boat a reload interrupts nothing; after sinking it would
     // hide why the player is no longer sailing.
     if (currentState === "ready" && previous === "leaving") updatePage();
+    // Losing the boat and getting it back changes nothing for the player's hands.
+    if (aboard() && aboard(previous)) return;
     if (playing()) setMenu(false);
-    else if (currentState === "dead" || currentState === "salvaged" || (trouble && !previousTrouble && !typing && settings.hidden)) setMenu(true);
+    else if (currentState === "dead" || currentState === "salvaged" || (previous === "returning" && settings.hidden) || (trouble && !previousTrouble && !typing && settings.hidden)) setMenu(true);
     else {
       clearInput();
       if (currentState === "ready" && previous === "leaving" && !welcome.hidden) joinButton.focus();
@@ -564,7 +613,7 @@ try {
     const run = game.salvage_state(), salvaging = currentState === "salvaging", salvaged = currentState === "salvaged";
     runBar.hidden = actions.hidden = !salvaging;
     if (!salvaging) traderMark.hidden = true;
-    salvageOffer.hidden = run !== undefined || currentState === "playing" || currentState === "leaving";
+    salvageOffer.hidden = run !== undefined || aboard() || currentState === "leaving";
     if (run && (salvaging || salvaged)) {
       const [aboard, earned, , , , lost] = run;
       welcomeTitle.textContent = salvaging ? "Salvage run" : lost ? "Your boat went down" : "Run finished";
@@ -577,15 +626,15 @@ try {
       return;
     }
     leaveButton.textContent = "Leave boat";
-    const playing = currentState === "playing", leaving = currentState === "leaving", dead = currentState === "dead";
+    const playing = aboard(), leaving = currentState === "leaving", dead = currentState === "dead";
     const busy = leaving || currentState === "joining";
     const crowded = currentState === "crowded", full = crowded || trouble === "full";
     const [title, message] = crowded ? ["The match is full", "Every boat is taken. Watch the others, or wait for a place."] : (trouble && troubles[trouble]) || [playing ? "At the helm" : dead ? "Your boat sank" : "Under sail", playing ? "The sea doesn’t pause. Your boat drifts until you’re back." : busy || dead ? "" : currentState === "connecting" ? "Connecting…" : "Drawing the sea…"];
     welcomeTitle.textContent = title;
     // A server that hears nothing notices the loss after 30 seconds and then
     // keeps the boat for 30 more.
-    const boatWaits = trouble && lostBoat && !matchEnded && Date.now() - game.last_heard_ms() < 60_000;
-    status.textContent = full && sailWhenReady ? "You set sail as soon as there is a place for you." : boatWaits ? `${message} If that works soon, you usually get your boat back.` : message;
+    const boatWaits = trouble && lostBoat && !gaveUpBoat && !matchEnded && Date.now() - game.last_heard_ms() < 60_000;
+    status.textContent = full && sailWhenReady ? "You set sail as soon as there is a place for you." : boatWaits ? `${message} If that works soon, you usually get your boat back.` : trouble && lostBoat && gaveUpBoat && !matchEnded ? `Your boat is gone. ${message}` : message;
     errorDetails.hidden = true;
     course.hidden = trouble !== undefined;
     captain.hidden = playing || trouble !== undefined;
@@ -612,7 +661,7 @@ try {
     const key = JSON.stringify([players, currentState, selectedPlayer]);
     if (key === lastRoster) return;
     lastRoster = key;
-    const playing = currentState === "playing";
+    const playing = aboard();
     watch.hidden = !(choosing || playing) || !players.length;
     if (watch.hidden && captains.matches(":popover-open")) captains.hidePopover();
     copyLinkButton.hidden = currentState !== "ready" || players.length > 0;
@@ -676,7 +725,9 @@ try {
     try {
       clearInput();
       if (currentState === "salvaging") game.finish_salvage();
-      else if (game.salvage_state()) game.reconnect(); else game.leave_boat();
+      else if (game.salvage_state()) game.reconnect();
+      else if (currentState === "returning") { giveUpBoat(); lostBoat = false; }
+      else game.leave_boat();
       updateSession();
     } catch (error) {
       if (error instanceof WebAssembly.RuntimeError) { stopGame(error); return; }
@@ -846,6 +897,7 @@ try {
     if (pageEnded) return;
     const elapsedSeconds = (timeMs - previousTimeMs) / 1000;
     previousTimeMs = timeMs;
+    if (elapsedSeconds > 3) wokenMs = Date.now();
     // Quick frames in a row prove a display faster than 60 Hz. Slow ones prove
     // nothing, because browsers call less often while the graphics chip is busy.
     if (quickFrames < 30) {
@@ -868,11 +920,12 @@ try {
       game.frame(elapsedSeconds, salvageWaits);
       updateSession();
       if (currentState === "salvaging") showRun(game.salvage_state()!);
+      if (currentState === "returning") seekBoat(timeMs);
       if (currentState in troubles && timeMs >= retryAtMs) reconnect();
       // Only before anyone sails, so the picture never changes under a player.
       sailed ||= atSea();
       if (!sailed && game.raise_default_quality(savedGraphics.toString(), graphicsOverrides.toString())) updateGraphicsForm();
-      const connected = ["ready", "crowded", "playing", "dead", "joining", "leaving", "salvaging", "salvaged"].includes(currentState);
+      const connected = ["ready", "crowded", "playing", "returning", "dead", "joining", "leaving", "salvaging", "salvaged"].includes(currentState);
       if (sailWhenReady && document.hasFocus() && (currentState === "ready" || currentState === "dead") && !editingName()) submit();
       audio.setActive(connected);
       if (audio.due(timeMs)) audio.update(game.sound_scene(timeMs / 1000, audio.playbackEpoch, salvageWaits));

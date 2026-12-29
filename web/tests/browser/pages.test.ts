@@ -148,9 +148,11 @@ describe("the built pages", { concurrency: true }, () => {
         assert.equal(await title.textContent(), "At the helm");
 
         await page.evaluate(() => window.silenceConnection());
-        await title.and(page.getByText("Connection lost")).waitFor({ state: "attached", timeout: 60_000 });
+        const message = page.locator("#lost");
+        await message.waitFor({ timeout: 60_000 });
         await page.waitForFunction(() => window.refusalNoticed);
-        await title.and(page.getByText("At the helm")).waitFor({ state: "attached" });
+        await message.waitFor({ state: "hidden" });
+        assert.equal(await title.textContent(), "At the helm");
 
         await page.locator("#game.shown").waitFor();
         // Only the simple trial ignores the chosen resolution.

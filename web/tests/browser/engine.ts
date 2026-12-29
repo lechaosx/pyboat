@@ -4,7 +4,8 @@ export class BrowserGame {
   state = "connecting";
   roster: [string, string][] = [];
   calls: string[] = [];
-  heardMs = Date.now();
+  /** When the last news came, for a test that lets them stop. */
+  heardMs?: number;
   /** Called when the page asks who is at sea, which it does with every new state. */
   seen = (): void => {};
 
@@ -21,7 +22,9 @@ export class BrowserGame {
   join(name: string) { this.calls.push(`join ${name}`); this.state = "joining"; }
   leave_boat() { this.calls.push("leave"); this.state = "leaving"; }
   reconnect() { this.calls.push("reconnect"); delete this.run; this.state = "connecting"; }
-  last_heard_ms() { return this.heardMs; }
+  seek_boat() { this.calls.push("seek boat"); this.state = "connecting"; }
+  forget_boat(key: string) { this.calls.push(`forget boat ${key}`); }
+  last_heard_ms() { return this.heardMs ?? Date.now(); }
   supports_leaving_boat() { return true; }
   /** The kilos aboard, the shares that they and the water take, and whether the hold is full, the boat lost and aground. */
   run?: number[];

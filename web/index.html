@@ -68,6 +68,8 @@
         <button id="throw" type="button" tabindex="-1"><kbd></kbd>Throw out</button>
         <button id="row" type="button" tabindex="-1"><kbd></kbd><span>Row</span></button>
       </div>
+      <!-- Screen readers hear the message once, without the seconds. -->
+      <div id="lost" class="lost" role="status" hidden>Connection lost. Getting back to your boat… <b aria-hidden="true"></b></div>
       <div id="steering-hint" class="steering-hint" role="status" hidden>
         <div data-input="keys"><span class="caps" aria-hidden="true"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span><span>Steer with W, A, S and D, or hold the mouse button and drag where you want to go.</span></div>
         <div data-input="touch"><svg viewBox="0 0 58 58" fill="none" stroke="currentColor" aria-hidden="true"><circle cx="24" cy="34" r="20" stroke-dasharray="4 4" opacity=".7" /><path d="M24 34 42 16" stroke-width="2" /><circle cx="43" cy="15" r="8" fill="#d5b47b" stroke="none" /></svg><span>Touch the sea and drag where you want to go.</span></div>

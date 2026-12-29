@@ -150,7 +150,7 @@ fn multiplayer_client_sends_viewport_only_when_connected_and_changed() {
 }
 
 #[test]
-fn multiplayer_client_keeps_cruising_and_marks_remote_boats_dead_after_disconnect() {
+fn after_a_disconnect_boats_sail_on_for_a_second_and_then_drift() {
     let mut client = MultiplayerClient::new();
     client.accept(ServerMessage::Welcome {
         player_id: "player-1".to_owned(),
@@ -182,10 +182,14 @@ fn multiplayer_client_keeps_cruising_and_marks_remote_boats_dead_after_disconnec
     assert!(client.take_inputs(0.25).is_empty());
     assert!(client.camera_m().unwrap().x > connected_position_m.x);
     assert_eq!(client.player_id(), Some("player-1"));
-    assert!(!client.boat("player-1").unwrap().snapshot.wreck);
-    assert_eq!(client.boat("player-2").unwrap().snapshot.health, 0.0);
-    assert!(client.boat("player-2").unwrap().snapshot.wreck);
-    assert!(client.scenes()[1].wreck);
+    assert!(client.scenes().iter().all(|boat| !boat.wreck));
+    let steered_rad = client.rudder_angle_rad().unwrap().abs();
+    assert!(steered_rad > 0.05, "steered {steered_rad}");
+    for _ in 0..12 {
+        client.take_inputs(0.25);
+    }
+    let adrift_rad = client.rudder_angle_rad().unwrap().abs();
+    assert!(adrift_rad < 0.5 * steered_rad, "{steered_rad} {adrift_rad}");
 }
 
 #[test]
