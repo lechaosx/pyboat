@@ -157,6 +157,9 @@ proved to be fun.
 - **Rules** for progression, matchmaking, classes, weapons and actions.
 - **Combat:** health, impact thresholds and damage by part of the hull, after
   playtesting.
+- **Balance between the two pictures:** boats and wrecks stand out about twice as
+  much in the simple one, which is fine for now. Weigh it once people play
+  against each other.
 - **Grounding:** getting free, damage from rocks, draft, spawn clearance and
   friction.
 - **Reefs by ship size:** the draft of large ships and which passages they can

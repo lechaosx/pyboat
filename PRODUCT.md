@@ -76,5 +76,8 @@ and leaves the way there open. Not all of it is built;
   the same amount of sea, and the same things stay hidden. Graphics settings
   never change physics or gameplay.
 - Graphics range from easy on a phone's battery to the best a desktop can do.
+- There are two pictures. The realistic one follows "The look". The simple one,
+  for weak phones and whoever prefers it, draws only what matters for play as
+  plain, readable shapes.
 - The goal is 60 FPS in full HD at the best settings on an ordinary modern PC,
   and phones that do not overheat. Every cost has to be worth what it gives.
