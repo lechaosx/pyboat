@@ -3387,6 +3387,8 @@ pub struct BrowserGame {
     sound_sampler: crate::sound::SoundSampler,
     boat_key: String,
     last_heard_ms: f64,
+    /// The newest snapshot's. One that waits for the graphics is news only once.
+    heard_tick: Option<u64>,
     /// None until a frame has found the connection open, which it may have been for
     /// only a part of that frame's time.
     silent_seconds: Option<f64>,
@@ -3559,6 +3561,7 @@ impl BrowserGame {
             sound_sampler: crate::sound::SoundSampler::default(),
             boat_key,
             last_heard_ms: 0.0,
+            heard_tick: None,
             silent_seconds: None,
             salvage: None,
             salvage_ahead: None,
@@ -3641,7 +3644,12 @@ impl BrowserGame {
             return self.salvage_frame(elapsed_seconds, salvage_waits);
         }
         if self.connection_status.get() == ConnectionStatus::Open {
-            let silent_seconds = if self.pending_snapshot.borrow().is_some() {
+            let waiting_tick = match *self.pending_snapshot.borrow() {
+                Some(ServerMessage::Snapshot { tick, .. }) => Some(tick),
+                _ => None,
+            };
+            let silent_seconds = if waiting_tick.is_some() && waiting_tick != self.heard_tick {
+                self.heard_tick = waiting_tick;
                 self.last_heard_ms = js_sys::Date::now();
                 0.0
             } else {
@@ -4086,6 +4094,7 @@ impl BrowserGame {
         self.connection_status = Rc::new(Cell::new(ConnectionStatus::Connecting));
         self.transport = Rc::new(RefCell::new(None));
         self.outbox = Rc::default();
+        self.heard_tick = None;
         self.silent_seconds = None;
         self.joining_seconds = None;
         self.leaving = false;

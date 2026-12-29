@@ -87,6 +87,14 @@ async function openPage(path: string, ready: (page: Page) => Promise<void>, { da
         };
       };
     });
+    // Between the two calls the graphics never report a finished picture, so
+    // that the page may draw no more.
+    await page.addInitScript(() => {
+      const { onSubmittedWorkDone } = GPUQueue.prototype;
+      const { promise, resolve } = Promise.withResolvers<undefined>();
+      window.holdGraphics = () => { GPUQueue.prototype.onSubmittedWorkDone = () => promise; };
+      window.releaseGraphics = () => { Object.assign(GPUQueue.prototype, { onSubmittedWorkDone }); resolve(undefined); };
+    });
     // The page gives a lost boat up after 30 s, and software can take that long
     // for two pictures. So the page's clock stops 1.5 s after each picture until
     // the next: enough for the page to act at every picture, however late.
@@ -141,6 +149,25 @@ async function openPage(path: string, ready: (page: Page) => Promise<void>, { da
   }
 }
 
+/**
+ * Whether the page tells of a lost connection within that time of its clock.
+ * Watched from within the page: it can be over before a busy machine asks.
+ */
+async function tellsOfLoss(page: Page, withinMs: number, cause: "holdGraphics" | "silenceConnection"): Promise<boolean> {
+  await page.evaluate(([withinMs, cause]) => {
+    window[cause]();
+    window.told = undefined;
+    const message = document.querySelector<HTMLElement>("#lost")!, sinceMs = Date.now();
+    const watch = () => {
+      if (!message.hidden) window.told = "yes";
+      else if (Date.now() - sinceMs > withinMs) window.told = "no";
+      else requestAnimationFrame(watch);
+    };
+    watch();
+  }, [withinMs, cause] as const);
+  return await (await page.waitForFunction(() => window.told)).jsonValue() === "yes";
+}
+
 describe("the built pages", { concurrency: true }, () => {
   for (const [variant, picture, resolution, device] of [
     ["", "&picture=realistic", 0.5, {}],
@@ -148,6 +175,7 @@ describe("the built pages", { concurrency: true }, () => {
     [" on a slow phone", "", 1, { phone: true }],
     // Only the realistic picture asks whether its memory fits.
     [" where the realistic picture can't start", "&picture=realistic", 1, { outOfMemory: true }],
+    [" while the graphics hold the page up", "&picture=simple", 1, { held: true }],
     // As reported of Safari on iOS 26.6 (WebKit bug 322201).
     [" without datagrams", "&picture=realistic", 0.5, { datagrams: false }],
     // Only WebGPU's compatibility mode, over OpenGL ES 3.1.
@@ -176,19 +204,10 @@ describe("the built pages", { concurrency: true }, () => {
         await title.and(page.getByText("Under sail")).waitFor({ state: "detached" });
         assert.equal(await title.textContent(), "At the helm");
 
-        // Watched from within the page: it can be over before a busy machine asks.
-        await page.evaluate(() => {
-          window.silenceConnection();
-          const message = document.querySelector<HTMLElement>("#lost")!, sinceMs = Date.now();
-          const watch = () => {
-            if (!message.hidden) window.silenceTold = "in time";
-            else if (Date.now() - sinceMs > 5000) window.silenceTold = "too late";
-            else requestAnimationFrame(watch);
-          };
-          watch();
-        });
-        assert.equal(await (await page.waitForFunction(() => window.silenceTold)).jsonValue(), "in time");
+        if ("held" in device) assert.ok(!await tellsOfLoss(page, 4000, "holdGraphics"), "a connection that works is kept");
+        assert.ok(await tellsOfLoss(page, 5000, "silenceConnection"));
         await page.waitForFunction(() => window.refusalNoticed);
+        await page.evaluate(() => window.releaseGraphics());
         await page.locator("#lost").waitFor({ state: "hidden" });
         assert.equal(await title.textContent(), "At the helm");
 

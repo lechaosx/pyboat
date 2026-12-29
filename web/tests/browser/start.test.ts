@@ -525,6 +525,24 @@ test("a page behind another tab still looks for the boat before it gives it up",
   assert.ok((await calls(page)).every((call) => call === "seek boat"));
 });
 
+test("a device that sets its clock back still tells of a lost connection and ends the search", async (t) => {
+  const page = await sail(t);
+  const message = page.locator("#lost");
+  const setClockBack = async () => page.clock.setSystemTime(await page.evaluate(() => Date.now() - 3_600_000));
+  await page.clock.fastForward(45_000);
+  await setClockBack();
+  await silence(page);
+  await page.clock.runFor(1500);
+  assert.ok(await message.isVisible(), "set back after waking");
+
+  await become(page, "unreachable");
+  await setClockBack();
+  await page.clock.runFor(1500);
+  assert.ok(await message.isVisible(), "set back during the loss");
+  await page.clock.runFor(30_000);
+  assert.ok(await page.getByRole("heading", { name: "Connection lost" }).isVisible());
+});
+
 test("a boat that is left while the message shows stays left", async (t) => {
   const page = await sail(t);
   await silence(page);

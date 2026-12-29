@@ -489,7 +489,8 @@ try {
   // slow graphics chip takes seconds for one, while the page hears everything.
   function noticeSleep(): void {
     const nowMs = Date.now();
-    if (nowMs - aliveMs > 3000) wokenMs = nowMs;
+    // A clock that was set back would leave the waking in the future.
+    if (nowMs - aliveMs > 3000 || nowMs < wokenMs) wokenMs = nowMs;
     aliveMs = nowMs;
   }
   setInterval(noticeSleep, 1000);
@@ -615,7 +616,10 @@ try {
     const state = game.session_state();
     if (state === "playing") newsMs = game.last_heard_ms();
     else if (!aboard() || gaveUpBoat || !["lost", "unreachable", "connecting", "loading"].includes(state)) { lostMessage.hidden = true; return state; }
-    const nowMs = Date.now(), leftMs = Math.max(newsMs + boatKeptMs, wokenMs + 10_000) - nowMs;
+    const nowMs = Date.now();
+    // As with the waking, after a clock was set back.
+    newsMs = Math.min(newsMs, nowMs);
+    const leftMs = Math.max(newsMs + boatKeptMs, wokenMs + 10_000) - nowMs;
     // A server that has just answered may be about to show the boat.
     if (state !== "playing" && leftMs <= (state === "loading" ? -4000 : 0)) { giveUpBoat(); return "lost"; }
     lostMessage.hidden = nowMs - Math.max(newsMs, wokenMs) < 1000;
