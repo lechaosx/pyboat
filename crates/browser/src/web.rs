@@ -3680,6 +3680,8 @@ impl BrowserGame {
                 crate::work_ahead_of_flight(world, flight, view_height_m, aspect);
             } else if client.player_id().is_none() {
                 crate::work_ahead_of_take_off(world, camera_m, view_height_m, aspect);
+            } else {
+                crate::work_ahead_of_boat(world, camera_m, view_height_m, aspect);
             }
         }
         let before = self.renderer.presented_frames();
@@ -3724,6 +3726,12 @@ impl BrowserGame {
             salvage.render_clock(),
             camera_m,
             [self.renderer.aspect_ratio(), self.presented_view_height_m],
+        );
+        crate::work_ahead_of_boat(
+            (salvage.run().world(), game::salvage::MATCH_SEED),
+            camera_m,
+            self.presented_view_height_m,
+            self.renderer.aspect_ratio(),
         );
         let before = self.renderer.presented_frames();
         self.renderer.set_flotsam(salvage.flotsam());

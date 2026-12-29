@@ -40,7 +40,7 @@ pub use open_water::{
     open_water_grid,
 };
 #[cfg(target_arch = "wasm32")]
-use open_water::{work_ahead_of_flight, work_ahead_of_take_off};
+use open_water::{work_ahead_of_boat, work_ahead_of_flight, work_ahead_of_take_off};
 mod salvage;
 pub use salvage::{Flotsam, SalvageRun};
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]

@@ -43,16 +43,21 @@ pub fn open_water_grid(
     )
 }
 
+/// The most a frame works out ahead of a flight, of a millisecond or two each on
+/// a desktop.
+#[cfg(any(target_arch = "wasm32", test))]
+const FLIGHT_TILES: usize = 2;
+
 /// Works out open water for views to come, a camera and a height each, so that
-/// none has to work out much at once.
+/// none has to work out much at once. A page has a single thread, so this takes
+/// its time from the frame, but not from a simulation step.
 #[cfg(any(target_arch = "wasm32", test))]
 fn work_ahead(
     (world_geometry, match_seed): (WorldGeometry, u64),
     aspect_ratio: f32,
     views: impl Iterator<Item = (Vector, f32)>,
+    most_tiles: usize,
 ) {
-    /// In a frame, of a millisecond or two each on a desktop.
-    const MOST_TILES: usize = 2;
     views
         .flat_map(|(camera_m, height_m)| {
             let view_size_m = [view_width_m(aspect_ratio, height_m), height_m];
@@ -60,7 +65,7 @@ fn work_ahead(
                 open_water_grid(world_geometry, match_seed, camera_m.to_array(), view_size_m);
             std::iter::from_fn(move || grid.work_ahead().then_some(()))
         })
-        .take(MOST_TILES)
+        .take(most_tiles)
         .for_each(drop);
 }
 
@@ -85,7 +90,7 @@ pub fn work_ahead_of_flight(
                 progress,
             )
         });
-    work_ahead(world, aspect_ratio, views);
+    work_ahead(world, aspect_ratio, views, FLIGHT_TILES);
 }
 
 /// While nobody sails: a flight can begin at any moment, and the first tenth of
@@ -100,7 +105,20 @@ pub fn work_ahead_of_take_off(
     // Views need the most tiles just before their nodes stand farther apart, which
     // four steps a doubling meet closely enough on a screen of any shape.
     let views = (0..=40).map(|step| (camera_m, view_height_m * 2.0_f32.powf(step as f32 / 4.0)));
-    work_ahead(world, aspect_ratio, views);
+    work_ahead(world, aspect_ratio, views, FLIGHT_TILES);
+}
+
+/// While the player sails, for the sea about to come into view.
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn work_ahead_of_boat(
+    world: (WorldGeometry, u64),
+    camera_m: Vector,
+    view_height_m: f32,
+    aspect_ratio: f32,
+) {
+    const AHEAD_M: f32 = 160.0;
+    let view = (camera_m, view_height_m + AHEAD_M);
+    work_ahead(world, aspect_ratio, std::iter::once(view), 1);
 }
 
 /// Columns, rows and layers: the sectors, then their means.
@@ -168,6 +186,25 @@ impl OpenWaterTexture {
 mod tests {
     use super::*;
     use crate::gameplay_view_height_m;
+
+    /// A sailing player's frame finds its open water worked out, and so does the
+    /// boat's step.
+    #[test]
+    fn a_sailing_view_finds_its_open_water_worked_out() {
+        let world = (WorldGeometry::default(), 0x5a11);
+        let camera_m = |frame: i32| Vector::new(8.0 / 60.0 * frame as f32, 2_000.0);
+        let view_size_m = [view_width_m(16.0 / 9.0, 15.0), 15.0];
+        for frame in 0..20_000 {
+            let camera_m = camera_m(frame);
+            work_ahead_of_boat(world, camera_m, 15.0, 16.0 / 9.0);
+            let grid = open_water_grid(world.0, world.1, camera_m.to_array(), view_size_m);
+            // The first view of all has nothing to come from.
+            assert!(
+                !grid.work_ahead() || frame < 10,
+                "frame {frame} lacks a tile"
+            );
+        }
+    }
 
     /// A page that had the menu open for a second works out little open water in
     /// any frame of a flight, on a wide screen and on an upright phone.

@@ -9,7 +9,7 @@ use std::{
 };
 
 use game::{
-    SAFE_COLLISION_IMPULSE_N_S, dinghy_parameters, hull_damage, match_start_m,
+    SAFE_COLLISION_IMPULSE_N_S, dinghy_parameters, hull_damage, match_start_m, open_water,
     procedural_match_environment, procedural_water_depth_m, procedural_world_environment,
     sailor_targets, start_roughness,
 };
@@ -663,6 +663,24 @@ impl GameMatch {
         }
     }
 
+    /// Works out the open water where each boat will be in a while, which a tick
+    /// that needs it would otherwise do itself. What it finds is the same.
+    fn open_water_ahead(&self) -> impl FnOnce() + use<> {
+        const AHEAD_SECONDS: f64 = 20.0;
+        let (world_geometry, match_seed) = (self.world_geometry, self.match_seed);
+        let places_m: Vec<_> = (0..self.players.len())
+            .map(|boat| {
+                let motion = self.simulation.motion(boat);
+                (motion.position_m + AHEAD_SECONDS * motion.velocity_m_s).as_vec2()
+            })
+            .collect();
+        move || {
+            for place_m in places_m {
+                open_water(world_geometry, match_seed, place_m);
+            }
+        }
+    }
+
     fn spawn_search(&self, player_number: u64) -> SpawnSearch {
         let place_m = |boat| self.simulation.motion(boat).position_m;
         let (wrecks, live_boats): (Vec<usize>, Vec<usize>) =
@@ -1264,6 +1282,10 @@ where
                     ticker.reset();
                 }
                 game_match.advance();
+                if game_match.tick.is_multiple_of(TICKS_PER_SECOND) {
+                    // Beside the match, on another processor where there is one.
+                    tokio::task::spawn_blocking(game_match.open_water_ahead());
+                }
                 let players = Arc::new(game_match.live_players());
                 let boat_free = game_match.boat_free();
                 for session in connections.values() {
