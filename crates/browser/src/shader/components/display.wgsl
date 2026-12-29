@@ -207,9 +207,8 @@ fn eye_color_response(linear_color: vec3<f32>, adaptation: EyeAdaptation) -> vec
     }
     // Bound the inverse before its asymptote: the shared intermediate uses
     // half-float range independently of output peak; direct inspection stops
-    // where the shoulder is within one float mantissa bit of its peak.
-    let raw_cap = select(TONE_MAP_SHOULDER
-        + (scene.exposure_and_output.y - TONE_MAP_SHOULDER) * 24.0 * log(2.0),
+    // where the tone curve is within one float mantissa bit of its peak.
+    let raw_cap = select(scene.exposure_and_output.y * 24.0 * log(2.0),
         65504.0, VISION_INTERMEDIATE);
     let display_luminance = daylight_inverse(min(mapped_response,
         daylight_response(raw_cap * SCENE_LUMINANCE_CD_M2)));
@@ -305,13 +304,32 @@ fn encode_display_color(linear_color: vec3<f32>) -> vec3<f32> {
     );
 }
 
-// Exposed light up to this share of diffuse white shows unchanged, so the eye
-// model's brightness holds for all but the brightest surfaces; above it an
-// exponential shoulder of matching slope approaches the output's peak. A
-// presentation choice of the display layer. Compromise: light beyond the peak
-// casts no veil of glare. The viewer's own eye scatters the light the display
-// shows, and the rest would leave no visible veil even for Sun glint on
-// near-calm water under a clear, high Sun.
+// Luminance of a 20% grey on a screen whose white has the 203 cd/m² of
+// ITU-R BT.2408.
+const SCREEN_GREY_CD_M2: f32 = 0.2 * 203.0;
+
+// How much brighter the picture is drawn by day. CIECAM16 (CIE 248:2022)
+// multiplies its brightness and colourfulness by the fourth root of F_L, which
+// by day grows with the cube root of the light, so daylight looks this much
+// brighter than the same shades on a screen: 1.54 under a zenith Sun, 1.32 at
+// 0.16 of its light, as under thick cloud, and 1 from 640 lux down, about
+// sunset, where the scene is as dim as the screen. Compromise: as bright as the
+// model has it would take several times more luminance, which leaves a screen no
+// room for the shades of white things.
+fn daylight_gain(adaptation: EyeAdaptation) -> f32 {
+    return pow(max(adaptation.state.y / SCREEN_GREY_CD_M2, 1.0), 1.0 / 12.0);
+}
+
+// Light drawn up to this share of diffuse white keeps the eye model's
+// proportions; above it an exponential shoulder of matching slope approaches
+// the output's peak. A presentation choice of the display layer. The shoulder
+// begins lower by the daylight gain, so that on a screen that ends at white the
+// gain leaves white as it is; on an HDR screen white in full sun shows up to
+// 1.4 times as bright. Compromise: on a screen that ends at white, the gain
+// moves shades between light grey and white closer together. Compromise: light
+// beyond the peak casts no veil of glare. The viewer's own eye scatters the
+// light the display shows, and the rest would leave no visible veil even for
+// Sun glint on near-calm water under a clear, high Sun.
 const TONE_MAP_SHOULDER: f32 = 0.8;
 
 fn tone_map_scene_color(scene_color: vec3<f32>, adaptation: EyeAdaptation, css_position_px: vec2<f32>) -> vec3<f32> {
@@ -322,7 +340,7 @@ fn tone_map_scene_color(scene_color: vec3<f32>, adaptation: EyeAdaptation, css_p
         adapted_view_color(scene_color, adaptation, css_position_px, scene.exposure_and_output.w),
         vec3<f32>(0.0),
     );
-    return tone_map_exposed_color(exposed);
+    return tone_map_exposed_color(exposed, adaptation);
 }
 
 fn vision_auxiliary(scene_color: vec3<f32>, alpha: f32) -> vec4<f32> {
@@ -332,14 +350,15 @@ fn vision_auxiliary(scene_color: vec3<f32>, alpha: f32) -> vec4<f32> {
     return vec4<f32>(low, high, 0.0, alpha);
 }
 
-fn tone_map_exposed_color(exposed: vec3<f32>) -> vec3<f32> {
-    let maximum = max(exposed.r, max(exposed.g, exposed.b));
-    if maximum <= TONE_MAP_SHOULDER {
-        return exposed;
+fn tone_map_exposed_color(exposed: vec3<f32>, adaptation: EyeAdaptation) -> vec3<f32> {
+    let gain = daylight_gain(adaptation);
+    let shoulder = TONE_MAP_SHOULDER / gain;
+    let maximum = gain * max(exposed.r, max(exposed.g, exposed.b));
+    if maximum <= shoulder {
+        return gain * exposed;
     }
-    let range = scene.exposure_and_output.y - TONE_MAP_SHOULDER;
-    let compressed = TONE_MAP_SHOULDER
-        + range * (1.0 - exp(-(maximum - TONE_MAP_SHOULDER) / range));
+    let range = scene.exposure_and_output.y - shoulder;
+    let compressed = shoulder + range * (1.0 - exp(-(maximum - shoulder) / range));
     // One scale for all channels preserves the hue of bright material colors.
-    return exposed * (compressed / maximum);
+    return exposed * (gain * compressed / maximum);
 }

@@ -9,8 +9,9 @@ use game::REFERENCE_AEROSOL_OPTICAL_DEPTH;
 use rapier2d_f64::glamx::Vec2 as Vector;
 use serde_json::Value;
 
-/// The tone curve's shoulder in linear light, as display.wgsl's.
-const SHOULDER: f32 = 0.8;
+/// Displayed linear light that lies below the tone curve's shoulder even under
+/// a zenith Sun, where display.wgsl begins it lowest.
+const SHOULDER: f32 = 0.51;
 /// The game's HDR output peak in diffuse whites.
 const HDR_PEAK: &str = "4";
 
@@ -191,7 +192,6 @@ fn display_response_is_monotone_hue_preserving_and_shares_sdr_below_the_shoulder
     // The regression diagnostic's default vision colour and ramp.
     let color = [0.6_f32, 0.25, 0.1];
     let width = 256;
-    let level = |column: usize| ((column as f32 + 0.5) / width as f32 * 12.0 - 6.0).exp2();
     let ramp = |peak: &str| {
         capture(
             &format!("ramp-{peak}"),
@@ -234,8 +234,8 @@ fn display_response_is_monotone_hue_preserving_and_shares_sdr_below_the_shoulder
     }
     let (sdr, hdr) = (sdr.as_chunks::<4>().0, hdr.as_chunks::<4>().0);
     for column in 0..width {
-        let exposed = color[0] * level(column);
-        if exposed < SHOULDER {
+        // The diagnostic shows a quarter of the light.
+        if 4.0 * srgb_channel_to_linear(sdr[column][0]) < SHOULDER {
             assert_eq!(sdr[column], hdr[column], "column {column}");
         }
         assert!(
@@ -245,8 +245,7 @@ fn display_response_is_monotone_hue_preserving_and_shares_sdr_below_the_shoulder
                 .all(|(s, h)| h >= s)
         );
     }
-    // The diagnostic shows a quarter of the light, so SDR stays at or below a
-    // quarter of white and HDR reaches nearly all of it.
+    // SDR stays at or below a quarter of white and HDR reaches nearly all of it.
     let quarter_white = linear_channel_byte(0.25);
     assert!(sdr.iter().all(|pixel| pixel[0] <= quarter_white));
     assert!(hdr[width - 1][0] >= linear_channel_byte(0.95));
@@ -423,6 +422,32 @@ fn surfaces_dim_with_the_light_and_a_dark_view_brightens_them_only_by_day() {
     let [white_by_day, white_by_night] = ramp("1");
     assert!((white_by_day - 1.0).abs() < 0.02, "{white_by_day}");
     assert!((white_by_night - 1.0).abs() < 0.02, "{white_by_night}");
+}
+
+/// Under a high Sun a 20% grey shows well above a fifth of the screen's white,
+/// so daylight looks bright, while white stays below the screen's white, which
+/// leaves room for glints and sunlit slopes.
+#[test]
+fn daylight_brightens_grey_and_leaves_room_above_white() {
+    let [grey, white] = ["0.2", "1"].map(|reflectance| {
+        let ramp = capture(
+            &format!("daylight-{reflectance}"),
+            &[
+                "--diagnostic",
+                &format!("lighting_dimming_{reflectance}"),
+                "--width",
+                "256",
+                "--height",
+                "2",
+            ],
+        );
+        luminances(&ramp.rgba)[0]
+    });
+    assert!(
+        grey > 1.3 * 0.2,
+        "grey shows at {grey} of the screen's white"
+    );
+    assert!((0.9..0.97).contains(&white), "white shows at {white}");
 }
 
 /// The eye adapts to the Sun's glint as a whole, not to the flecks that happen

@@ -6,6 +6,7 @@
 import type { BrowserGame } from "browser";
 import engineUrl from "../../../crates/browser/pkg-production/browser_bg.wasm?url";
 import { onlyCompatibleGraphics } from "../compatible-graphics";
+import { trials as currentTrials } from "../trials";
 import { mean, median, type Frame } from "./frames";
 import { installProbes, probes, type Build } from "./probes";
 import type { Span } from "./shaders";
@@ -18,7 +19,7 @@ const picture = new URLSearchParams(location.search).get("picture") ?? "realisti
 let saved = "", trials: string[] = [];
 try {
   saved = localStorage.getItem("graphics-settings") ?? "";
-  trials = (new URLSearchParams(location.search).get("trial") ?? localStorage.getItem("trials") ?? "").split(",").filter(Boolean);
+  trials = (new URLSearchParams(location.search).get("trial") ?? localStorage.getItem("trials") ?? "").split(",").filter(name => Object.hasOwn(currentTrials, name));
 } catch { /* Then the game has only its defaults too. */ }
 
 export interface Visit {
@@ -169,7 +170,7 @@ const stage = {
     try {
       // Without the game's verdict that a phone is slow, whose threshold rests on
       // times of such phones in the realistic picture.
-      game = await BrowserGame.create(canvas, saved, crypto.randomUUID().replaceAll("-", ""), simpleOnly, false, trials.includes("night"), trials.includes("bright"), trials.includes("surf"));
+      game = await BrowserGame.create(canvas, saved, crypto.randomUUID().replaceAll("-", ""), simpleOnly, false, trials.includes("night"), trials.includes("surf"));
     } finally { thread.over = true; }
     const createdMs = now();
     const simple = new URLSearchParams(game.graphics_settings()).get("picture") === "simple";

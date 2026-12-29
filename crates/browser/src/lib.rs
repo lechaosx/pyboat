@@ -107,8 +107,6 @@ mod boat_shadows;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 mod boat_sprites;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
-mod bright_trial;
-#[cfg(any(target_arch = "wasm32", feature = "playground"))]
 mod cloud_layer;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 mod fish;
@@ -137,8 +135,6 @@ pub use boat_sprites::{
     BoatSprites, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, boat_picture_layout,
     surface_height_texture,
 };
-#[cfg(any(target_arch = "wasm32", feature = "playground"))]
-pub use bright_trial::start_bright_trial;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 pub use cloud_layer::{CloudLayerPass, cloud_shadow_layout, cloud_shadows};
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]

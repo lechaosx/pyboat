@@ -443,7 +443,7 @@ try {
   const { BrowserGame } = await import("browser");
   const [simpleOnly, slowPhone] = await asked;
   markRealisticStart(!simpleOnly && (graphicsOverrides.get("picture") ?? savedGraphics.get("picture") ?? (slowPhone ? "simple" : "realistic")) === "realistic");
-  const game = await BrowserGame.create(canvas, savedGraphics.toString(), await boatKey(), simpleOnly, slowPhone, trialOn("night"), trialOn("bright"), trialOn("surf"));
+  const game = await BrowserGame.create(canvas, savedGraphics.toString(), await boatKey(), simpleOnly, slowPhone, trialOn("night"), trialOn("surf"));
   document.querySelector<HTMLFieldSetElement>("#graphics-controls")!.disabled = false;
   simpleOnlyNote.hidden = !simpleOnly;
   if (simpleOnly) for (const setting of document.querySelectorAll<HTMLElement>("#graphics-pictures, #trial-settings")) setting.hidden = true;

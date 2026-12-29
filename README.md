@@ -81,9 +81,10 @@ can miss that when it slows its graphics down to save power, and always does wit
 a fixed resolution or the screen's own frame rate; Quality is then worth a try.
 Unless the player fixes the resolution, it adapts to hold 30 or 60 FPS, whichever
 is chosen; at the screen's own rate it keeps the window's size. Displays with HDR
-show brighter highlights where the browser supports it. A stick dead zone keeps a
-gamepad that rests off centre from steering. Sound starts with your first press
-and pauses while the window is inactive; some browsers don't count a gamepad's.
+show brighter highlights, and brighter white in full sun, where the browser
+supports it. A stick dead zone keeps a gamepad that rests off centre from
+steering. Sound starts with your first press and pauses while the window is
+inactive; some browsers don't count a gamepad's.
 
 The address can override settings at startup: `quality` (`low`, `medium` or
 `high`, for Performance, Balanced or Quality), `resolution` (`auto`, `half`,

@@ -221,8 +221,7 @@ fn sample_rate_color(sharp:vec3<f32>,uv:vec2<f32>,rate:f32)->vec3<f32> {
  let amplitude=vision_noise_amplitude(rod_fraction,current_luminance/SCENE_LUMINANCE_CD_M2);
  let noise=vision_noise(css,scene.exposure_and_output.w);
  let exposed=max(color*(1.0+amplitude*noise),vec3<f32>(0.0));
- var toned=tone_map_exposed_color(exposed);
- if BRIGHT_TRIAL {toned=bright_trial_tone_map(exposed,adaptation);}
+ let toned=tone_map_exposed_color(exposed,adaptation);
  if scene.exposure_and_output.z<=0.0 {return vec4<f32>(dithered_srgb(toned,input.position.xy),1.0);}
  return vec4<f32>(encode_display_color(toned),1.0);
 }

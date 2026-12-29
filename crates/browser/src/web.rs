@@ -3284,7 +3284,6 @@ struct PictureSource {
     canvas: HtmlCanvasElement,
     bake_memory_bytes: u64,
     night_trial: bool,
-    bright_trial: bool,
     surf_trial: bool,
 }
 
@@ -3295,9 +3294,6 @@ impl PictureSource {
         } else {
             if self.night_trial {
                 crate::start_night_trial();
-            }
-            if self.bright_trial {
-                crate::start_bright_trial();
             }
             if self.surf_trial {
                 crate::start_surf_trial();
@@ -3445,7 +3441,6 @@ impl BrowserGame {
         simple_only: bool,
         slow_phone: bool,
         night_trial: bool,
-        bright_trial: bool,
         surf_trial: bool,
     ) -> Result<BrowserGame, JsValue> {
         console_error_panic_hook::set_once();
@@ -3506,7 +3501,6 @@ impl BrowserGame {
             canvas,
             bake_memory_bytes: crate::baked_surface_memory_bytes(touch_screen, device_memory_gb),
             night_trial,
-            bright_trial,
             surf_trial,
         };
         let build_renderer = async {

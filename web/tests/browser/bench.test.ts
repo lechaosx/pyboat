@@ -31,6 +31,7 @@ async function benchmark(t: TestContext, args: string[], prepare: () => void = (
 describe("the benchmark's page", { concurrency: true }, () => {
   test("measures the game's own engine on a phone whose browser has only WebGPU's compatibility mode", async (t) => {
     const { summary, lines } = await benchmark(t, [...SOFTWARE, "--use-webgpu-adapter=opengles"], () => {
+      localStorage.setItem("trials", "ended");
       const requestAdapter = GPU.prototype.requestAdapter;
       GPU.prototype.requestAdapter = async function (options) {
         return options?.featureLevel === "compatibility" ? requestAdapter.call(this, options) : null;
@@ -43,6 +44,7 @@ describe("the benchmark's page", { concurrency: true }, () => {
     // A part is missing when the engine makes its calls in another order.
     for (const part of [/shaders: [1-9]\d* programs; [\d.]+ ms/, /physics and boats: median [\d.]+ ms/, /preparing the scene: median [\d.]+ ms/, /encoding for the graphics chip: median [\d.]+ ms/, /^simple, 320 × 1\d\d: [\d.]+ ms per picture/m]) assert.match(report, part);
     assert.match(report, /the server can't be reached/);
+    assert.match(report, /; trials: none; /);
   });
 
   test("tries the realistic picture though the settings say Simple, and still reports the simple one when that can't start", async (t) => {

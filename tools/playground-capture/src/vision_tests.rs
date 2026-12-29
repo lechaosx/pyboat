@@ -742,8 +742,11 @@ fn scaled_linear_vision_preserves_dc_and_hdr_mixtures() {
                 "mixed={mixed},peak={peak}"
             );
             if !mixed {
+                // display.wgsl's daylight_gain under a zenith Sun.
+                let gain = 1.544;
                 for pixel in &pixels {
-                    for (actual, expected) in pixel.iter().zip([0.1, 0.2, 0.3]) {
+                    for (actual, linear) in pixel.iter().zip([0.1, 0.2, 0.3]) {
+                        let expected = gain * linear;
                         // The rods, not quite saturated by day, brighten this
                         // blue by about 1%.
                         assert!((actual / expected - 1.0).abs() < 0.015, "DC {pixel:?}");
@@ -753,7 +756,8 @@ fn scaled_linear_vision_preserves_dc_and_hdr_mixtures() {
             if let Some(previous) = &reference {
                 let previous: &Vec<[f32; 3]> = previous;
                 for (a, b) in previous.iter().zip(&pixels) {
-                    if a.iter().all(|v| *v < 0.79) {
+                    // The shoulder begins at 0.52 under a zenith Sun.
+                    if a.iter().all(|v| *v < 0.51) {
                         assert_eq!(a, b, "mixed={mixed},peak={peak}: below shoulder");
                     }
                 }
@@ -813,7 +817,8 @@ fn sdr_output_resolves_levels_between_codes_and_keeps_black_and_white() {
     // between 8-bit codes, and light far above the shoulder.
     for stimulus in [0., 13. / 16384., 175. / 2048., 1000.] {
         let mut encoder = device.create_command_encoder(&Default::default());
-        field.encode_uniform(&mut encoder, 1., [1.; 3]);
+        // In light as dim as the screen, daylight_gain leaves the stimuli alone.
+        field.encode_uniform(&mut encoder, 1. / 256., [1.; 3]);
         drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,
             color_attachments: &[

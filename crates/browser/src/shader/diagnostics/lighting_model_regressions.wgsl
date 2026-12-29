@@ -93,7 +93,9 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
             * scene.camera_and_view_m.z / scene.camera_and_view_m.w;
         let level = exp2(mix(-6.0, 6.0, input.css_position_px.x / css_view_width_px));
         let color = vec3<f32>(LIGHTING_MODEL_VISION_RED, LIGHTING_MODEL_VISION_GREEN, LIGHTING_MODEL_VISION_BLUE);
-        return vec4<f32>(0.25 * tone_map_exposed_color(level * color), 1.0);
+        return vec4<f32>(0.25 * tone_map_exposed_color(
+            level * color, steady_adaptation(1.0, vec3<f32>(1.0)),
+        ), 1.0);
     }
     if LIGHTING_MODEL_REGRESSION_OUTPUT == 36u {
         // The displayed light of the vision colour along a horizontal ramp
@@ -120,7 +122,7 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
         adaptation.view_reflectance = select(1.0, 0.05, input.css_position_px.y > 0.5 * css_view.y);
         return vec4<f32>(tone_map_exposed_color(eye_color_response(
             vec3<f32>(LIGHTING_MODEL_SIGNAL * light), adaptation,
-        ).rgb), 1.0);
+        ).rgb, adaptation), 1.0);
     }
     if LIGHTING_MODEL_REGRESSION_OUTPUT == 24u {
         return diagnostic_shadow_darkness(LIGHTING_MODEL_LIGHT_HEIGHT, LIGHTING_MODEL_CLOUD_DEPTH);
