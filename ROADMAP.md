@@ -131,8 +131,10 @@ proved to be fun.
   around a strong one keep it from leaving.
 - **Guns and cards:** weapons such as cannons and exploding barrels, and
   upgrades chosen during a run.
-- **Online:** the same rules on a shared sea. Proposed: computer captains fill
-  the empty places, marked as such.
+- **Online:** the same rules on a shared sea, with 40 m of it from top to bottom
+  of the screen instead of 15 m, and boats that stop when the player lets go of
+  the controls, as offline. Proposed: computer captains fill the empty places,
+  marked as such.
 - **Ship classes.**
 - **Weather as events.**
 - **Logs and trials:** a captain's log and timed courses.
@@ -153,12 +155,13 @@ proved to be fun.
 
 ### Game
 
-- **Special actions:** how many the player has besides steering.
+- **Special actions:** how many the player has besides steering. The Prize Run
+  starts with one, throwing cargo out; the crew rows by itself when the sail
+  can't do what is asked.
 - **Boat style:** whether boats stay stylized in the realistic world, and
   whether hulls become semi-stylized sprites with animated cloth sails. Painted
   sprites suit single details such as trees, rocks and wreckage.
-- **Zoom:** whether it stays fixed or widens for bigger or faster boats, and how
-  much sea the screen shows from top to bottom, 15 m or about 40 m.
+- **Zoom:** whether it stays fixed or widens for bigger or faster boats.
 - **Rules** for progression, matchmaking, classes, weapons and actions.
 - **Combat:** health, impact thresholds and damage by part of the hull, after
   playtesting.
