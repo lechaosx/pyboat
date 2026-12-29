@@ -35,10 +35,12 @@ async function loadPage(page: Page, timeout = 30_000, search = ""): Promise<void
   await page.addInitScript(() => { Object.defineProperty(navigator, "gpu", { value: { requestAdapter: async () => ({}) } }); });
   await page.goto(site.resolvedUrls!.local[0]! + search, { timeout });
 }
-async function openPage(t: TestContext, beside?: Page, prepare?: () => void): Promise<Page> {
+async function openPage(t: TestContext, beside?: Page, prepare?: () => void, clockStart?: string): Promise<Page> {
   const context = beside?.context() ?? await browser.newContext();
   if (!beside) t.after(() => context.close());
   const page = await context.newPage();
+  // Before the page loads: the clock can't clear a timer set without it.
+  if (clockStart) await page.clock.install({ time: clockStart });
   if (prepare) await page.addInitScript(prepare);
   await loadPage(page);
   return page;
@@ -47,6 +49,14 @@ async function startEngine(page: Page): Promise<void> {
   await page.waitForFunction(() => window.startEngine);
   await page.evaluate(() => window.startEngine());
   await page.waitForFunction(() => window.engine);
+}
+/** A page with its engine and a clock that only the test moves on, however slow the machine is. */
+async function startOnStoppedClock(t: TestContext): Promise<Page> {
+  const page = await openPage(t, undefined, undefined, "2026-06-01T12:00:00Z");
+  await startEngine(page);
+  // Far beyond the time that loading takes: the clock can't stop in the past.
+  await page.clock.pauseAt("2026-06-01T18:00:00Z");
+  return page;
 }
 /** Lets the server answer, and waits until the page has seen it. */
 async function answer(page: Page, state: string, roster: [string, string][] = []): Promise<void> {
@@ -351,9 +361,7 @@ test("a trouble while the game loads takes back Set sail, also from under a half
 });
 
 test("a long trouble is tried less often", async (t) => {
-  const page = await openPage(t);
-  await page.clock.install();
-  await startEngine(page);
+  const page = await startOnStoppedClock(t);
   const triesInAMinute = async () => {
     await calls(page);
     for (let second = 0; second < 60; second += 1) {
@@ -368,17 +376,18 @@ test("a long trouble is tried less often", async (t) => {
   assert.ok(first >= 8 && later >= 1 && later <= 3, `${first} tries in the first minute, ${later} in a later one`);
 });
 
-/** Puts the player at sea with a clock that the test moves on. */
+/** Puts the player at sea on a stopped clock. */
 async function sail(t: TestContext): Promise<Page> {
-  const page = await openPage(t);
-  await page.clock.install();
-  await startEngine(page);
-  await answer(page, "playing");
+  const page = await startOnStoppedClock(t);
+  await become(page, "playing");
   return page;
 }
 const silence = (page: Page) => page.evaluate(() => { window.engine.heardMs = Date.now(); });
-/** The state that a new connection gets into, or a lost one. */
-const become = (page: Page, state: string) => page.evaluate((state) => { window.engine.state = state; }, state);
+/** The state that a new connection gets into, or a lost one, and what the page makes of it in the time after. */
+async function become(page: Page, state: string, ms = 100): Promise<void> {
+  await page.evaluate((state) => { window.engine.state = state; }, state);
+  await page.clock.runFor(ms);
+}
 
 test("a silent connection counts down over the sea until the player is back at the helm", async (t) => {
   const page = await sail(t);
@@ -390,24 +399,20 @@ test("a silent connection counts down over the sea until the player is back at t
   assert.match(await message.innerText(), /Connection lost.*\b29$/s);
 
   await become(page, "lost");
-  await page.clock.runFor(100);
   assert.deepEqual(await calls(page), ["seek boat"]);
-  await become(page, "unreachable");
-  await page.clock.runFor(10_000);
+  await become(page, "unreachable", 10_000);
   assert.ok((await calls(page)).every((call) => call === "seek boat"));
   assert.match(await message.innerText(), /\b19$/);
   assert.ok(await menu.isHidden());
 
   await page.evaluate(() => { delete window.engine.heardMs; });
-  await answer(page, "playing");
-  await page.clock.runFor(100);
+  await become(page, "playing");
   assert.ok(await message.isHidden() && await menu.isHidden());
 });
 
 test("a new connection that gets no answer is given up for another", async (t) => {
   const page = await sail(t);
-  await answer(page, "lost");
-  await page.clock.runFor(10_000);
+  await become(page, "lost", 10_000);
   const sought = await calls(page);
   assert.ok(sought.length >= 2 && sought.length <= 4, sought.join());
 });
@@ -415,9 +420,8 @@ test("a new connection that gets no answer is given up for another", async (t) =
 test("when the time is up the player is out of the match and gets no boat back unasked", async (t) => {
   const page = await sail(t);
   const oldKey = await page.evaluate(() => window.engine.boatKey);
-  await answer(page, "lost");
-  await become(page, "unreachable");
-  await page.clock.runFor(31_000);
+  await become(page, "lost");
+  await become(page, "unreachable", 31_000);
   assert.ok(await page.locator("#lost").isHidden());
   assert.ok(await page.getByRole("heading", { name: "Connection lost" }).isVisible());
   assert.match(await page.locator("#status").innerText(), /boat is gone/);
@@ -427,11 +431,11 @@ test("when the time is up the player is out of the match and gets no boat back u
   assert.equal(await page.evaluate(() => localStorage.getItem("boat-key")), newKey);
   assert.equal(made[1], "reconnect");
 
-  await answer(page, "unreachable");
+  await become(page, "unreachable");
   await calls(page);
   await page.getByRole("button", { name: "Try now" }).click();
   assert.deepEqual(await calls(page), ["reconnect"]);
-  await answer(page, "ready");
+  await become(page, "ready");
   assert.match(await page.locator("#status").innerText(), /new one is ready/);
   assert.ok(await page.getByRole("button", { name: "Set sail" }).isVisible());
 });
@@ -440,11 +444,10 @@ test("a page that slept still looks for the boat before it gives it up", async (
   const page = await sail(t);
   await silence(page);
   await page.clock.fastForward(45_000);
-  await become(page, "lost");
-  await page.clock.runFor(500);
+  await become(page, "lost", 500);
   assert.ok(await page.locator("#lost").isHidden());
   await page.clock.runFor(3000);
-  assert.match(await page.locator("#lost").innerText(), /\b[5-8]$/);
+  assert.match(await page.locator("#lost").innerText(), /\b7$/);
   assert.ok((await calls(page)).every((call) => call === "seek boat"));
   await page.clock.runFor(8000);
   assert.ok(await page.getByRole("heading", { name: "Connection lost" }).isVisible());
@@ -461,14 +464,12 @@ test("a boat that is left while the message shows stays left", async (t) => {
 
 test("a server that answers in the last moment still gives the boat back", async (t) => {
   const page = await sail(t);
-  await answer(page, "lost");
-  await become(page, "unreachable");
-  await page.clock.runFor(29_000);
-  await become(page, "loading");
-  await page.clock.runFor(3000);
+  await become(page, "lost");
+  await become(page, "unreachable", 29_000);
+  await become(page, "loading", 3000);
   assert.match(await page.locator("#lost").innerText(), /your boat…\s*$/);
   await page.evaluate(() => { delete window.engine.heardMs; });
-  await answer(page, "playing");
+  await become(page, "playing");
   assert.ok((await calls(page)).every((call) => call === "seek boat"));
   assert.ok(await page.locator("#welcome").isHidden());
 });
@@ -477,12 +478,10 @@ for (const [end, waitMs, name] of [
   ["lost", 100, "falls silent"], ["loading", 5000, "never shows the boat"],
 ] as const) test(`a connection that opens but ${name} doesn't stretch the search`, async (t) => {
   const page = await sail(t);
-  await answer(page, "lost");
-  await become(page, "loading");
-  await page.clock.runFor(31_000);
+  await become(page, "lost");
+  await become(page, "loading", 31_000);
   await calls(page);
-  await become(page, end);
-  await page.clock.runFor(waitMs);
+  await become(page, end, waitMs);
   assert.match((await calls(page)).join(), /^forget boat \w+,reconnect$/);
   assert.match(await page.locator("#status").innerText(), /boat is gone/);
 });
@@ -494,8 +493,8 @@ for (const [found, title, message] of [
   ["full", "The match is full", /get your boat back/],
 ] as const) test(`a player who comes back to a ${found} state hears of it in the menu`, async (t) => {
   const page = await sail(t);
-  await answer(page, "lost");
-  await answer(page, found);
+  await become(page, "lost");
+  await become(page, found);
   assert.ok(await page.locator("#lost").isHidden());
   assert.ok(await page.getByRole("heading", { name: title }).isVisible());
   assert.match(await page.locator("#status").innerText(), message);
@@ -504,15 +503,15 @@ for (const [found, title, message] of [
 test("the menu stays open while the page looks for the boat, and offers to leave it", async (t) => {
   const page = await sail(t);
   await page.getByRole("button", { name: "Menu" }).click();
-  await answer(page, "lost");
-  await answer(page, "playing");
+  await become(page, "lost");
+  await become(page, "playing");
   assert.ok(await page.locator("#welcome").isVisible());
-  await answer(page, "lost");
+  await become(page, "lost");
   await calls(page);
   await page.getByRole("button", { name: "Leave boat" }).click();
   const made = await calls(page);
   assert.match(made.join(), /^(seek boat,)*forget boat \w+,reconnect$/);
-  await answer(page, "ready");
+  await become(page, "ready");
   assert.doesNotMatch(await page.locator("#status").innerText(), /your boat/);
 });
 
