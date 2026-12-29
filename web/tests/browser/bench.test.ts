@@ -6,6 +6,7 @@ import { after, before, describe, test, type TestContext } from "node:test";
 import { chromium, type Page } from "playwright-core";
 import { preview, type PreviewServer } from "vite";
 
+const SOFTWARE = ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-vulkan=swiftshader", "--use-angle=swiftshader"];
 const root = join(import.meta.dirname, "../..");
 // Software draws slowly, and slower still beside other tests.
 const TIMEOUT_MS = 10 * 60_000;
@@ -29,7 +30,7 @@ async function benchmark(t: TestContext, args: string[], prepare: () => void = (
 
 describe("the benchmark's page", { concurrency: true }, () => {
   test("measures the game's own engine on a phone whose browser has only WebGPU's compatibility mode", async (t) => {
-    const { summary, lines } = await benchmark(t, ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-vulkan=swiftshader", "--use-angle=swiftshader", "--use-webgpu-adapter=opengles"], () => {
+    const { summary, lines } = await benchmark(t, [...SOFTWARE, "--use-webgpu-adapter=opengles"], () => {
       const requestAdapter = GPU.prototype.requestAdapter;
       GPU.prototype.requestAdapter = async function (options) {
         return options?.featureLevel === "compatibility" ? requestAdapter.call(this, options) : null;
@@ -37,11 +38,25 @@ describe("the benchmark's page", { concurrency: true }, () => {
     });
     const report = lines.join("\n");
     assert.match(report, /; every step finished\n/);
-    assert.match(summary, /only what the simple graphics need/);
+    assert.match(summary, /only the simple picture, so nothing else/);
     assert.match(summary, /The game (usually )?draws \d+ pictures a second/);
     // A part is missing when the engine makes its calls in another order.
     for (const part of [/shaders: [1-9]\d* programs; [\d.]+ ms/, /physics and boats: median [\d.]+ ms/, /preparing the scene: median [\d.]+ ms/, /encoding for the graphics chip: median [\d.]+ ms/, /^simple, 320 × 1\d\d: [\d.]+ ms per picture/m]) assert.match(report, part);
     assert.match(report, /the server can't be reached/);
+  });
+
+  test("tries the realistic picture though the settings say Simple, and still reports the simple one when that can't start", async (t) => {
+    const { page, summary, lines } = await benchmark(t, [...SOFTWARE, "--use-webgpu-adapter=swiftshader"], () => {
+      if (top === window) localStorage.setItem("graphics-settings", "picture=simple&quality=low");
+      // Only the realistic picture asks whether its memory fits.
+      GPUDevice.prototype.popErrorScope = async () => new GPUOutOfMemoryError("pretended");
+    });
+    assert.match(summary, /The settings say Simple.*The realistic picture couldn’t start/);
+    assert.match(summary, /In the simple picture the game (usually )?draws \d+ pictures a second/);
+    assert.match(summary, /Opening it in the simple picture took/);
+    assert.match(lines.join("\n"), /## What failed\nOpening the game: /);
+    // The game's own choices and marks stay as they were.
+    assert.deepEqual(await page.evaluate(() => Object.entries(localStorage).filter(([key]) => !key.startsWith("bench-"))), [["graphics-settings", "picture=simple&quality=low"]]);
   });
 
   test("tells what it can where there is no graphics adapter", async (t) => {

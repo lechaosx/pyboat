@@ -54,11 +54,13 @@ function leave(): void {
 }
 /** What the stage answers, without a tie to its frame. */
 const own = async <T>(answer: Promise<T>): Promise<T> => structuredClone(await answer);
-/** Opens the game anew in a frame of its own, as a visit does. */
-async function visit(options: Visit): Promise<{ stage: Stage; opening: Opening }> {
+/** Opens the game anew in a frame of its own, as a visit does, but in the `picture` asked for if the browser can draw it. */
+async function visit(options: Visit, picture: "realistic" | "simple" = "realistic"): Promise<{ stage: Stage; opening: Opening }> {
   leave();
   const frame = document.createElement("iframe");
-  frame.src = `./stage.html${location.search}`;
+  const search = new URLSearchParams(location.search);
+  search.set("picture", picture);
+  frame.src = `./stage.html?${search}`;
   const loaded = new Promise<void>(done => { frame.onload = () => done(); });
   element("stage").append(frame);
   await loaded;
@@ -87,7 +89,7 @@ function describeOpening(report: Report, title: string, opening: Opening): void 
   const { aloneMs, besidePageMs, pageMs: workMs } = shaderTime(builds, busy);
   report.section(title,
     `page: until ${ms(pageMs)}`,
-    `download of the engine: ${from(downloadMs)}, ${transferredBytes === undefined ? "size not told" : `${transferredBytes ? `${megabytes(transferredBytes)} over the network` : "nothing over the network"}${keptDownload(opening) ? ", kept from before" : ""}`}`,
+    `download of the engine: ${from(downloadMs)}, ${transferredBytes === undefined ? "size not told" : `${transferredBytes ? `${megabytes(transferredBytes)} over the network, ${(transferredBytes * 8 / 1000 / (downloadMs[1]! - downloadMs[0]!)).toFixed(1)} Mbit/s` : "nothing over the network"}${keptDownload(opening) ? ", kept from before" : ""}`}`,
     `“Drawing the sea”, as the game's page calls all of the following: ${ms(pictureMs - downloadMs[1]!)}`,
     `start of the engine: ${ms(engineMs - downloadMs[1]!)}, until ${ms(engineMs)}`,
     `graphics adapter: ${from(adapterMs)}; device: ${from(deviceMs)}`,
@@ -100,6 +102,16 @@ function describeOpening(report: Report, title: string, opening: Opening): void 
     `memory: engine ${opening.engineBytes === undefined ? "not told" : megabytes(opening.engineBytes)}, textures and buffers it asked for ${megabytes(opening.graphicsBytes)}`,
   );
 }
+/** The same for the summary. */
+const openingOf = (opening: Opening): NonNullable<Findings["opening"]> => {
+  const { pageMs, downloadMs, transferredBytes, engineMs, builds, busy, callbacksMs, handedMs, pictureMs } = opening, [fromMs, untilMs] = downloadMs as [number, number];
+  return {
+    firstMs: pictureMs, seaMs: pictureMs - untilMs, pageMs, downloadMs: untilMs - fromMs, downloadBytes: keptDownload(opening) ? undefined : transferredBytes, engineMs: engineMs - untilMs,
+    shaders: shaderTime(builds, busy), callbacksMs: callbacksMs.reduce((sum, time) => sum + time, 0), handedMs,
+  };
+};
+/** How many pictures a second the settings ask for. */
+const wantedRate = ({ settings }: Opening): number => Number(new URLSearchParams(settings).get("fps")) || Infinity;
 /** Each program, the slowest first. */
 const programLines = (times: Programs, note: (name: string) => string): string[] =>
   Object.keys(times).sort((one, other) => times[other]! - times[one]!).map(name => `  ${name}: ${ms(times[name]!)}${note(name)}`);
@@ -125,6 +137,12 @@ function passTable(columns: [name: string, passes: Map<string, number>][]): stri
 }
 
 const QUICK_STEPS = 6, LONG_STEPS = 9;
+/** The picture that the player's settings choose, if they do. */
+function chosenPicture(): string | null {
+  let saved = "";
+  try { saved = localStorage.getItem("graphics-settings") ?? ""; } catch { /* Then the game has only its defaults too. */ }
+  return new URLSearchParams(location.search).get("picture") ?? new URLSearchParams(saved).get("picture");
+}
 /** A step that tells nothing new for so long has got stuck. The slowest phones build shaders for minutes. */
 const STUCK_MS = 5 * 60_000;
 /** Runs remembered of other versions of the game, trials or browsers. */
@@ -169,7 +187,7 @@ async function run(long: boolean): Promise<void> {
   async function measure(what: string, work: () => Promise<void>): Promise<void> {
     name = what;
     step.textContent = `${name}…`;
-    progress.value = steps++ / (long ? LONG_STEPS : QUICK_STEPS);
+    progress.value = steps++ / ((long ? LONG_STEPS : QUICK_STEPS) + (findings.chosen ? 1 : 0));
     store();
     let watch: number | undefined;
     const stuck = new Promise<never>((_, reject) => {
@@ -195,7 +213,10 @@ async function run(long: boolean): Promise<void> {
       `refreshes: ${(1000 / refreshMs).toFixed(1)} a second while the page is idle, every ${ms(refreshMs)}; 95% within ${ms(quantile(idle, .95))}, worst ${ms(Math.max(...idle))}`,
       `the page's clock moves in steps of ${clockStep(clock).toFixed(3)} ms`,
     );
-    if (usual) report.section("The game's speed test for phones", await describeGraphicsSpeed(navigator.gpu));
+    if (!usual) return;
+    const { slow, line } = await describeGraphicsSpeed(navigator.gpu), picture = chosenPicture();
+    report.section("The game's speed test for phones", line);
+    findings.chosen = picture === "simple" ? "simple" : picture === null && slow && matchMedia("(pointer: coarse)").matches ? "slow" : undefined;
   });
 
   let first: Opening | undefined, connection: Opening["connection"], wantedPerSecond = Infinity;
@@ -226,15 +247,28 @@ async function run(long: boolean): Promise<void> {
       const run: EarlierRun = { at: startedAt.toISOString(), pictureMs: first.pictureMs, longest, built, pushed: builtOthers ? Object.keys(longest) : pushed };
       try { localStorage.setItem(earlierRunsKey, JSON.stringify({ ...Object.fromEntries(others), [version]: run })); } catch { /* The next run then knows nothing of this one. */ }
     };
+    const sailSimple = (): Promise<void> => measure("Sailing in the simple picture", async () => {
+      const { opening } = await visit({ server: true }, "simple"), wanted = wantedRate(opening);
+      connection = opening.connection;
+      findings.wantedMs = Math.max(refreshMs, 1000 / wanted);
+      findings.simple = { opening: openingOf(opening) };
+      describeOpening(report, "Opening the game in the simple picture", opening);
+      await stage!.sail();
+      const { settled } = await own(stage!.settle(4)), { frames, sizes } = await own(stage!.play(8)), size = sizes.at(-1)![1];
+      report.section("Evenness in the simple picture, sailing without the server for 8 s", `drawn at ${size}`);
+      findings.simple = { ...findings.simple, even: describeEvenness(report, frames, refreshMs, wanted), drawn: { size, automatic: false, settled } };
+    });
+    // First, for the realistic one can end the page of a weak phone.
+    if (findings.chosen) await sailSimple();
     await measure("Opening the game", async () => {
       const { stage, opening } = await visit({ server: true });
       first = opening;
-      connection = opening.connection;
+      connection ??= opening.connection;
       findings.simpleOnly = opening.simpleOnly;
-      wantedPerSecond = Number(new URLSearchParams(opening.settings).get("fps")) || Infinity;
+      wantedPerSecond = wantedRate(opening);
       findings.wantedMs = Math.max(refreshMs, 1000 / wantedPerSecond);
-      findings.opening = { firstMs: opening.pictureMs, seaMs: opening.pictureMs - opening.downloadMs[1]!, shaders: shaderTime(opening.builds, opening.busy), callbacksMs: opening.callbacksMs.reduce((sum, time) => sum + time, 0), handedMs: opening.handedMs, kept: keptDownload(opening) };
-      describeOpening(report, "Opening the game, as this browser has it now", opening);
+      findings.opening = openingOf(opening);
+      describeOpening(report, `Opening the game${opening.simple ? "" : " in the realistic picture"}, as this browser has it now`, opening);
       const { engine, trials } = stage;
       version = [engine, opening.simple, ...trials, navigator.userAgent].join(" ");
       try { earlier = JSON.parse(localStorage.getItem(earlierRunsKey) ?? "{}") as typeof earlier; } catch { /* Then this is the first. */ }
@@ -242,11 +276,17 @@ async function run(long: boolean): Promise<void> {
       times = programs(opening.builds, opening.busy);
       remember(false);
       report.more(
-        `the player's settings: ${opening.settings}; graphics: ${opening.simple ? "simple" : "full"}; trials: ${trials.join(", ") || "none"}; engine: ${engine}`,
+        `drawn with ${opening.settings}; the settings choose ${chosenPicture() ?? "no"} picture; trials: ${trials.join(", ") || "none"}; engine: ${engine}`,
         last ? `the last run here like this, ${last.at}, had its first picture after ${ms(last.pictureMs)}` : `no earlier run here with this version of the game, its trials and the browser${Object.keys(earlier).length ? ", but with another" : ""}`,
       );
     });
-    await measure("Opening it again", async () => {
+    if (!first && findings.device?.usual) {
+      if (!findings.simple) await sailSimple();
+      findings.realisticFailed = findings.simple !== undefined;
+    }
+    /** The rest takes the game that has just opened. */
+    const measureOpened: typeof measure = async (...step) => { if (first) await measure(...step); };
+    await measureOpened("Opening it again", async () => {
       const { opening } = await visit({ server: true });
       describeOpening(report, "Opening it again right after", opening);
       if (!first || !findings.opening) return;
@@ -260,7 +300,7 @@ async function run(long: boolean): Promise<void> {
       return settings.get("resolution") === "auto" && settings.get("fps") !== "0" && !first?.simple;
     };
     const settle = (): Promise<Settling> => own(stage!.settle(isAutomatic() ? 45 : 4));
-    await measure("Sailing", async () => {
+    await measureOpened("Sailing", async () => {
       if (!stage) await visit({});
       const waitedMs = await stage!.sail(), settling = await settle(), early = pictures(settling.frames);
       report.section("Evenness, sailing without the server",
@@ -276,7 +316,7 @@ async function run(long: boolean): Promise<void> {
     });
 
     const simple = first?.simple ?? false;
-    await measure("Drawing as fast as it can", async () => {
+    await measureOpened("Drawing as fast as it can", async () => {
       if (timed) {
         remember(true);
         await visit({ withTimestamps: true });
@@ -288,7 +328,7 @@ async function run(long: boolean): Promise<void> {
         // Automatic resolution began anew with this opening.
         const { settled } = await settle(), { passes, sizes } = await own(stage!.play(4, true)), size = sizes.at(-1)![1], sum = sumOf(passes);
         findings.passes = sum === undefined ? undefined : { ms: sum, size };
-        report.more(`sailing on for the passes at ${size}${settled ? "" : ", still looking for the right resolution"}; the pictures above were judged at ${findings.drawn?.size}`);
+        report.more(`sailing on for the passes at ${size}${settled || !isAutomatic() ? "" : ", still looking for the right resolution"}; the pictures above were judged at ${findings.drawn?.size}`);
         columns.push([`sailing at ${size}`, passes]);
       }
       const draw = (settings: string): Promise<FlatOut> => own(stage!.flatOut(settings, timed));
@@ -325,15 +365,15 @@ async function run(long: boolean): Promise<void> {
     leave();
 
     if (long) {
-      if (!simple) await measure("Trying the simple graphics", async () => {
-        const { opening } = await visit({ simple: true, withTimestamps: timed });
+      if (!simple) await measureOpened("Trying the simple picture", async () => {
+        const { opening } = await visit({ withTimestamps: timed }, "simple");
         await stage!.sail();
-        report.section("The simple graphics", `${opening.builds.length} shader programs; first picture after ${ms(opening.pictureMs)}`);
+        report.section("The simple picture", `${opening.builds.length} shader programs; first picture after ${ms(opening.pictureMs)}`);
         const flatOut = await own(stage!.flatOut("resolution=window", timed));
         note("simple", flatOut);
         if (timed) report.more(...passTable([["simple", flatOut.passes]]));
       });
-      await measure("Opening it as on a first visit", async () => {
+      await measureOpened("Opening it as on a first visit", async () => {
         const { opening } = await visit({ freshShaders: true });
         describeOpening(report, "Opening it with shaders the browser never saw", opening);
         fresh = programs(opening.builds, opening.busy);
@@ -341,7 +381,7 @@ async function run(long: boolean): Promise<void> {
         // Knows better now how long each takes to build.
         describePrograms();
       });
-      await measure("Sailing for some minutes", async () => {
+      await measureOpened("Sailing for some minutes", async () => {
         await visit({});
         await stage!.sail();
         const atOnce = async (): Promise<number> => (await own(stage!.flatOut("resolution=window"))).msPerPicture;

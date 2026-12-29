@@ -209,6 +209,25 @@ const cold: Programs = { sea: 13_000, light: 9_000, small: 30 }, warm: Programs 
 const stored: Programs = { sea: 500, light: 300, small: 25 };
 const earlier: EarlierRun = { at: "", pictureMs: 0, longest: cold, built: cold, pushed: [] };
 
+test("opening the game names its largest part first, and how fast a slow download came", () => {
+  const opened = { firstMs: 32_500, againMs: 518, seaMs: 1473, pageMs: 701, downloadMs: 30_315, downloadBytes: 2_400_000, engineMs: 1048, shaders: { aloneMs: 50, besidePageMs: 4, pageMs: 49 }, callbacksMs: 61, handedMs: 32_477 };
+  assert.match(summarize({ opening: opened })[0]!, /^Opening the game took 33 s: 30 s for the download \(2\.4 MB at 0\.6 Mbit\/s\), 1\.0 s for starting the engine, 0\.7 s .*“Drawing the sea” was 1\.5 s/);
+  const built = { ...opened, firstMs: 27_000, seaMs: 26_000, pageMs: 60, downloadMs: 80, downloadBytes: undefined, engineMs: 111, shaders: { aloneMs: 20_000, besidePageMs: 2000, pageMs: 3000 }, callbacksMs: 200, handedMs: 25_000 };
+  assert.match(summarize({ opening: built })[0]!, /^Opening the game took 27 s: 20 s for nothing but shaders, 3\.2 s for the page’s own work.*2\.0 s for the first picture/);
+  assert.doesNotMatch(summarize({ opening: built })[0]!, /download \(/);
+});
+
+test("a player whose settings choose the simple picture is told so, and reads about both", () => {
+  const even = evenness(sailed({ pageMs: 18, chipMs: 40 }), REFRESH_MS, 30), simpleEven = evenness(sailed({ pageMs: 5, chipMs: 5 }), REFRESH_MS, 30);
+  const [first, ...others] = summarize({ wantedMs: 1000 / 30, chosen: "simple", even, drawn: { size: "600 × 1000", automatic: true, settled: true }, simple: { even: simpleEven, drawn: { size: "703 × 1333", automatic: false, settled: true } } });
+  assert.match(first!, /settings say Simple/);
+  assert.match(others[0]!, /^In the realistic picture the game draws 25 pictures/);
+  assert.match(others[1]!, /^In the simple picture the game draws 30 pictures a second evenly at 703 × 1333/);
+  assert.match(summarize({ chosen: "slow" })[0]!, /too slow for the realistic picture/);
+  assert.match(summarize({ simpleOnly: true, even: simpleEven })[0]!, /only the simple picture/);
+  assert.match(summarize({ chosen: "simple", realisticFailed: true })[1]!, /realistic picture couldn’t start/);
+});
+
 test("whether the browser keeps the shaders is concluded from two runs of the same version", () => {
   const conclude = (first: Programs, again: Programs, last?: EarlierRun): string => judgeShaders({ first, again, last }).line;
   assert.match(conclude(cold, warm), /2 of the 2 .* anew, which took 22\.0 s.* expected if it never opened this version.*close the browser/i);

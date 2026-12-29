@@ -13,6 +13,8 @@ import type { Span } from "./shaders";
 const canvas = document.querySelector<HTMLCanvasElement>("#game")!;
 const now = (): number => performance.now();
 const pause = (ms: number): Promise<void> => new Promise(done => setTimeout(done, ms));
+/** Which picture to draw, whatever the settings say: the benchmark's page puts it last in the frame's address. */
+const picture = new URLSearchParams(location.search).get("picture") ?? "realistic";
 let saved = "", trials: string[] = [];
 try {
   saved = localStorage.getItem("graphics-settings") ?? "";
@@ -20,8 +22,6 @@ try {
 } catch { /* Then the game has only its defaults too. */ }
 
 export interface Visit {
-  /** Draws the simple graphics even where the browser offers more. */
-  simple?: boolean;
   /** Whether it connects to the server, as one who watches. */
   server?: boolean;
   withTimestamps?: boolean;
@@ -29,7 +29,7 @@ export interface Visit {
 }
 /** The times count from when the browser began to open the frame. */
 export interface Opening {
-  /** Whether it draws the simple graphics, and whether the browser offers no more. */
+  /** Whether it draws the simple picture, and whether the browser can draw no other. */
   simple: boolean;
   simpleOnly: boolean;
   pageMs: number;
@@ -134,7 +134,7 @@ const stage = {
   engine: engineUrl.split("/").at(-1)!,
   trials,
 
-  async open({ simple = false, server = false, withTimestamps = false, freshShaders = false }: Visit): Promise<Opening> {
+  async open({ server = false, withTimestamps = false, freshShaders = false }: Visit): Promise<Opening> {
     Object.assign(probes, { withTimestamps, freshShaders });
     const pageMs = now();
     installProbes();
@@ -169,19 +169,20 @@ const stage = {
     try {
       // Without the game's verdict that a phone is slow, whose threshold rests on
       // times of such phones in the realistic picture.
-      game = await BrowserGame.create(canvas, saved, crypto.randomUUID().replaceAll("-", ""), simple || simpleOnly, false, trials.includes("night"), trials.includes("bright"), trials.includes("surf"));
+      game = await BrowserGame.create(canvas, saved, crypto.randomUUID().replaceAll("-", ""), simpleOnly, false, trials.includes("night"), trials.includes("bright"), trials.includes("surf"));
     } finally { thread.over = true; }
     const createdMs = now();
-    simple = new URLSearchParams(game.graphics_settings()).get("picture") === "simple";
+    const simple = new URLSearchParams(game.graphics_settings()).get("picture") === "simple";
+    if (simple && !simpleOnly && picture !== "simple") throw new Error("the game took the simple picture, because the realistic one couldn't start");
 
-    let answer = "", picture: Frame | undefined, callbacks = 0;
+    let answer = "", drawn: Frame | undefined, callbacks = 0;
     const frames = await play(frames => {
-      if (!picture && game.presented_frames() && drew(frames)) {
-        picture = frames.at(-1)!;
+      if (!drawn && game.presented_frames() && drew(frames)) {
+        drawn = frames.at(-1)!;
         callbacks = frames.length;
       }
       // Draws on until then, as the game does, or the browser may not tell for seconds.
-      if (picture) return picture.doneMs !== undefined || now() - picture.startMs > 60_000;
+      if (drawn) return drawn.doneMs !== undefined || now() - drawn.startMs > 60_000;
       const state = game.session_state();
       if (!["connecting", "loading"].includes(state)) answer ||= state;
       else if (now() - createdMs > 15_000) answer ||= "no answer";
@@ -194,14 +195,14 @@ const stage = {
       adapterMs: probes.adapterMs, deviceMs: probes.deviceMs, builds: probes.builds, busy: thread.busy, createdMs,
       server: server ? answer || "connected" : "not asked", serverMs, connection,
       callbacksMs: frames.slice(0, callbacks).map(({ startMs, endMs }) => endMs - startMs),
-      handedMs: picture!.submitMs!,
-      pictureMs: picture!.doneMs ?? NaN,
+      handedMs: drawn!.submitMs!,
+      pictureMs: drawn!.doneMs ?? NaN,
       settings: game.graphics_settings(),
       engineBytes: memory?.buffer.byteLength, graphicsBytes: probes.graphicsBytes,
     };
   },
 
-  /** Begins the same salvage run every time, away from the server and with the player's settings, and tells how long that took. */
+  /** Begins the same salvage run every time, away from the server and with the player's other settings, and tells how long that took. */
   async sail(): Promise<number> {
     const fromMs = now();
     game.set_graphics_settings(saved, location.search);
@@ -236,7 +237,7 @@ const stage = {
    * each.
    */
   async flatOut(settings: string, timePasses = false): Promise<FlatOut> {
-    game.set_graphics_settings(settings, "fps=0");
+    game.set_graphics_settings(settings, `picture=${picture}&fps=0`);
     const run = async (ms: number, least: number): Promise<Frame[]> => {
       const frames: Frame[] = [], underWay: Promise<void>[] = [], fromMs = now();
       while (now() - fromMs < ms || frames.length < least) {

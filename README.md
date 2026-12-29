@@ -108,14 +108,16 @@ set `CHROMIUM` to the path of your own.
 
 ### Measuring on a device
 
-Open `bench/` under the game's address, on a phone too, and press Start. In about
-two minutes the page opens the game twice, sails by itself, and reports how long
-opening takes, how evenly pictures come and what holds them up, how fast the
-graphics are, and how steady the connection is. Close the browser fully and run
-it again to learn whether the browser keeps the shaders between visits. The long
-run also times each part of the picture and shows whether the device slows down as
-it gets hot. The page sends nothing: share or copy the report. Settings and trials
-apply as in the game.
+Open `bench/` under the game's address, on a phone too, and press Start. In
+about two minutes the page opens the game a few times, sails by itself, and
+reports how long opening takes, how evenly pictures come and what holds them up,
+how fast the graphics are, and how steady the connection is. Close the browser
+fully and run it again to learn whether the browser keeps the shaders between
+visits. The long run also times each part of the picture and shows whether the
+device slows down as it gets hot. The page sends nothing: share or copy the
+report. Settings and trials apply as in the game, but the page measures the
+realistic picture wherever the browser can draw it, and the simple one as well
+if the game would draw that.
 
 ## License
 

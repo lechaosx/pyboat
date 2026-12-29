@@ -104,8 +104,9 @@ export async function hasSlowGraphics(gpu: GPU): Promise<boolean> {
 }
 
 /** What the test says now, and what the game goes by on a phone, for the benchmark's report. */
-export async function describeGraphicsSpeed(gpu: GPU): Promise<string> {
+export async function describeGraphicsSpeed(gpu: GPU): Promise<{ slow: boolean; line: string }> {
   const ms = await probeMs(gpu), savedMs = savedProbeMs();
   const kept = savedMs === undefined ? "" : savedMs === Infinity ? "; the game found it too slow while playing" : `; the game measured ${savedMs.toFixed(1)} ms`;
-  return `${ms.toFixed(1)} ms${kept}; a phone would be ${(savedMs ?? ms) > SLOW_PROBE_MS ? "too slow" : "fast enough"} for the realistic picture (limit ${SLOW_PROBE_MS} ms)`;
+  const slow = (savedMs ?? ms) > SLOW_PROBE_MS;
+  return { slow, line: `${ms.toFixed(1)} ms${kept}; a phone would be ${slow ? "too slow" : "fast enough"} for the realistic picture (limit ${SLOW_PROBE_MS} ms)` };
 }

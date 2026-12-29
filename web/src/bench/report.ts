@@ -92,23 +92,30 @@ export const contradicting = (presets: Record<string, FlatOutTimes>, wantedMs: n
 export interface Findings {
   hidden?: boolean;
   device?: { usual: boolean; compatible: boolean; webGpu: boolean; webTransport: boolean };
-  /** Whether the browser offers only what the simple graphics need. */
+  /** Whether the browser can draw only the simple picture. Everything is about that one then, and otherwise about the realistic one. */
   simpleOnly?: boolean;
+  /** Why the game itself would draw the simple picture: the player's settings, or a phone that it finds slow. */
+  chosen?: "simple" | "slow" | undefined;
+  realisticFailed?: boolean;
+  /** The simple picture beside the realistic one. */
+  simple?: Pick<Findings, "even" | "drawn" | "opening">;
   wantedMs?: number;
   even?: Evenness;
   /** The scene's size that evenness was measured at, and whether the game chose it by itself and stayed with it. */
   drawn?: { size: string; automatic: boolean; settled: boolean };
   /** What the graphics chip was busy for with a picture's passes while sailing, where it has a clock, and the size of those pictures. */
   passes?: { ms: number; size: string } | undefined;
-  /** Each preset, the cheapest first, and the simple graphics, with the size it was drawn at. */
+  /** Each preset, the cheapest first, and the simple picture, with the size it was drawn at. */
   presets?: Record<string, FlatOutTimes & { size: string }>;
-  opening?: { firstMs: number; againMs?: number; seaMs: number; shaders: ShaderTime; callbacksMs: number; handedMs: number; kept: boolean };
+  /** `pageMs`, `downloadMs` and `engineMs` are how long each took. `downloadBytes` are those that came over the network. */
+  opening?: { firstMs: number; againMs?: number; seaMs: number; pageMs: number; downloadMs: number; downloadBytes?: number | undefined; engineMs: number; shaders: ShaderTime; callbacksMs: number; handedMs: number };
   /** What `keeping` says. */
   shaders?: string;
   heat?: { firstMs: number; lastMs: number };
   connection?: { roundTripMs: number; unevenMs: number } | undefined;
 }
-const PRESETS: Record<string, string> = { low: "Performance", medium: "Balanced", high: "Quality", simple: "the simple graphics" };
+const PRESETS: Record<string, string> = { low: "Performance", medium: "Balanced", high: "Quality", simple: "the simple picture" };
+const megabytesAtRate = (bytes: number, ms: number): string => `${(bytes / 1e6).toFixed(1)} MB at ${(bytes * 8 / 1000 / ms).toFixed(1)} Mbit/s`;
 const seconds = (value: number): string => `${(value / 1000).toFixed(value < 9950 ? 1 : 0)} s`;
 const list = (names: readonly string[]): string => names.join(", ").replace(/, ([^,]*)$/, " and $1");
 
@@ -150,14 +157,14 @@ function cause({ late, stepsMs, lateBy, pageMs, held }: Evenness, wantedMs: numb
   return chip.speed === "slow" ? `They wait for the graphics chip, which needs ${chip.needs} for a picture.` : `They wait for ${browser} for a picture.`;
 }
 
-function describePace({ even, drawn, wantedMs = 1000 / 60, passes }: Findings & { even: Evenness }): string {
+function describePace(game: string, { even, drawn, wantedMs = 1000 / 60, passes }: Findings & { even: Evenness }): string {
   const { stepsMs, late, stoodMs } = even, usualMs = stepsMs.filter(ms => ms <= Math.max(250, 4 * median(stepsMs))), froze = usualMs.length < stepsMs.length;
   const stood = stoodMs.length ? ` The browser stood still ${stoodMs.length === 1 ? "once" : `${stoodMs.length} times`}, for ${seconds(stoodMs.reduce((sum, ms) => sum + ms, 0))}${stoodMs.length === 1 ? "" : " in all"}: it didn’t call the page, and doesn’t say why.` : "";
   const aside = `${froze ? ` The longest wait for a picture was ${seconds(Math.max(...stepsMs))}.` : ""}${stood}`;
-  if (usualMs.length < 10) return `The game drew too few pictures to tell how fast it is. Run this again.${aside}`;
+  if (usualMs.length < 10) return `${game} drew too few pictures to tell how fast it is. Run this again.${aside}`;
   const size = !drawn ? "" : !drawn.automatic ? ` at ${drawn.size}` : drawn.settled ? ` at ${drawn.size}, the resolution it chose by itself` : ` at ${drawn.size}, still looking for the right resolution`;
   // The mean would mix a freeze into the usual pace.
-  const start = `The game ${froze || stood ? "usually " : ""}draws ${Math.round(1000 / mean(usualMs))} pictures a second`;
+  const start = `${game} ${froze || stood ? "usually " : ""}draws ${Math.round(1000 / mean(usualMs))} pictures a second`;
   if (late < .03) return `${start}${froze || stood ? "" : " evenly"}${size}.${aside}`;
   const shortMs = quantile(usualMs, .1), longMs = quantile(usualMs, .9);
   const pace = late < .15 ? `${percent(late)} of them come late.` : longMs - shortMs < 8 ? `That is even, but ${Math.round(1000 / wantedMs)} are wanted.`
@@ -181,25 +188,41 @@ function describePresets(presets: Record<string, FlatOutTimes>, wantedMs: number
   ].filter(Boolean).join(" ");
 }
 
-function describeOpening({ firstMs, againMs, seaMs, shaders: { aloneMs, besidePageMs, pageMs }, callbacksMs, handedMs, kept }: NonNullable<Findings["opening"]>): string {
-  const workMs = pageMs + callbacksMs, page = workMs < 200 ? "" : ` The page’s own work, such as the world’s map, took ${seconds(workMs)}${besidePageMs < 200 ? "" : `; for ${seconds(besidePageMs)} of that the browser may have built shaders as well`}.`;
-  const picture = firstMs - handedMs < 500 ? "" : ` The first picture, once handed to the browser, took another ${seconds(firstMs - handedMs)} to come.`;
-  return `Opening the game took ${seconds(firstMs)}${kept ? ", with the download kept from before" : ""}${againMs === undefined ? "" : `, and ${seconds(againMs)} right after`}. “Drawing the sea” was ${seconds(seaMs)} of the first: the page waited ${seconds(aloneMs)} for nothing but shaders.${page}${picture}`;
+/** What took the time, the longest first. */
+function describeOpening(title: string, { firstMs, againMs, seaMs, pageMs, downloadMs, downloadBytes, engineMs, shaders, callbacksMs, handedMs }: NonNullable<Findings["opening"]>): string {
+  const { aloneMs, besidePageMs, pageMs: workMs } = shaders;
+  const parts: [ms: number, what: string][] = [
+    [pageMs, "for loading the page"],
+    [downloadMs, `for the download${downloadBytes ? ` (${megabytesAtRate(downloadBytes, downloadMs)})` : ""}`],
+    [engineMs, "for starting the engine"],
+    [aloneMs, "for nothing but shaders"],
+    [workMs + callbacksMs, `for the page’s own work, such as the world’s map${besidePageMs < 200 ? "" : ` (for ${seconds(besidePageMs)} of that the browser may have built shaders as well)`}`],
+    [firstMs - handedMs, "for the first picture to come, once handed to the browser"],
+  ];
+  const otherMs = firstMs - parts.reduce((sum, [ms]) => sum + ms, 0);
+  if (otherMs > 500) parts.push([otherMs, "for the rest, such as waiting for the server"]);
+  const named = parts.filter(([ms]) => ms >= 200).sort(([one], [other]) => other - one).map(([ms, what]) => `${seconds(ms)} ${what}`);
+  return `${title} took ${seconds(firstMs)}${named.length ? `: ${named.join(", ")}` : ""}. “Drawing the sea” was ${seconds(seaMs)} of it.${againMs === undefined ? "" : ` Right after, it took ${seconds(againMs)}.`}`;
 }
 
 export function summarize(findings: Findings): string[] {
-  const { hidden, device, simpleOnly, wantedMs = 1000 / 60, even, presets, opening, shaders, heat, connection } = findings;
+  const { hidden, device, simpleOnly, chosen, realisticFailed, simple: simplePicture, wantedMs = 1000 / 60, even, presets, opening, shaders, heat, connection } = findings;
   const lines: string[] = [];
   if (hidden) lines.push("The page was in the background, or the screen off, for a while, so don’t trust the numbers. Run it again and leave it in front.");
   if (device && !device.usual && !device.compatible) lines.push(device.webGpu ? "This browser gives the game no graphics chip, so it can’t run here." : "This browser has no WebGPU, so the game can’t run here.");
-  if (simpleOnly) lines.push("This browser offers only what the simple graphics need, so the game draws those.");
+  if (simpleOnly) lines.push("This browser can draw only the simple picture, so nothing else was measured.");
   if (device && !device.webTransport) lines.push("This browser has no WebTransport, so it can’t join a match.");
-  if (even) lines.push(describePace({ ...findings, even }));
-  // The simple graphics are drawn at a size of their own.
+  if (chosen) lines.push(`${chosen === "simple" ? "The settings say Simple, so the game draws the simple picture here." : "The game finds this phone too slow for the realistic picture, so it draws the simple one unless the settings say otherwise."} This page tries the realistic one all the same.`);
+  if (realisticFailed) lines.push("The realistic picture couldn’t start here. The report says what failed.");
+  const both = Boolean(chosen || simplePicture);
+  if (even) lines.push(describePace(both ? "In the realistic picture the game" : "The game", { ...findings, even }));
+  if (simplePicture?.even) lines.push(describePace("In the simple picture the game", { wantedMs, ...simplePicture, even: simplePicture.even }));
+  // The simple picture is drawn at a size of its own.
   const { simple, ...full } = presets ?? {}, [preset] = Object.values(full);
   if (preset) lines.push(describePresets(full, wantedMs, `${preset.size}, which Automatic resolution doesn’t keep to`));
   if (simple) lines.push(describePresets({ simple }, wantedMs, simple.size));
-  if (opening && Number.isFinite(opening.firstMs)) lines.push(describeOpening(opening));
+  if (opening && Number.isFinite(opening.firstMs)) lines.push(describeOpening(`Opening the game${both ? " in the realistic picture" : ""}`, opening));
+  if (simplePicture?.opening && Number.isFinite(simplePicture.opening.firstMs)) lines.push(describeOpening(`Opening it in the simple picture${opening ? " before that" : ""}`, simplePicture.opening));
   if (shaders) lines.push(shaders);
   if (heat) lines.push(heat.lastMs > 1.15 * heat.firstMs ? `After some minutes of sailing, a picture took ${percent(heat.lastMs / heat.firstMs - 1)} longer. The device got hot, or was busy with something else.` : "The device stayed as fast after some minutes of sailing.");
   if (connection) {
