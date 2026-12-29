@@ -61,7 +61,9 @@ Only the owner drops or reorders wanted items.
   that move with the water instead of the sea, for the weakest phones. It shows
   the same amount of sea as the other levels. Published as the trial "Simple
   graphics"; whether it becomes a level is open until it has been played on a
-  real phone.
+  real phone. Phones whose browser has only WebGPU's compatibility mode start in
+  it by themselves and have nothing else, so whatever replaces the trial must
+  keep them playing.
 
 ### Life, air and sky
 

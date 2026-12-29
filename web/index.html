@@ -43,6 +43,7 @@
             <button id="leave" class="quiet" type="button" hidden>Leave boat</button>
             <button id="copy-link" class="quiet" type="button" hidden>Copy link for a friend</button>
           </form>
+          <p id="simple-only" hidden>This device can only show the simple picture.</p>
           <div id="salvage-offer" class="salvage-offer">
             <button id="salvage" type="button" aria-describedby="salvage-about" disabled>Salvage run</button>
             <span id="salvage-about">Alone at sea, where other boats have been in trouble: sail up to the cargo adrift, slowly, and your crew hauls it in. The trader at anchor pays for it, the drier the better. An early trial.</span>
@@ -81,7 +82,7 @@
         <form id="graphics-form">
           <fieldset id="graphics-controls" disabled>
             <legend>Graphics</legend>
-            <div class="setting" role="radiogroup" aria-labelledby="graphics-quality" aria-describedby="graphics-quality-hint">
+            <div class="setting full-graphics" role="radiogroup" aria-labelledby="graphics-quality" aria-describedby="graphics-quality-hint">
               <span id="graphics-quality">Visual detail</span>
               <p class="hint" id="graphics-quality-hint">Performance suits phones, Balanced laptops, Quality desktops.</p>
               <div class="choices">
@@ -92,7 +93,7 @@
             </div>
             <div class="setting" role="radiogroup" aria-labelledby="graphics-resolution" aria-describedby="graphics-resolution-hint">
               <span id="graphics-resolution">Resolution</span><output id="graphics-drawn" aria-live="off"></output>
-              <p class="hint" id="graphics-resolution-hint">More pixels show finer sea and land and use more power. Automatic <span id="graphics-automatic">lowers the resolution to hold the frame rate</span> and draws fewer pixels at night, when the eye sees less.</p>
+              <p class="hint" id="graphics-resolution-hint">More pixels show finer sea and land and use more power. <span class="full-graphics">Automatic <span id="graphics-automatic">lowers the resolution to hold the frame rate</span> and draws fewer pixels at night, when the eye sees less.</span></p>
               <div class="choices">
                 <label><input type="radio" name="resolution" value="auto" /><span>Automatic</span></label>
                 <label><input type="radio" name="resolution" value="half" /><span>Half</span></label>
@@ -136,7 +137,7 @@
             </div>
           </div>
         </section>
-        <section id="trial-settings" hidden>
+        <section id="trial-settings" class="full-graphics" hidden>
           <h3>Trials</h3>
           <p class="hint">Unfinished features to try. The choice stays on this device.</p>
           <button id="trial-reload" type="button" hidden>Reload to apply</button>

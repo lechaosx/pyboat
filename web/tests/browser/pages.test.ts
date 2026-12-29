@@ -23,7 +23,7 @@ after(() => site?.close());
 const shorten = (text: string): string =>
   text.split("\n").map((line) => line.slice(0, 300)).join("\n");
 
-async function openPage(path: string, ready: (page: Page) => Promise<void>, datagrams = true): Promise<void> {
+async function openPage(path: string, ready: (page: Page) => Promise<void>, { datagrams = true, olderPhone = false } = {}): Promise<void> {
   const executablePath = process.env["CHROMIUM"];
   const browser = await chromium.launch({
     ...(executablePath ? { executablePath } : { channel: "chromium" }),
@@ -33,7 +33,7 @@ async function openPage(path: string, ready: (page: Page) => Promise<void>, data
       "--enable-features=Vulkan",
       "--use-vulkan=swiftshader",
       "--use-angle=swiftshader",
-      "--use-webgpu-adapter=swiftshader",
+      `--use-webgpu-adapter=${olderPhone ? "opengles" : "swiftshader"}`,
       // The published build has the real server's address compiled in. This
       // leads it, and anything else a page asks for, to this machine.
       "--host-resolver-rules=MAP * 127.0.0.1",
@@ -87,6 +87,13 @@ async function openPage(path: string, ready: (page: Page) => Promise<void>, data
         };
       };
     });
+    // Chromium on Linux falls back to software Vulkan here, which no phone has.
+    if (olderPhone) await page.addInitScript(() => {
+      const requestAdapter = GPU.prototype.requestAdapter;
+      GPU.prototype.requestAdapter = async function (options) {
+        return options?.featureLevel === "compatibility" ? requestAdapter.call(this, options) : null;
+      };
+    });
     if (!datagrams) await page.addInitScript(() => { Reflect.deleteProperty(WebTransport.prototype, "datagrams"); });
     const drawn = async () => {
       await page.goto(new URL(path, site.resolvedUrls!.local[0]).href);
@@ -118,11 +125,13 @@ async function openPage(path: string, ready: (page: Page) => Promise<void>, data
 }
 
 describe("the built pages", { concurrency: true }, () => {
-  for (const [variant, trial, resolution, datagrams] of [
-    ["", "", 0.5, true],
-    [" with the simple trial", "&trial=simple", 1, true],
+  for (const [variant, trial, resolution, device] of [
+    ["", "", 0.5, {}],
+    [" with the simple trial", "&trial=simple", 1, {}],
     // As reported of Safari on iOS 26.6 (WebKit bug 322201).
-    [" without datagrams", "", 0.5, false],
+    [" without datagrams", "", 0.5, { datagrams: false }],
+    // Only WebGPU's compatibility mode, over OpenGL ES 3.1.
+    [" on an older phone", "", 1, { olderPhone: true }],
   ] as const) test(`Set sail pressed at once ends at sea, and a connection that carries nothing is replaced${variant}`, async (t) => {
     const server = spawn("cargo", ["run", "--locked", "-p", "server", "--", "127.0.0.1:0"], {
       cwd: join(web, ".."),
@@ -155,13 +164,14 @@ describe("the built pages", { concurrency: true }, () => {
         assert.equal(await title.textContent(), "At the helm");
 
         await page.locator("#game.shown").waitFor();
-        // Only the simple trial ignores the chosen resolution.
+        // The simple graphics never draw fewer pixels than the window has.
         const width = await page.evaluate(() => innerWidth);
         await page.locator("#menu-open").click();
         await page.locator("#graphics-open").click();
+        assert.equal(await page.getByRole("radiogroup", { name: "Visual detail" }).isVisible(), !("olderPhone" in device));
         await page.locator("#graphics-drawn").filter({ hasText: `${resolution * width} × ` }).waitFor();
       },
-      datagrams,
+      device,
     );
   });
 

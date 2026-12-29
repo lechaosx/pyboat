@@ -1799,7 +1799,9 @@ async fn open_canvas(
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("WebGPU device"),
             required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::default(),
+            // Adapters of WebGPU's compatibility mode, which draw only the simple
+            // graphics, have less.
+            required_limits: wgpu::Limits::default().or_worse_values_from(&adapter.limits()),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::MemoryUsage,
             trace: wgpu::Trace::Off,

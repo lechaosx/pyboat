@@ -32,7 +32,7 @@ after(async () => {
 
 async function loadPage(page: Page, timeout = 30_000, search = ""): Promise<void> {
   // Not every machine has the WebGPU that the page asks for first.
-  await page.addInitScript(() => { Object.defineProperty(navigator, "gpu", { value: {} }); });
+  await page.addInitScript(() => { Object.defineProperty(navigator, "gpu", { value: { requestAdapter: async () => ({}) } }); });
   await page.goto(site.resolvedUrls!.local[0]! + search, { timeout });
 }
 async function openPage(t: TestContext, beside?: Page, prepare?: () => void): Promise<Page> {

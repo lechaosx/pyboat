@@ -1,6 +1,7 @@
 // The simple picture's three draws: the ground on a coarse mesh, dots that float on
 // the sea, and flat shapes over both. simple_trial.rs says what they show;
-// `Uniforms` there lays out the state.
+// `Uniforms` there lays out the state. All of it keeps to the rules of
+// WebGPU's compatibility mode, the only one that many older phones offer.
 
 struct Wave {
     wave_number_per_m: vec2<f32>,
@@ -160,8 +161,8 @@ fn fragment_surface(surface: Surface) -> @location(0) vec4<f32> {
 struct Dot {
     @builtin(position) position: vec4<f32>,
     @location(0) from_center_m: vec2<f32>,
-    @location(1) @interpolate(flat) radius_m: f32,
-    @location(2) @interpolate(flat) alpha: f32,
+    @location(1) @interpolate(flat, either) radius_m: f32,
+    @location(2) @interpolate(flat, either) alpha: f32,
 }
 
 // A piece of the water's surface, which the waves carry around its place in calm
@@ -212,7 +213,7 @@ fn fragment_dot(point: Dot) -> @location(0) vec4<f32> {
 struct Shape {
     @builtin(position) position: vec4<f32>,
     @location(0) from_start_m: vec2<f32>,
-    @location(1) @interpolate(flat) length_and_radius_m: vec2<f32>,
+    @location(1) @interpolate(flat, either) length_and_radius_m: vec2<f32>,
     @location(2) color: vec4<f32>,
 }
 

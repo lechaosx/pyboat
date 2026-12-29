@@ -1,6 +1,7 @@
 import { deadZoneAround, pointerVector, SteeringKeys, StickRests, withDeadZone, worldSteering } from "./steering";
 import "./style.css";
 import { SailingAudio } from "./audio";
+import { onlyCompatibleGraphics } from "./compatible-graphics";
 import { reloadIfOutdated } from "./freshness";
 import { direct, GamepadPresses, press as pressFocused } from "./gamepad";
 import { trialOn } from "./trial-choice";
@@ -50,6 +51,7 @@ const errorDetails = document.querySelector<HTMLDetailsElement>("#error-details"
 const errorMessage = document.querySelector<HTMLElement>("#error-message")!;
 const lostMessage = document.querySelector<HTMLElement>("#lost")!;
 const steeringHint = document.querySelector<HTMLElement>("#steering-hint")!;
+const simpleOnlyNote = document.querySelector<HTMLElement>("#simple-only")!;
 const scale = document.querySelector<HTMLElement>("#scale")!;
 const scaleLabel = document.querySelector<HTMLElement>("#scale-label")!;
 const scaleLine = document.querySelector<HTMLElement>("#scale-line")!;
@@ -278,7 +280,7 @@ if ("pressed" in joinForm.dataset && document.hasFocus()) pressEarly();
 else if (matchMedia("(pointer: fine)").matches) joinButton.focus();
 function showFailure(title: string, message: string, detail: unknown, action = "Reload", act = (): void => location.reload()): void {
   showPanel("home");
-  for (const element of [course, captain, leaveButton, salvageOffer, copyLinkButton, watch, runBar, traderMark, actions, lostMessage, steeringHint]) element.hidden = true;
+  for (const element of [course, captain, leaveButton, salvageOffer, copyLinkButton, watch, runBar, traderMark, actions, lostMessage, steeringHint, simpleOnlyNote]) element.hidden = true;
   welcomeTitle.textContent = title; status.textContent = message;
   errorMessage.textContent = String(detail); errorDetails.hidden = false;
   sailWhenReady = false; joinButton.classList.remove("waiting");
@@ -325,6 +327,7 @@ let stopGame = (error: unknown): void => {
   if (missing && !isSecureContext) showFailure("The game needs https", "Browsers only run it over a secure connection.", error, "Open with https", () => { location.protocol = "https:"; });
   // Every browser on an iPhone or iPad runs on the system's own engine.
   else if (missing) showFailure("This browser can’t run the game", `It lacks ${missing}. Update the browser and the system, or open the link in Chrome on a computer or an Android phone.`, error, "Copy link", () => void copyLink(joinButton, "Copy link"));
+  else if (/no graphics adapter/.test(String(error)) && matchMedia("(pointer: coarse)").matches) showFailure("The browser can’t use this phone’s graphics", "Update the phone and Chrome, then open the game in Chrome. It can’t use every phone’s graphics yet, so if that doesn’t help, play on another device.", `${error}. Older phones need Chrome 146 or newer.`, "Try again");
   else if (/no graphics adapter/.test(String(error))) showFailure("No graphics hardware found", "Turn on graphics acceleration in the browser’s settings, or try another browser or device.", error, "Try again");
   else if (/not enough memory|out of memory/i.test(String(error))) showFailure("Not enough graphics memory", "Close other tabs and programs, then try again.", error, "Try again");
   else showFailure("The game didn’t start", "Check your internet connection and try again.", error, "Try again");
@@ -418,10 +421,15 @@ function boatKey(): Promise<string> {
 }
 try {
   if (missing) throw new Error(`${missing} unavailable`);
+  // The download hides the time this takes.
+  const asked = onlyCompatibleGraphics(navigator.gpu);
   await downloadEngine();
   const { BrowserGame } = await import("browser");
-  const game = await BrowserGame.create(canvas, savedGraphics.toString(), await boatKey(), trialOn("simple"), trialOn("night"), trialOn("bright"), trialOn("surf"));
+  const simpleOnly = await asked;
+  const game = await BrowserGame.create(canvas, savedGraphics.toString(), await boatKey(), simpleOnly || trialOn("simple"), trialOn("night"), trialOn("bright"), trialOn("surf"));
   document.querySelector<HTMLFieldSetElement>("#graphics-controls")!.disabled = false;
+  simpleOnlyNote.hidden = !simpleOnly;
+  if (simpleOnly) for (const setting of document.querySelectorAll<HTMLElement>(".full-graphics")) setting.hidden = true;
   let previousTimeMs = performance.now();
   let lastPresentedFrames = game.presented_frames();
   let quickFrames = 0;
@@ -487,9 +495,10 @@ try {
     const values = new URLSearchParams(game.graphics_settings());
     shownPixelRatio = devicePixelRatio;
     // Where two resolutions draw the same on this screen, one button stands for both.
-    const [twin, shown] = shownPixelRatio <= 1 ? ["window", "full"] : shownPixelRatio === 2 ? ["half", "window"] : [];
-    if (values.get("resolution") === twin) values.set("resolution", shown!);
-    for (const input of document.querySelectorAll<HTMLInputElement>("input[name=resolution]")) input.disabled = input.parentElement!.hidden = input.value === twin;
+    // The simple graphics draw every choice but the full one alike, or nearly so.
+    const [twins, shown]: [string[], string?] = simpleOnly ? [["half", "window"], "auto"] : shownPixelRatio <= 1 ? [["window"], "full"] : shownPixelRatio === 2 ? [["half"], "window"] : [[]];
+    if (twins.includes(values.get("resolution")!)) values.set("resolution", shown!);
+    for (const input of document.querySelectorAll<HTMLInputElement>("input[name=resolution]")) input.disabled = input.parentElement!.hidden = twins.includes(input.value);
     const screenRate = graphicsForm.querySelector<HTMLInputElement>("input[name=fps][value='0']")!;
     document.querySelector("#graphics-automatic")!.textContent = values.get("fps") === "0" ? "keeps the window’s size at the screen’s frame rate" : "lowers the resolution to hold the frame rate";
     screenRate.disabled = screenRate.parentElement!.hidden = quickFrames < 30 && values.get("fps") !== "0";
