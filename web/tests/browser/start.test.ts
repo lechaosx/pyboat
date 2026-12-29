@@ -1167,6 +1167,14 @@ test("a device that can't start the realistic picture says so and starts with th
 });
 
 test("a page that died while the realistic picture started gives way to the simple one on the next visit", async (t) => {
+  const loseServer = async (page: Page): Promise<void> => {
+    await page.evaluate(async () => {
+      window.startEngine();
+      while (!window.engine) await Promise.resolve();
+      window.engine.presented_frames = () => 0;
+    });
+    await answer(page, "unreachable");
+  };
   // A page that stays open stands in for one that died: neither tells that it ends.
   for (const [end, picture, before] of [
     ["died while starting", "Simple", async () => {}],
@@ -1179,6 +1187,11 @@ test("a page that died while the realistic picture started gives way to the simp
       await startEngine(page);
       await page.waitForFunction(() => window.engine.presented_frames() > 30);
       await answer(page, "ready");
+    }],
+    ["ended while the server was out of reach", "Realistic", loseServer],
+    ["died at the first picture after the server came back", "Simple", async (page: Page) => {
+      await loseServer(page);
+      await answer(page, "loading");
     }],
   ] as const) {
     const page = await openPage(t);

@@ -62,15 +62,17 @@ const graphicsStorageKey = "graphics-settings";
 let savedGraphics = new URLSearchParams();
 try { savedGraphics = new URLSearchParams(localStorage.getItem(graphicsStorageKey) ?? ""); } catch { /* Session settings still work without storage. */ }
 const graphicsOverrides = new URLSearchParams(location.search);
-// Kept while the realistic picture starts, unless the page is left or hidden. So a
-// visit that finds it follows one that the browser ended, often for lack of memory.
+// Kept while the realistic picture starts, unless the page is left or hidden or waits
+// for the server. So a visit that finds it follows one that the browser ended, often
+// for lack of memory.
 const realisticStartKey = "realistic-start";
 let realisticStarts = false;
+let startWaits = false;
 let diedStarting = false;
 function markRealisticStart(starts: boolean): void {
   realisticStarts = starts;
   try {
-    if (starts && !document.hidden) localStorage.setItem(realisticStartKey, "started");
+    if (starts && !startWaits && !document.hidden) localStorage.setItem(realisticStartKey, "started");
     else localStorage.removeItem(realisticStartKey);
   } catch { /* Then the next visit starts as this one did. */ }
 }
@@ -931,6 +933,13 @@ try {
       hintSteering(inputEnabled(), orders.some(Boolean));
       // The run, unlike the match, waits while the menu is open.
       const salvageWaits = currentState === "salvaging" && Boolean(menuButton.hidden);
+      // The programs are built by now, and without a connection nothing is drawn, but
+      // the first pictures can still end the page.
+      const state = game.session_state(), waits = state === "connecting" || state in troubles;
+      if (realisticStarts && waits !== startWaits) {
+        startWaits = waits;
+        markRealisticStart(true);
+      }
       game.frame(elapsedSeconds, Math.min(elapsedSeconds, (Date.now() - wokenMs) / 1000), salvageWaits);
       updateSession();
       if (currentState === "salvaging") showRun(game.salvage_state()!);
