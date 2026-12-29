@@ -7,6 +7,8 @@ mod boat_lighting_tests;
 #[cfg(test)]
 mod lantern_tests;
 #[cfg(test)]
+mod submission_tests;
+#[cfg(test)]
 mod wake_tests;
 
 use browser::{
@@ -41,6 +43,10 @@ mod bench;
 
 const MAXIMUM_CAPTURE_PIXELS: u64 = 4096 * 4096;
 const CLIP_FRAMES_PER_SECOND: f64 = 30.0;
+/// The most pixels of the view one submission draws. A driver resets a card that
+/// takes too long over one submission, amdgpu after 2 s by default, which can end
+/// the desktop session, and `scene_direct` takes that long over a few megapixels.
+const STRIP_PIXELS: u32 = 1 << 17;
 
 /// The scene's binding of the adapting field.
 const ADAPTING_FIELD_LAYOUT_ENTRY: wgpu::BindGroupLayoutEntry = wgpu::BindGroupLayoutEntry {
@@ -2452,7 +2458,7 @@ async fn hardware_device(
     let (device, queue) = adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("Playground capture device"),
-            required_features: adapter.features() & optional_features,
+            required_features: SUBMISSION_END_FEATURES | adapter.features() & optional_features,
             required_limits: wgpu::Limits::default(),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::MemoryUsage,
@@ -3163,7 +3169,7 @@ fn render_world(
                 &grids,
             );
         }
-        queue.submit([encoder.finish()]);
+        submit_to_end(device, queue, encoder)?;
     }
     let (terrain_cache_frame, baked_surface_frame) = frames.unwrap();
     let (scene_buffer, scene_bind_group) = scene_bind_group(
@@ -3443,7 +3449,21 @@ fn render_world(
         },
         |vision| vision.luminance_view.clone(),
     );
-    {
+    submit_to_end(device, queue, encoder)?;
+    let grids = capture_field_grids(options)?;
+    // An even number of rows keeps the 2x2 pixel blocks that derivatives span whole.
+    let strip_rows = STRIP_PIXELS / options.width / 2 * 2;
+    for top in (0..options.height).step_by(strip_rows as usize) {
+        let load = |clear| {
+            if top == 0 {
+                wgpu::LoadOp::Clear(clear)
+            } else {
+                wgpu::LoadOp::Load
+            }
+        };
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("scene strip encoder"),
+        });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("playground capture pass"),
             color_attachments: &[
@@ -3452,7 +3472,7 @@ fn render_world(
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        load: load(wgpu::Color::BLACK),
                         store: wgpu::StoreOp::Store,
                     },
                 }),
@@ -3461,7 +3481,7 @@ fn render_world(
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(SURFACE_HEIGHT_CLEAR),
+                        load: load(SURFACE_HEIGHT_CLEAR),
                         store: wgpu::StoreOp::Store,
                     },
                 }),
@@ -3470,7 +3490,7 @@ fn render_world(
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        load: load(wgpu::Color::TRANSPARENT),
                         store: wgpu::StoreOp::Store,
                     },
                 }),
@@ -3480,13 +3500,19 @@ fn render_world(
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        pass.set_scissor_rect(0, top, options.width, strip_rows.min(options.height - top));
         draw_scene(
             &mut pass,
             &fragment_scene_bind_group,
-            &capture_field_grids(options)?,
+            &grids,
             ScenePicture::View,
         );
+        drop(pass);
+        submit_to_end(device, queue, encoder)?;
     }
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("playground capture finish encoder"),
+    });
     if let (Some((sprites, world_geometry, scene, cloth)), Some(_)) = (boat.as_mut(), adaptation) {
         let unhidden = options.boat_unhidden.then(|| {
             let view = surface_height_texture(device, (options.width, options.height))
@@ -3552,16 +3578,8 @@ fn render_world(
     let rgba = read_texture(device, queue, encoder, &texture)?;
     let adapting_field = adapting_field_readback
         .map(|buffer| {
-            buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-            device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .map_err(|error| format!("adapting field readback failed: {error}"))?;
-            let bytes = buffer
-                .slice(..)
-                .get_mapped_range()
-                .map_err(|error| format!("failed to read the adapting field: {error}"))?;
             Ok::<_, String>(
-                bytes
+                read_buffer(device, &buffer)?
                     .as_chunks::<{ ADAPTING_FIELD_ROW_BYTES as usize }>()
                     .0
                     .iter()
@@ -3956,6 +3974,75 @@ fn vision_output_view(texture: &wgpu::Texture) -> wgpu::TextureView {
     })
 }
 
+/// What `submit_to_end` needs of a device.
+const SUBMISSION_END_FEATURES: wgpu::Features =
+    wgpu::Features::TIMESTAMP_QUERY.union(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
+
+/// Submits `encoder` and waits for it, failing unless the card ran it to its end.
+fn submit_to_end(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    mut encoder: wgpu::CommandEncoder,
+) -> Result<(), String> {
+    let end = stamp_end(device, &mut encoder);
+    queue.submit([encoder.finish()]);
+    check_end(device, &end)
+}
+
+/// A zero over which the card writes the time once it has run `encoder`'s commands.
+/// After amdgpu reset the card, wgpu has reported success over a black picture.
+fn stamp_end(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) -> wgpu::Buffer {
+    let end = device.create_query_set(&wgpu::QuerySetDescriptor {
+        label: Some("submission end"),
+        ty: wgpu::QueryType::Timestamp,
+        count: 1,
+    });
+    let resolve = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("submission end resolve"),
+        size: 8,
+        usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let readback = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("submission end readback"),
+        contents: &[0; 8],
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+    });
+    encoder.write_timestamp(&end, 0);
+    encoder.resolve_query_set(&end, 0..1, &resolve, 0);
+    encoder.copy_buffer_to_buffer(&resolve, 0, &readback, 0, 8);
+    readback
+}
+
+fn check_end(device: &wgpu::Device, end: &wgpu::Buffer) -> Result<(), String> {
+    match read_buffer(device, end) {
+        Ok(stamp) if *stamp != [0; 8] => Ok(()),
+        _ => Err(
+            "the graphics card was lost or reset before it finished drawing; \
+                  see the kernel log"
+                .to_owned(),
+        ),
+    }
+}
+
+/// Waits for what is submitted and reads `buffer`.
+fn read_buffer(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<wgpu::BufferView, String> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+        sender.send(result).unwrap();
+    });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(|error| format!("capture GPU poll failed: {error}"))?;
+    receiver
+        .recv()
+        .map_err(|error| format!("capture readback stopped: {error}"))?
+        .map_err(|error| format!("capture readback failed: {error}"))?;
+    buffer
+        .get_mapped_range(..)
+        .map_err(|error| format!("failed to read capture: {error}"))
+}
+
 /// Submits `encoder` after copying `texture` out and returns its tightly packed RGBA rows.
 fn read_texture(
     device: &wgpu::Device,
@@ -3999,23 +4086,8 @@ fn read_texture(
         },
         texture.size(),
     );
-    queue.submit([encoder.finish()]);
-    let slice = readback.slice(..);
-    let (sender, receiver) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |result| {
-        sender.send(result).unwrap();
-    });
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .map_err(|error| format!("capture GPU poll failed: {error}"))?;
-    receiver
-        .recv()
-        .map_err(|error| format!("capture readback stopped: {error}"))?
-        .map_err(|error| format!("capture readback failed: {error}"))?;
-    let data = slice
-        .get_mapped_range()
-        .map_err(|error| format!("failed to read capture: {error}"))?;
-    Ok(data
+    submit_to_end(device, queue, encoder)?;
+    Ok(read_buffer(device, &readback)?
         .chunks_exact(padded_bytes_per_row as usize)
         .flat_map(|row| &row[..bytes_per_row as usize])
         .copied()

@@ -25,7 +25,7 @@ use super::{
     capture_baked_surface_frame, capture_boat_scene, capture_camera, capture_field_grids,
     capture_open_water, capture_terrain_cache_frame, capture_texture, capture_wave_tile_uniforms,
     default_options, fullscreen_vertices, hardware_device, parse_seed, prepare_surf_trial,
-    read_texture, scene_uniforms, uniform_layout, validate_capture_dimensions,
+    read_texture, scene_uniforms, submit_to_end, uniform_layout, validate_capture_dimensions,
     validate_capture_spatial_inputs, validate_time_seconds, vision_output_view, write_png,
 };
 
@@ -597,7 +597,7 @@ impl ModeRenderer {
                     &surface_frame,
                     None,
                 );
-                queue.submit([fill_encoder.finish()]);
+                submit_to_end(device, queue, fill_encoder)?;
                 terrain_cache.commit();
                 baked_surface.commit();
             }
@@ -895,7 +895,7 @@ impl Boats {
             output_size,
             pixel_footprint_m,
         );
-        queue.submit([encoder.finish()]);
+        submit_to_end(device, queue, encoder)?;
         Ok(boats)
     }
 
@@ -1832,7 +1832,7 @@ fn submit_timed(
         );
     }
     let started = Instant::now();
-    queue.submit([encoder.finish()]);
+    submit_to_end(device, queue, encoder)?;
     let mapped = timestamps.map(|timestamps| {
         let (sender, receiver) = std::sync::mpsc::channel();
         timestamps
