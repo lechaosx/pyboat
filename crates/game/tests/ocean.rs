@@ -39,7 +39,7 @@ fn orbital_displacement_changes_at_the_orbital_velocity() {
 }
 
 #[test]
-fn the_simple_trial_waves_of_a_deep_sea_displace_its_surface() {
+fn the_simple_waves_of_a_deep_sea_displace_its_surface() {
     let world = geometry();
     let (position_m, sea) = (0..40)
         .map(|index| Vector::new(-39_999.75 + 2_000.0 * index as f32, 6_250.0))
@@ -55,7 +55,7 @@ fn the_simple_trial_waves_of_a_deep_sea_displace_its_surface() {
     let displacement_m = sea_orbital_displacement_m(world, SEED, TICK, 0.0, position_m, &sea);
     let at_m = position_m.as_dvec2();
     let summed_m = sea
-        .simple_trial_waves(&ocean_wave_table(world, SEED, TICK, 0.0))
+        .simple_waves(&ocean_wave_table(world, SEED, TICK, 0.0))
         .map(|(mode, amplitude_m)| {
             let wave = DVec2::new(mode.wave_number_x_per_m, mode.wave_number_y_per_m);
             -amplitude_m * (wave.dot(at_m) + mode.phase_rad).sin() * wave.normalize()

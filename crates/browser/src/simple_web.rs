@@ -1,9 +1,9 @@
 use super::*;
-use crate::{Flotsam, SimpleTrialFrame, SimpleTrialPicture};
+use crate::{Flotsam, SimpleFrame, SimplePicture};
 
 /// The simple picture in the page's canvas. It builds its own small
 /// shader and nothing of the scene's.
-pub(super) struct SimpleTrialRenderer {
+pub(super) struct SimpleRenderer {
     _page_gpu_session: PageGpuSession,
     canvas: HtmlCanvasElement,
     device: wgpu::Device,
@@ -12,7 +12,7 @@ pub(super) struct SimpleTrialRenderer {
     config: wgpu::SurfaceConfiguration,
     configured: bool,
     terminal_error: Arc<AtomicBool>,
-    picture: SimpleTrialPicture,
+    picture: SimplePicture,
     flotsam: Vec<Flotsam>,
     graphics: GraphicsSettings,
     frame_queue: FrameQueue,
@@ -25,7 +25,7 @@ fn pixel_ratio(graphics: GraphicsSettings) -> f64 {
     graphics.picture_scale(device_pixel_ratio()).pixel_ratio
 }
 
-impl SimpleTrialRenderer {
+impl SimpleRenderer {
     pub(super) async fn new(
         canvas: HtmlCanvasElement,
         graphics: GraphicsSettings,
@@ -38,7 +38,7 @@ impl SimpleTrialRenderer {
             config,
             terminal_error,
         } = open_canvas(&canvas, pixel_ratio(graphics), false).await?;
-        let picture = SimpleTrialPicture::new(&device, config.format);
+        let picture = SimplePicture::new(&device, config.format);
         pipelines_built().await?;
         Ok(Self {
             _page_gpu_session: page_gpu_session,
@@ -60,7 +60,7 @@ impl SimpleTrialRenderer {
     }
 }
 
-impl Picture for SimpleTrialRenderer {
+impl Picture for SimpleRenderer {
     fn canvas(&self) -> &HtmlCanvasElement {
         &self.canvas
     }
@@ -121,7 +121,7 @@ impl Picture for SimpleTrialRenderer {
             &self.queue,
             &frame.texture.create_view(&Default::default()),
             size,
-            &SimpleTrialFrame {
+            &SimpleFrame {
                 world_geometry,
                 match_seed,
                 clock,

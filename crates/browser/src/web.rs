@@ -3147,8 +3147,8 @@ impl Renderer {
     }
 }
 
-#[path = "simple_trial_web.rs"]
-mod simple_trial;
+#[path = "simple_web.rs"]
+mod simple;
 
 /// What a `PictureStyle` draws the game into the page's canvas with.
 trait Picture {
@@ -3291,7 +3291,7 @@ struct PictureSource {
 impl PictureSource {
     async fn build(self, graphics: GraphicsSettings) -> BuiltPicture {
         let picture: Box<dyn Picture> = if graphics.picture == PictureStyle::Simple {
-            Box::new(simple_trial::SimpleTrialRenderer::new(self.canvas, graphics).await?)
+            Box::new(simple::SimpleRenderer::new(self.canvas, graphics).await?)
         } else {
             if self.night_trial {
                 crate::start_night_trial();

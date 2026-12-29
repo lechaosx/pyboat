@@ -399,7 +399,7 @@ pub struct PictureScale {
 /// What the game draws itself with. Each has shader programs of its own.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PictureStyle {
-    /// Plain shapes, in simple_trial.rs. No preset changes it.
+    /// Plain shapes, in simple.rs. No preset changes it.
     Simple,
     Realistic,
 }

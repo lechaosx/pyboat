@@ -1,7 +1,7 @@
 //! The simple picture shows the water's motion and the ground as the simulation has
 //! them.
 
-use browser::{BoatScene, SimpleTrialFrame, SimpleTrialPicture, boat_scene};
+use browser::{BoatScene, SimpleFrame, SimplePicture, boat_scene};
 use game::{
     dinghy_parameters, procedural_ground_elevation_m, procedural_water_depth_m,
     procedural_water_height_m, procedural_world_environment, sea_orbital_displacement_m,
@@ -46,7 +46,7 @@ impl Picture {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             });
-            let mut picture = SimpleTrialPicture::new(&device, format);
+            let mut picture = SimplePicture::new(&device, format);
             let mut drawn_tick = frames[0].1;
             for &(camera_m, tick, scenes) in frames {
                 picture.draw(
@@ -54,7 +54,7 @@ impl Picture {
                     &queue,
                     &target.create_view(&Default::default()),
                     (SIZE, SIZE),
-                    &SimpleTrialFrame {
+                    &SimpleFrame {
                         world_geometry: WorldGeometry::default(),
                         match_seed: SEED,
                         clock: (tick, 0.0),

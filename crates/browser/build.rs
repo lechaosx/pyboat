@@ -437,7 +437,7 @@ fn main() {
     }
     write_diagnostic_lookup();
     write_shader(
-        &read_component("src/shader/simple-trial.wgsl"),
+        &read_component("src/shader/simple.wgsl"),
         &[
             "vertex_surface",
             "fragment_surface",
@@ -446,7 +446,7 @@ fn main() {
             "vertex_shape",
             "fragment_shape",
         ],
-        "simple-trial.wgsl",
+        "simple.wgsl",
     );
 }
 

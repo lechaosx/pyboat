@@ -1,5 +1,5 @@
 // The simple picture's three draws: the ground on a coarse mesh, dots that float on
-// the sea, and flat shapes over both. simple_trial.rs says what they show;
+// the sea, and flat shapes over both. simple.rs says what they show;
 // `Uniforms` there lays out the state. All of it keeps to the rules of
 // WebGPU's compatibility mode, the only one that many older phones offer.
 
@@ -43,7 +43,7 @@ struct Simple {
 @group(0) @binding(1) var ground: texture_2d<f32>;
 @group(0) @binding(2) var linear_sampler: sampler;
 // At each vertex how well the eye makes out something unlit, from `Sight::of` in
-// simple_trial.rs, and whether sea ice covers it.
+// simple.rs, and whether sea ice covers it.
 @group(0) @binding(3) var sight: texture_2d<f32>;
 
 // The share of contrast that fog leaves at 9 by 9 nodes from the view's top left
@@ -151,7 +151,7 @@ fn seen_at(position_m: vec2<f32>) -> f32 {
 
 // Where a piece of the water's surface is that would lie at `calm_m` on a calm sea.
 // The waves carry it around as `sea_orbital_displacement_m` in ocean.rs does, and
-// `Waves::displacement_m` in simple_trial.rs repeats this.
+// `Waves::displacement_m` in simple.rs repeats this.
 fn carried_m(calm_m: vec2<f32>) -> vec2<f32> {
     var displacement_m = vec2<f32>(0.0);
     for (var index = 0u; index < simple.wave_count; index++) {

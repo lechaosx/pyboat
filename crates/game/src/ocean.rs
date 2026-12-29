@@ -1111,7 +1111,7 @@ impl SeaComponents {
 
     /// The modes that make up this sea at `table`'s clock, each with its
     /// amplitude before the depth limits them all.
-    pub fn simple_trial_waves(
+    pub fn simple_waves(
         &self,
         table: &OceanWaveTable,
     ) -> impl Iterator<Item = (OceanWaveMode, f64)> {

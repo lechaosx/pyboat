@@ -119,11 +119,7 @@ struct Sight {
 }
 
 impl Sight {
-    fn new(
-        world_geometry: WorldGeometry,
-        frame: &SimpleTrialFrame,
-        sky: CelestialLighting,
-    ) -> Self {
+    fn new(world_geometry: WorldGeometry, frame: &SimpleFrame, sky: CelestialLighting) -> Self {
         let light = (sky.ambient_intensity
             + sky.sun_intensity * sky.sun_direction[2].max(0.0)
             + sky.moon_intensity * sky.moon_direction[2].max(0.0))
@@ -179,7 +175,7 @@ impl Sight {
 }
 
 /// Nodes along each side of the view between which the fog is interpolated.
-/// Keep synchronized with simple-trial.wgsl.
+/// Keep synchronized with simple.wgsl.
 const FOG_NODES: usize = 9;
 
 /// `sky` without what a shower's cloud takes of the Sun's and the Moon's light,
@@ -199,7 +195,7 @@ fn rain_transmittance(rain_index: f32) -> f32 {
     (-0.5 * 0.365e-3 * 250.0 * rain_rate_mm_h(rain_index).powf(0.63)).exp()
 }
 
-/// `Simple` in simple-trial.wgsl.
+/// `Simple` in simple.wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Uniforms {
@@ -321,7 +317,7 @@ struct Waves {
 impl Waves {
     /// How far a wave carries the water from `calm_m`, a place from the view's
     /// centre where the sea is `depth_m` deep and the eye makes out `seen`.
-    /// `carried_m` in simple-trial.wgsl is the original.
+    /// `carried_m` in simple.wgsl is the original.
     fn displacement_m(&self, calm_m: Vector, depth_m: f32, seen: f32) -> Vector {
         let limit_m = 0.78 * depth_m.max(0.0);
         let share = if limit_m > 0.0 && self.height_m > 0.0 {
@@ -803,7 +799,7 @@ impl Gusts {
 }
 
 /// What a frame shows.
-pub struct SimpleTrialFrame<'a> {
+pub struct SimpleFrame<'a> {
     pub world_geometry: WorldGeometry,
     pub match_seed: u64,
     pub clock: (u64, f32),
@@ -815,7 +811,7 @@ pub struct SimpleTrialFrame<'a> {
     pub elapsed_seconds: f64,
 }
 
-pub struct SimpleTrialPicture {
+pub struct SimplePicture {
     surface: wgpu::RenderPipeline,
     dot: wgpu::RenderPipeline,
     shape: wgpu::RenderPipeline,
@@ -839,13 +835,13 @@ pub struct SimpleTrialPicture {
     doublings: Option<f32>,
 }
 
-impl SimpleTrialPicture {
+impl SimplePicture {
     /// Draws into a target of `format`, which takes display values as they are.
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Simple"),
             source: wgpu::ShaderSource::Wgsl(
-                include_str!(concat!(env!("OUT_DIR"), "/simple-trial.wgsl")).into(),
+                include_str!(concat!(env!("OUT_DIR"), "/simple.wgsl")).into(),
             ),
         });
         let texture_entry = |binding| wgpu::BindGroupLayoutEntry {
@@ -1027,7 +1023,7 @@ impl SimpleTrialPicture {
     /// The boats' paths, in metres from the view's centre on a calm sea.
     fn follow_boats(
         &mut self,
-        frame: &SimpleTrialFrame,
+        frame: &SimpleFrame,
         waves: &Waves,
         water_height_m: f32,
         drift_m: DVec2,
@@ -1071,9 +1067,9 @@ impl SimpleTrialPicture {
         queue: &wgpu::Queue,
         target: &wgpu::TextureView,
         (width, height): (u32, u32),
-        frame: &SimpleTrialFrame,
+        frame: &SimpleFrame,
     ) {
-        let &SimpleTrialFrame {
+        let &SimpleFrame {
             world_geometry,
             match_seed,
             clock: (tick, fraction),
@@ -1166,7 +1162,7 @@ impl SimpleTrialPicture {
         for (wave, (mode, amplitude_m)) in waves
             .waves
             .iter_mut()
-            .zip(environment.sea.simple_trial_waves(&table))
+            .zip(environment.sea.simple_waves(&table))
         {
             let number_per_m = [mode.wave_number_x_per_m, mode.wave_number_y_per_m];
             let phase_rad =
@@ -1411,7 +1407,7 @@ mod tests {
                 rudder_angular_velocity_rad_s: 0.0,
             },
         );
-        let frame = SimpleTrialFrame {
+        let frame = SimpleFrame {
             world_geometry: world,
             match_seed: 0,
             clock: (0, 0.0),
@@ -1430,9 +1426,8 @@ mod tests {
 
         let mut trader = frame.scenes[0].clone();
         trader.trader = true;
-        let [with_trader, alone] = [std::slice::from_ref(&trader), &[]].map(|scenes| {
-            Sight::new(world, &SimpleTrialFrame { scenes, ..frame }, sky(0.0)).of(beside)
-        });
+        let [with_trader, alone] = [std::slice::from_ref(&trader), &[]]
+            .map(|scenes| Sight::new(world, &SimpleFrame { scenes, ..frame }, sky(0.0)).of(beside));
         assert_eq!(with_trader, alone);
     }
 
@@ -1448,7 +1443,7 @@ mod tests {
         });
         sky.moon_direction = [0.0, 0.0, 1.0];
         sky.moon_intensity = game::FULL_MOON_SUNLIGHT_RATIO;
-        let frame = SimpleTrialFrame {
+        let frame = SimpleFrame {
             world_geometry: world,
             match_seed: 0,
             clock: (0, 0.0),
