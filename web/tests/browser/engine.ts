@@ -9,11 +9,11 @@ export class BrowserGame {
   /** Called when the page asks who is at sea, which it does with every new state. */
   seen = (): void => {};
 
-  constructor(readonly boatKey: string) {}
+  constructor(private saved: string, readonly boatKey: string, readonly simpleOnly: boolean, private readonly slowPhone: boolean) {}
 
-  static async create(_canvas: HTMLCanvasElement, _graphics: string, boatKey: string): Promise<BrowserGame> {
+  static async create(_canvas: HTMLCanvasElement, graphics: string, boatKey: string, simpleOnly: boolean, slowPhone: boolean): Promise<BrowserGame> {
     await new Promise<void>((started) => { window.startEngine = started; });
-    return window.engine = new BrowserGame(boatKey);
+    return window.engine = new BrowserGame(graphics, boatKey, simpleOnly, slowPhone);
   }
 
   session_state() { return this.state; }
@@ -34,14 +34,24 @@ export class BrowserGame {
   set_salvage_actions(oars: boolean, throws: boolean) { this.actions = [oars, throws]; }
   finish_salvage() { this.calls.push("finish"); }
   salvage_state() { return this.run; }
-  graphics_settings() { return `quality=medium&resolution=${new URLSearchParams(location.search).get("resolution") ?? "auto"}&fps=${new URLSearchParams(location.search).get("fps") ?? 60}`; }
+  graphics_settings() {
+    const chosen = { ...Object.fromEntries(new URLSearchParams(this.saved)), ...Object.fromEntries(new URLSearchParams(location.search)) };
+    const picture = this.stays ?? (this.simpleOnly ? "simple" : chosen["picture"] ?? (this.slowPhone ? "simple" : "realistic"));
+    return `picture=${picture}&quality=${chosen["quality"] ?? "medium"}&resolution=${chosen["resolution"] ?? "auto"}&fps=${chosen["fps"] ?? 60}`;
+  }
+  change = "";
+  picture_change() { return this.change; }
+  /** The picture that stays after the other failed. */
+  stays?: string;
   drawn_resolution() { return [1280, 720]; }
   presented_frames() { return performance.now() / 17; }
   scale_bar_width_px() { return 96; }
   scale_bar_label() { return "4 m"; }
   rudder_angle_rad() { return 0; }
   set_player_input() {}
-  set_graphics_settings() {}
+  set_graphics_settings(saved: string) { this.saved = saved; }
+  tooSlow = false;
+  phone_is_too_slow() { return this.tooSlow; }
   /** How often the page let the engine start with a better preset. */
   raises = 0;
   raise_default_quality() { this.raises += 1; return false; }

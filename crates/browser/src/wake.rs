@@ -459,28 +459,6 @@ pub struct WakeFieldFrame {
 }
 
 impl WakeTracks {
-    /// The times and places a boat's track passed in the last `span_s`, up to the
-    /// boat now, from `camera_m`; for the simple trial.
-    pub fn simple_trial_path(
-        &self,
-        key: &str,
-        world_geometry: WorldGeometry,
-        camera_m: PhysicsVector,
-        span_s: f64,
-    ) -> Vec<(f64, PhysicsVector)> {
-        let (Some(now_s), Some(track)) = (self.time_s, self.tracks.get(key)) else {
-            return Vec::new();
-        };
-        track
-            .samples
-            .iter()
-            .map(|sample| (sample.time_s, sample.bow_m + track.orbital_m))
-            .chain([(now_s, track.bow_m)])
-            .skip_while(|(time_s, _)| now_s - time_s > span_s)
-            .map(|(time_s, at_m)| (time_s, displacement(world_geometry, camera_m, at_m)))
-            .collect()
-    }
-
     /// The ribbons of every track over a field covering a view of
     /// `view_size_m` about `camera_m`, at two scene pixels of
     /// `scene_footprint_m` per texel. `mapping` is zero when no foam shows.

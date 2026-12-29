@@ -23,7 +23,7 @@ after(() => site?.close());
 const shorten = (text: string): string =>
   text.split("\n").map((line) => line.slice(0, 300)).join("\n");
 
-async function openPage(path: string, ready: (page: Page) => Promise<void>, { datagrams = true, olderPhone = false } = {}): Promise<void> {
+async function openPage(path: string, ready: (page: Page) => Promise<void>, { datagrams = true, olderPhone = false, phone = false, outOfMemory = false } = {}): Promise<void> {
   const executablePath = process.env["CHROMIUM"];
   const browser = await chromium.launch({
     ...(executablePath ? { executablePath } : { channel: "chromium" }),
@@ -41,7 +41,7 @@ async function openPage(path: string, ready: (page: Page) => Promise<void>, { da
   });
   try {
     // Small, because software takes seconds to draw a large frame.
-    const page = await browser.newPage({ viewport: { width: 320, height: 180 } });
+    const page = await browser.newPage({ viewport: { width: 320, height: 180 }, hasTouch: phone, isMobile: phone });
     page.setDefaultTimeout(READY_TIMEOUT_MS);
     const messages = new Map<string, number>();
     const { promise: broken, reject } = Promise.withResolvers<never>();
@@ -60,7 +60,7 @@ async function openPage(path: string, ready: (page: Page) => Promise<void>, { da
         const device = await requestDevice.apply(this, descriptor);
         device.addEventListener("uncapturederror", ({ error }) =>
           window.reportGpuError(`Uncaptured WebGPU error: ${error.message}`));
-        void device.lost.then(({ message }) => window.reportGpuError(`WebGPU device lost: ${message}`));
+        void device.lost.then(({ message, reason }) => reason === "destroyed" || window.reportGpuError(`WebGPU device lost: ${message}`));
         window.gpuDevice = device;
         return device;
       };
@@ -108,6 +108,9 @@ async function openPage(path: string, ready: (page: Page) => Promise<void>, { da
         return options?.featureLevel === "compatibility" ? requestAdapter.call(this, options) : null;
       };
     });
+    if (outOfMemory) await page.addInitScript(() => {
+      GPUDevice.prototype.popErrorScope = async () => new GPUOutOfMemoryError("pretended");
+    });
     if (!datagrams) await page.addInitScript(() => { Reflect.deleteProperty(WebTransport.prototype, "datagrams"); });
     const drawn = async () => {
       await page.goto(new URL(path, site.resolvedUrls!.local[0]).href);
@@ -139,13 +142,16 @@ async function openPage(path: string, ready: (page: Page) => Promise<void>, { da
 }
 
 describe("the built pages", { concurrency: true }, () => {
-  for (const [variant, trial, resolution, device] of [
-    ["", "", 0.5, {}],
-    [" with the simple trial", "&trial=simple", 1, {}],
+  for (const [variant, picture, resolution, device] of [
+    ["", "&picture=realistic", 0.5, {}],
+    // Software is slower than any phone, so the page chooses the simple picture.
+    [" on a slow phone", "", 1, { phone: true }],
+    // Only the realistic picture asks whether its memory fits.
+    [" where the realistic picture can't start", "&picture=realistic", 1, { outOfMemory: true }],
     // As reported of Safari on iOS 26.6 (WebKit bug 322201).
-    [" without datagrams", "", 0.5, { datagrams: false }],
+    [" without datagrams", "&picture=realistic", 0.5, { datagrams: false }],
     // Only WebGPU's compatibility mode, over OpenGL ES 3.1.
-    [" on an older phone", "", 1, { olderPhone: true }],
+    [" on an older phone", "&picture=realistic", 1, { olderPhone: true }],
   ] as const) test(`Set sail pressed at once ends at sea, and a connection that carries nothing is replaced${variant}`, async (t) => {
     const server = spawn("cargo", ["run", "--locked", "-p", "server", "--", "127.0.0.1:0"], {
       cwd: join(web, ".."),
@@ -162,7 +168,7 @@ describe("the built pages", { concurrency: true }, () => {
       server.on("exit", (code) => reject(new Error(`The server stopped with code ${code}`)));
     });
     await openPage(
-      `/?quality=low&resolution=half&webtransportPort=${port}&webtransportCertificateHash=${hash}${trial}`,
+      `/?quality=low&resolution=half${picture}&webtransportPort=${port}&webtransportCertificateHash=${hash}`,
       async (page) => {
         await page.locator("#join").click();
         // The title stays until the player is at sea or something is wrong.
@@ -187,12 +193,40 @@ describe("the built pages", { concurrency: true }, () => {
         assert.equal(await title.textContent(), "At the helm");
 
         await page.locator("#game.shown").waitFor();
-        // The simple graphics never draw fewer pixels than the window has.
+        // The simple picture never has fewer pixels than the window has.
         const width = await page.evaluate(() => innerWidth);
         await page.locator("#menu-open").click();
         await page.locator("#graphics-open").click();
-        assert.equal(await page.getByRole("radiogroup", { name: "Visual detail" }).isVisible(), !("olderPhone" in device));
-        await page.locator("#graphics-drawn").filter({ hasText: `${resolution * width} × ` }).waitFor();
+        assert.equal(await page.getByRole("radiogroup", { name: "Picture" }).isVisible(), !("olderPhone" in device));
+        // The simple picture's settings leave the resolution out on this screen.
+        const settings = page.locator("#settings");
+        const drawn = (share: number) => page.locator("#graphics-drawn").filter({ hasText: `${share * width} × ` }).waitFor({ state: "attached" });
+        await drawn(resolution);
+        if (variant) return;
+        // Another picture that fails once it is on the canvas gives way to the old one.
+        await page.evaluate(() => {
+          const { getCurrentTexture } = GPUCanvasContext.prototype, old = window.gpuDevice;
+          GPUCanvasContext.prototype.getCurrentTexture = function () {
+            const { device } = this.getConfiguration()!;
+            if (device !== old) {
+              GPUCanvasContext.prototype.getCurrentTexture = getCurrentTexture;
+              device.destroy();
+            }
+            return getCurrentTexture.call(this);
+          };
+        });
+        await page.getByRole("radio", { name: "Simple" }).click();
+        await settings.getByText("couldn’t draw the simple picture").waitFor();
+        assert.ok(await page.getByRole("radio", { name: "Realistic" }).isChecked());
+        await drawn(resolution);
+        // The other picture takes over without a break. The way back would build the
+        // realistic one's programs, which takes minutes here, a second time.
+        await page.getByRole("radio", { name: "Simple" }).click();
+        await page.getByText("The simple picture is on").waitFor();
+        await page.getByRole("button", { name: "Done" }).click();
+        assert.equal(await title.textContent(), "At the helm");
+        await page.locator("#graphics-open").click();
+        await drawn(1);
       },
       device,
     );

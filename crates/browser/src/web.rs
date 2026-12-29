@@ -41,10 +41,10 @@ use crate::{
     FieldGrids, FrameClock, FramePacer, GraphicsSettings, LANDFORM_HORIZON_LAYER,
     LANDFORM_HORIZON_SHADER, MAX_SERVER_MESSAGE_BYTES, MultiplayerClient, OCCLUDER_FIELD_LAYERS,
     OCCLUDER_FIELD_SHADER, OCCLUDER_FIELD_TEXELS, OCCLUDER_FIELD_TEXTURE_LAYERS,
-    OCEAN_WAVE_BAND_ROTATION_ROWS, OpenWaterTexture, Resolution, ResolutionController,
-    SCENE_SHADER, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, SalvageRun, ScenePicture,
-    TerrainCache, TerrainCachePass, TerrainDepth, ViewCloudMotion, WAVE_GRID_LAYER, WaveTiles,
-    baked_surface_sizes, bounded_canvas_dimensions, cloud_noise_time_uniforms,
+    OCEAN_WAVE_BAND_ROTATION_ROWS, OpenWaterTexture, PictureStyle, Resolution,
+    ResolutionController, SCENE_SHADER, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, SalvageRun,
+    ScenePicture, TerrainCache, TerrainCachePass, TerrainDepth, ViewCloudMotion, WAVE_GRID_LAYER,
+    WaveTiles, baked_surface_sizes, bounded_canvas_dimensions, cloud_noise_time_uniforms,
     disconnect_and_clear_pending_snapshot, field_grids, gameplay_view_height_m, noise_time_uniform,
     ocean_wave_uniforms, queue_latest_snapshot, sample_view_cloud_state, scale_bar,
     scene_render_size, seasonal_phase_factors, surface_height_texture, view_width_m,
@@ -1723,7 +1723,9 @@ impl Drop for PageGpuSession {
     }
 }
 
-/// A canvas with the graphics device that draws into it.
+/// A canvas with the graphics device that is to draw into it. The first frame
+/// configures the canvas for it, because until then another picture may go on
+/// drawing there.
 struct OpenCanvas {
     page_gpu_session: PageGpuSession,
     device: wgpu::Device,
@@ -1759,7 +1761,7 @@ async fn open_canvas(
             label: Some("WebGPU device"),
             required_features: wgpu::Features::empty(),
             // Adapters of WebGPU's compatibility mode, which draw only the simple
-            // graphics, have less.
+            // picture, have less.
             required_limits: wgpu::Limits::default().or_worse_values_from(&adapter.limits()),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::MemoryUsage,
@@ -1786,8 +1788,6 @@ async fn open_canvas(
         device.limits().max_texture_dimension_2d,
         pixel_ratio,
     );
-    canvas.set_width(width);
-    canvas.set_height(height);
     let mut config = surface
         .get_default_config(&adapter, width, height)
         .ok_or_else(|| JsValue::from_str("WebGPU surface has no supported configuration"))?;
@@ -1802,15 +1802,20 @@ async fn open_canvas(
             .color_spaces(wgpu::TextureFormat::Rgba16Float)
             .contains(wgpu::SurfaceColorSpaces::EXTENDED_SRGB)
     {
-        let sdr_config = config.clone();
-        config.format = wgpu::TextureFormat::Rgba16Float;
-        config.color_space = wgpu::SurfaceColorSpace::ExtendedSrgb;
-        surface.configure(&device, &config);
-        if !canvas_has_hdr_output(canvas) {
-            config = sdr_config;
+        let hdr_config = wgpu::SurfaceConfiguration {
+            format: wgpu::TextureFormat::Rgba16Float,
+            color_space: wgpu::SurfaceColorSpace::ExtendedSrgb,
+            ..config.clone()
+        };
+        let tried: HtmlCanvasElement = canvas.clone_node()?.unchecked_into();
+        instance
+            .create_surface(wgpu::SurfaceTarget::Canvas(tried.clone()))
+            .map_err(js_error)?
+            .configure(&device, &hdr_config);
+        if canvas_has_hdr_output(&tried) {
+            config = hdr_config;
         }
     }
-    surface.configure(&device, &config);
     Ok(OpenCanvas {
         page_gpu_session,
         device,
@@ -1829,6 +1834,7 @@ struct Renderer {
     frame_queue: FrameQueue,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    configured: bool,
     pipeline: wgpu::RenderPipeline,
     illumination_pipeline: wgpu::RenderPipeline,
     boat_sprites: BoatSprites,
@@ -2384,6 +2390,7 @@ impl Renderer {
             frame_queue: FrameQueue::default(),
             surface,
             config,
+            configured: false,
             pipeline,
             illumination_pipeline,
             clouds,
@@ -2535,10 +2542,10 @@ impl Renderer {
                 return Ok(());
             }
             CurrentSurfaceTexture::Validation => {
+                // The next `BrowserGame::frame` returns to the last picture or reports it.
+                web_sys::console::error_1(&"WebGPU rejected the current surface texture".into());
                 self.terminal_error.store(true, Ordering::Release);
-                return Err(JsValue::from_str(
-                    "WebGPU rejected the current surface texture",
-                ));
+                return Ok(());
             }
         };
         self.frame_pacer
@@ -3031,11 +3038,10 @@ impl Renderer {
                 .picture_scale(device_pixel_ratio())
                 .pixel_ratio,
         );
-        if self.config.width == width && self.config.height == height {
+        if self.configured && self.config.width == width && self.config.height == height {
             return;
         }
-        self.canvas.set_width(width);
-        self.canvas.set_height(height);
+        self.configured = true;
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
@@ -3144,8 +3150,7 @@ impl Renderer {
 #[path = "simple_trial_web.rs"]
 mod simple_trial;
 
-/// A way of drawing the game into the page's canvas: the scene's or that of the
-/// simple trial.
+/// What a `PictureStyle` draws the game into the page's canvas with.
 trait Picture {
     fn canvas(&self) -> &HtmlCanvasElement;
     fn is_available(&self) -> bool;
@@ -3168,6 +3173,8 @@ trait Picture {
     fn drawn_resolution(&self) -> (u32, u32);
     /// `ResolutionController::best_quality_fits`.
     fn best_quality_fits(&self) -> bool;
+    /// `ResolutionController::is_too_slow`.
+    fn is_too_slow(&self) -> bool;
     /// Lets the time since the last frame pass without a trace in the picture.
     fn skip_time(&mut self);
     fn set_flotsam(&mut self, flotsam: Vec<crate::Flotsam>);
@@ -3176,6 +3183,8 @@ trait Picture {
         &[]
     }
     fn stop(&mut self);
+    /// Takes the canvas back with the next frame, after another picture drew in it.
+    fn take_canvas_back(&mut self);
 
     fn aspect_ratio(&self) -> f32 {
         let canvas = self.canvas();
@@ -3239,6 +3248,12 @@ impl Picture for Renderer {
             .is_some_and(ResolutionController::best_quality_fits)
     }
 
+    fn is_too_slow(&self) -> bool {
+        self.resolution
+            .as_ref()
+            .is_some_and(ResolutionController::is_too_slow)
+    }
+
     fn skip_time(&mut self) {
         self.seconds_since_drawn = 0.0;
     }
@@ -3254,6 +3269,47 @@ impl Picture for Renderer {
     fn stop(&mut self) {
         self.terminal_error.store(true, Ordering::Release);
         self.device.destroy();
+    }
+
+    fn take_canvas_back(&mut self) {
+        self.configured = false;
+    }
+}
+
+type BuiltPicture = Result<Box<dyn Picture>, JsValue>;
+
+/// What either picture is built from.
+#[derive(Clone)]
+struct PictureSource {
+    canvas: HtmlCanvasElement,
+    bake_memory_bytes: u64,
+    night_trial: bool,
+    bright_trial: bool,
+    surf_trial: bool,
+}
+
+impl PictureSource {
+    async fn build(self, graphics: GraphicsSettings) -> BuiltPicture {
+        let picture: Box<dyn Picture> = if graphics.picture == PictureStyle::Simple {
+            Box::new(simple_trial::SimpleTrialRenderer::new(self.canvas, graphics).await?)
+        } else {
+            if self.night_trial {
+                crate::start_night_trial();
+            }
+            if self.bright_trial {
+                crate::start_bright_trial();
+            }
+            if self.surf_trial {
+                crate::start_surf_trial();
+            }
+            Box::new(Renderer::new(self.canvas, graphics, self.bake_memory_bytes).await?)
+        };
+        if !picture.is_available() {
+            return Err(JsValue::from_str(
+                "WebGPU became unavailable during startup",
+            ));
+        }
+        Ok(picture)
     }
 }
 
@@ -3311,6 +3367,14 @@ pub struct BrowserGame {
     transport: Rc<RefCell<Option<Session>>>,
     outbox: Rc<RefCell<Outbox>>,
     renderer: Box<dyn Picture>,
+    picture_source: PictureSource,
+    /// What the player wants, which `renderer` follows once it can draw it.
+    graphics: GraphicsSettings,
+    /// The picture that will replace `renderer`, once it is built.
+    next_picture: Option<Rc<Cell<Option<BuiltPicture>>>>,
+    /// The picture before `renderer`, for as long as `renderer` has yet to prove itself.
+    last_picture: Option<Box<dyn Picture>>,
+    picture_failed: bool,
     device: crate::Device,
     reference_view_height_m: f32,
     presented_view_height_m: f32,
@@ -3369,11 +3433,15 @@ impl From<CloseReason> for ConnectionStatus {
 
 #[wasm_bindgen]
 impl BrowserGame {
+    /// `simple_only` leaves only the simple picture, and `slow_phone` makes it the one
+    /// for players who chose none.
+    #[allow(clippy::too_many_arguments)]
     pub async fn create(
         canvas: HtmlCanvasElement,
         saved_graphics: Option<String>,
         boat_key: String,
-        simple_trial: bool,
+        simple_only: bool,
+        slow_phone: bool,
         night_trial: bool,
         bright_trial: bool,
         surf_trial: bool,
@@ -3384,7 +3452,11 @@ impl BrowserGame {
         let touch_screen = window
             .match_media("(pointer: coarse)")?
             .is_some_and(|query| query.matches());
-        let device = if touch_screen {
+        let device = if simple_only {
+            crate::Device::CompatibleOnly
+        } else if touch_screen && slow_phone {
+            crate::Device::SlowTouch
+        } else if touch_screen {
             crate::Device::Touch
         } else {
             crate::Device::Computer
@@ -3415,7 +3487,7 @@ impl BrowserGame {
         build_pipelines_asynchronously(touch_screen);
         // The page's thread is mostly idle while the browser builds pipelines.
         let prepare_surf = async {
-            let mut surf_left = surf_trial && !simple_trial;
+            let mut surf_left = surf_trial && graphics.picture == PictureStyle::Realistic;
             while surf_left {
                 let world = {
                     let client = client.borrow();
@@ -3428,34 +3500,26 @@ impl BrowserGame {
             }
             std::future::pending::<()>().await;
         };
+        let picture_source = PictureSource {
+            canvas,
+            bake_memory_bytes: crate::baked_surface_memory_bytes(touch_screen, device_memory_gb),
+            night_trial,
+            bright_trial,
+            surf_trial,
+        };
         let build_renderer = async {
-            let renderer: Box<dyn Picture> = if simple_trial {
-                Box::new(simple_trial::SimpleTrialRenderer::new(canvas, graphics).await?)
-            } else {
-                if night_trial {
-                    crate::start_night_trial();
+            let built = picture_source.clone().build(graphics).await;
+            match built {
+                Err(error) if graphics.picture == PictureStyle::Realistic => {
+                    web_sys::console::error_1(&error);
+                    let simple = GraphicsSettings {
+                        picture: PictureStyle::Simple,
+                        ..graphics
+                    };
+                    picture_source.clone().build(simple).await
                 }
-                if bright_trial {
-                    crate::start_bright_trial();
-                }
-                if surf_trial {
-                    crate::start_surf_trial();
-                }
-                Box::new(
-                    Renderer::new(
-                        canvas,
-                        graphics,
-                        crate::baked_surface_memory_bytes(touch_screen, device_memory_gb),
-                    )
-                    .await?,
-                )
-            };
-            if !renderer.is_available() {
-                return Err(JsValue::from_str(
-                    "WebGPU became unavailable during startup",
-                ));
+                built => built,
             }
-            Ok(renderer)
         };
         let renderer = match select(pin!(build_renderer), pin!(prepare_surf)).await {
             Either::Left((renderer, _)) => renderer,
@@ -3468,6 +3532,7 @@ impl BrowserGame {
                 session.close(0, "Client shutdown");
             }
         })?;
+        let started = renderer.graphics();
 
         Ok(Self {
             client,
@@ -3477,6 +3542,11 @@ impl BrowserGame {
             transport,
             outbox,
             renderer,
+            picture_source,
+            graphics: started,
+            next_picture: None,
+            last_picture: None,
+            picture_failed: started.picture != graphics.picture,
             device,
             reference_view_height_m: DEFAULT_VIEW_HEIGHT_M,
             presented_view_height_m: DEFAULT_VIEW_HEIGHT_M,
@@ -3545,9 +3615,10 @@ impl BrowserGame {
         awake_seconds: f64,
         salvage_waits: bool,
     ) -> Result<(), JsValue> {
-        if !self.renderer.is_available() {
+        if !self.renderer.is_available() && !self.return_to_last_picture() {
             return Err(JsValue::from_str("WebGPU renderer is unavailable"));
         }
+        self.follow_graphics();
         let nobody_sails = match &self.salvage {
             Some(salvage) => salvage.run().over(),
             None => self.shown_client().borrow().player_id().is_none(),
@@ -3855,10 +3926,79 @@ impl BrowserGame {
         scene
     }
 
+    /// Hands the settings to the picture. Another style has programs of its own, so
+    /// the old picture goes on until it is built.
+    fn follow_graphics(&mut self) {
+        /// The browser reports errors some frames late.
+        const PROOF_FRAMES: u64 = 30;
+        if self.last_picture.is_some() {
+            if self.renderer.presented_frames() < PROOF_FRAMES {
+                return;
+            }
+            self.last_picture = None;
+        }
+        let wanted = self.graphics.picture;
+        let fits = |picture: &dyn Picture| picture.graphics().picture == wanted;
+        if let Some(next) = &self.next_picture {
+            let Some(built) = next.take() else {
+                return;
+            };
+            self.next_picture = None;
+            match built {
+                Ok(mut picture) if fits(&*picture) => {
+                    picture.set_graphics(self.graphics);
+                    self.last_picture = Some(mem::replace(&mut self.renderer, picture));
+                }
+                // The player has changed their mind.
+                Ok(_) => {}
+                Err(error) => {
+                    web_sys::console::error_1(&error);
+                    self.picture_failed = !fits(&*self.renderer);
+                    self.graphics.picture = self.renderer.graphics().picture;
+                    self.renderer.set_graphics(self.graphics);
+                }
+            }
+        } else if !fits(&*self.renderer) {
+            let next = Rc::new(Cell::new(None));
+            self.next_picture = Some(Rc::clone(&next));
+            let picture = self.picture_source.clone().build(self.graphics);
+            spawn_local(async move { next.set(Some(picture.await)) });
+        }
+    }
+
+    /// Returns to the picture before a new one that failed, and tells whether it is
+    /// still there.
+    fn return_to_last_picture(&mut self) -> bool {
+        let last = self.last_picture.take();
+        let Some(mut last) = last.filter(|picture| picture.is_available()) else {
+            return false;
+        };
+        self.picture_failed = true;
+        self.graphics.picture = last.graphics().picture;
+        last.set_graphics(self.graphics);
+        last.take_canvas_back();
+        self.renderer = last;
+        true
+    }
+
+    /// `building` until the picture the player chose has drawn for a moment, and
+    /// `failed` if it could not, until the next choice.
+    pub fn picture_change(&self) -> String {
+        if self.last_picture.is_some() || self.renderer.graphics().picture != self.graphics.picture
+        {
+            "building".to_owned()
+        } else if self.picture_failed {
+            "failed".to_owned()
+        } else {
+            String::new()
+        }
+    }
+
     pub fn graphics_settings(&self) -> String {
-        let graphics = self.renderer.graphics();
+        let graphics = self.graphics;
         format!(
-            "quality={}&resolution={}&fps={}",
+            "picture={}&quality={}&resolution={}&fps={}",
+            graphics.picture.name(),
             graphics.quality.name(),
             graphics.resolution.name(),
             graphics.frame_rate_cap.unwrap_or(0.0),
@@ -3872,11 +4012,19 @@ impl BrowserGame {
     }
 
     pub fn set_graphics_settings(&mut self, saved: &str, overrides: &str) {
-        self.renderer.set_graphics(GraphicsSettings::from_sources(
-            saved,
-            overrides,
-            self.device,
-        ));
+        self.graphics = GraphicsSettings::from_sources(saved, overrides, self.device);
+        self.picture_failed = false;
+        if self.renderer.graphics().picture == self.graphics.picture {
+            self.renderer.set_graphics(self.graphics);
+        }
+    }
+
+    /// Whether this phone has shown that it is too slow for the realistic picture
+    /// even at the lowest quality.
+    pub fn phone_is_too_slow(&self) -> bool {
+        self.device == crate::Device::Touch
+            && self.graphics.quality == crate::GraphicsQuality::Low
+            && self.renderer.is_too_slow()
     }
 
     /// Starts players who chose no preset at the best one from now on, if this

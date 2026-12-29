@@ -158,7 +158,9 @@ Start: [camera.rs](crates/browser/src/camera.rs)
 ### Settings are data
 
 Changing a graphics setting changes values and sizes, never the shader
-program, because building one freezes the whole browser.
+program, because building one freezes the whole browser. Only the choice between
+the simple and the realistic picture builds programs, so that a weak phone builds
+few; the old picture goes on meanwhile.
 
 Start: [graphics.rs](crates/browser/src/graphics.rs)
 

@@ -44,6 +44,7 @@
             <button id="copy-link" class="quiet" type="button" hidden>Copy link for a friend</button>
           </form>
           <p id="simple-only" hidden>This device can only show the simple picture.</p>
+          <p id="picture-failed" hidden></p>
           <div id="salvage-offer" class="salvage-offer">
             <button id="salvage" type="button" aria-describedby="salvage-about" disabled>Salvage run</button>
             <span id="salvage-about">Alone at sea, where other boats have been in trouble: sail up to the cargo adrift, slowly, and your crew hauls it in. The trader at anchor pays for it, the drier the better. An early trial.</span>
@@ -82,7 +83,16 @@
         <form id="graphics-form">
           <fieldset id="graphics-controls" disabled>
             <legend>Graphics</legend>
-            <div class="setting full-graphics" role="radiogroup" aria-labelledby="graphics-quality" aria-describedby="graphics-quality-hint">
+            <div id="graphics-pictures" class="setting" role="radiogroup" aria-labelledby="graphics-picture" aria-describedby="graphics-slow graphics-picture-hint">
+              <span id="graphics-picture">Picture</span>
+              <p class="hint" id="graphics-slow" hidden>Simple was chosen because this device is slow.</p>
+              <p class="hint" id="graphics-picture-hint">Another picture takes up to a minute to get ready. You can sail on meanwhile.</p>
+              <div class="choices pictures">
+                <label><input type="radio" name="picture" value="simple" /><span><img src="/src/picture-simple.webp" width="320" height="180" loading="lazy" alt="" />Simple</span></label>
+                <label><input type="radio" name="picture" value="realistic" /><span><img src="/src/picture-realistic.webp" width="320" height="180" loading="lazy" alt="" />Realistic</span></label>
+              </div>
+            </div>
+            <div class="setting realistic-only" role="radiogroup" aria-labelledby="graphics-quality" aria-describedby="graphics-quality-hint">
               <span id="graphics-quality">Visual detail</span>
               <p class="hint" id="graphics-quality-hint">Performance suits phones, Balanced laptops, Quality desktops.</p>
               <div class="choices">
@@ -91,9 +101,9 @@
                 <label><input type="radio" name="quality" value="high" /><span>Quality</span></label>
               </div>
             </div>
-            <div class="setting" role="radiogroup" aria-labelledby="graphics-resolution" aria-describedby="graphics-resolution-hint">
+            <div id="graphics-resolutions" class="setting" role="radiogroup" aria-labelledby="graphics-resolution" aria-describedby="graphics-resolution-hint">
               <span id="graphics-resolution">Resolution</span><output id="graphics-drawn" aria-live="off"></output>
-              <p class="hint" id="graphics-resolution-hint">More pixels show finer sea and land and use more power. <span class="full-graphics">Automatic <span id="graphics-automatic">lowers the resolution to hold the frame rate</span> and draws fewer pixels at night, when the eye sees less.</span></p>
+              <p class="hint" id="graphics-resolution-hint">More pixels show finer detail and use more power. <span class="realistic-only">Automatic <span id="graphics-automatic">lowers the resolution to hold the frame rate</span> and draws fewer pixels at night, when the eye sees less.</span></p>
               <div class="choices">
                 <label><input type="radio" name="resolution" value="auto" /><span>Automatic</span></label>
                 <label><input type="radio" name="resolution" value="half" /><span>Half</span></label>
@@ -136,9 +146,9 @@
             </div>
           </div>
         </section>
-        <section id="trial-settings" class="full-graphics" hidden>
+        <section id="trial-settings" hidden>
           <h3>Trials</h3>
-          <p class="hint">Unfinished features to try. The choice stays on this device.</p>
+          <p class="hint">Unfinished features to try. The simple picture doesn’t show them. The choice stays on this device.</p>
           <button id="trial-reload" type="button" hidden>Reload to apply</button>
         </section>
         <!-- The AGPL gives players the source of the version they play: whoever hosts a changed one links to theirs here. -->

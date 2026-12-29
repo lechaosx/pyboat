@@ -1,7 +1,7 @@
 use super::*;
 use crate::{Flotsam, SimpleTrialFrame, SimpleTrialPicture};
 
-/// The trial "Simple graphics" in the page's canvas. It builds its own small
+/// The simple picture in the page's canvas. It builds its own small
 /// shader and nothing of the scene's.
 pub(super) struct SimpleTrialRenderer {
     _page_gpu_session: PageGpuSession,
@@ -10,6 +10,7 @@ pub(super) struct SimpleTrialRenderer {
     queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    configured: bool,
     terminal_error: Arc<AtomicBool>,
     picture: SimpleTrialPicture,
     flotsam: Vec<Flotsam>,
@@ -46,6 +47,7 @@ impl SimpleTrialRenderer {
             queue,
             surface,
             config,
+            configured: false,
             terminal_error,
             picture,
             flotsam: Vec::new(),
@@ -93,9 +95,8 @@ impl Picture for SimpleTrialRenderer {
             self.device.limits().max_texture_dimension_2d,
             pixel_ratio(self.graphics),
         );
-        if size != (self.config.width, self.config.height) {
-            self.canvas.set_width(size.0);
-            self.canvas.set_height(size.1);
+        if !self.configured || size != (self.config.width, self.config.height) {
+            self.configured = true;
             (self.config.width, self.config.height) = size;
             self.surface.configure(&self.device, &self.config);
         }
@@ -103,10 +104,10 @@ impl Picture for SimpleTrialRenderer {
             CurrentSurfaceTexture::Success(frame) => frame,
             CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Occluded => return Ok(()),
             CurrentSurfaceTexture::Validation => {
+                // The next `BrowserGame::frame` returns to the last picture or reports it.
+                web_sys::console::error_1(&"WebGPU rejected the current surface texture".into());
                 self.terminal_error.store(true, Ordering::Release);
-                return Err(JsValue::from_str(
-                    "WebGPU rejected the current surface texture",
-                ));
+                return Ok(());
             }
             _ => {
                 self.surface.configure(&self.device, &self.config);
@@ -163,6 +164,10 @@ impl Picture for SimpleTrialRenderer {
         false
     }
 
+    fn is_too_slow(&self) -> bool {
+        false
+    }
+
     fn skip_time(&mut self) {
         self.seconds_since_drawn = 0.0;
     }
@@ -170,5 +175,9 @@ impl Picture for SimpleTrialRenderer {
     fn stop(&mut self) {
         self.terminal_error.store(true, Ordering::Release);
         self.device.destroy();
+    }
+
+    fn take_canvas_back(&mut self) {
+        self.configured = false;
     }
 }

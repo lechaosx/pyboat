@@ -72,7 +72,7 @@ pub use field_grids::{
 };
 pub use graphics::{
     Caustics, Device, FrameClock, FramePacer, GraphicsDetail, GraphicsQuality, GraphicsSettings,
-    MINIMUM_RENDER_SCALE, PictureScale, Resolution, ResolutionController,
+    MINIMUM_RENDER_SCALE, PictureScale, PictureStyle, Resolution, ResolutionController,
     baked_surface_memory_bytes, scene_render_size,
 };
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]

@@ -1,6 +1,6 @@
-//! The trial "Simple graphics": a blueprint of what a player acts on, for the
-//! least cost. White is for boats, yellow for the land and wrecks that stop them,
-//! and blue for water.
+//! The simple picture: a blueprint of what a player acts on, for the least cost.
+//! White is for boats, yellow for the land and wrecks that stop them, and blue for
+//! water.
 //!
 //! Dots float on the water and move only as it does, with the waves and the drift,
 //! so they pass a boat as fast as the water does. Diagonal lines fill what is
@@ -8,7 +8,7 @@
 //! to what the own boat draws.
 //! The boats weigh most to the eye and the water least.
 //!
-//! It shows what the other graphics levels show and hides what they hide:
+//! It shows what the realistic picture shows and hides what they hide:
 //! unlit ground, ice, wrecks and the trader are as visible as `Sight` finds them.
 //!
 //! Rain isn't drawn but fades everything as much as it does there.
@@ -19,7 +19,10 @@
 //! boats show neither their hold, a piece while it is lifted nor how their crews
 //! row and push.
 
-use std::f64::consts::{PI, TAU};
+use std::{
+    collections::{HashMap, VecDeque},
+    f64::consts::{PI, TAU},
+};
 
 use bytemuck::{Pod, Zeroable};
 use game::{
@@ -28,8 +31,8 @@ use game::{
     procedural_world_environment_interpolated, rain_rate_mm_h, salvage::Goods,
 };
 use half::f16;
-use rapier2d_f64::glamx::Vec2 as Vector;
-use simulation::{TICKS_PER_SECOND, WorldGeometry, flat_plate_force};
+use rapier2d_f64::glamx::{DVec2, Vec2 as Vector};
+use simulation::{TICKS_PER_SECOND, WorldGeometry};
 
 use crate::{
     BoatScene, FOUNDERING_SECONDS, Flotsam,
@@ -38,7 +41,7 @@ use crate::{
     fog::fog_visibilities,
     lantern::lantern_intensity_cd,
     view_width_m,
-    wake::{WakeBoat, WakeTracks, water_drift_m_s, water_motion},
+    wake::water_drift_m_s,
 };
 
 /// Vertices along each side of the ground texture.
@@ -61,9 +64,17 @@ const LANTERN_ADAPTATION_LUX: f32 = 0.038;
 
 const FAINTEST_SIGHT: f32 = 0.01;
 
-/// How long the path behind a boat stays, and from one dash of it to the next.
+/// Doublings of the step between dots a second, so that they come and go smoothly
+/// while the camera flies.
+const STEP_DOUBLINGS_PER_S: f32 = 4.0;
+
+/// How long a boat's path stays, and how long its dashes and the gaps between them
+/// are.
 const PATH_SECONDS: f64 = 8.0;
-const DASH_SECONDS: f64 = 0.8;
+const DASH_M: f64 = 1.2;
+const GAP_M: f64 = 0.9;
+/// No boat sails so far between two frames, but one that the page lost sight of.
+const LOST_M: f64 = 10.0;
 
 /// A color by day and by night, as sRGB display values.
 type Ink = [u32; 2];
@@ -96,7 +107,7 @@ fn inked(ink: Ink, sun_height: f32, alpha: f32) -> [f32; 4] {
     [r, g, b, alpha]
 }
 
-/// What the light lets an eye make out, as in the picture of the other levels.
+/// What the light lets an eye make out, as in the realistic picture.
 /// Compromise: it knows no clouds but those of showers, and adapts at once.
 struct Sight {
     /// Sky, Sun and Moon on level ground, relative to the brightest daylight.
@@ -207,7 +218,7 @@ struct Uniforms {
     draft_m: f32,
     rain_transmittance: f32,
     seen_by_sky: f32,
-    _padding: f32,
+    finer: f32,
     colors: [[f32; 4]; 4],
     waves: [[f32; 4]; MAXIMUM_WAVES],
 }
@@ -300,6 +311,107 @@ impl Ground {
     }
 }
 
+/// The waves that carry the dots, as the shader has them.
+struct Waves {
+    waves: [[f32; 4]; MAXIMUM_WAVES],
+    count: usize,
+    height_m: f32,
+}
+
+impl Waves {
+    /// How far a wave carries the water from `calm_m`, a place from the view's
+    /// centre where the sea is `depth_m` deep and the eye makes out `seen`.
+    /// `carried_m` in simple-trial.wgsl is the original.
+    fn displacement_m(&self, calm_m: Vector, depth_m: f32, seen: f32) -> Vector {
+        let limit_m = 0.78 * depth_m.max(0.0);
+        let share = if limit_m > 0.0 && self.height_m > 0.0 {
+            limit_m * (self.height_m / limit_m).min(20.0).tanh() / self.height_m
+        } else {
+            0.0
+        };
+        let all: Vector = (self.waves[..self.count].iter())
+            .map(|&[x, y, phase_rad, amplitude_m]| {
+                let number_per_m = Vector::new(x, y);
+                let phase_rad = number_per_m.dot(calm_m) + phase_rad;
+                -amplitude_m * phase_rad.sin() * number_per_m.normalize()
+            })
+            .sum();
+        (1.0 + seen * (share - 1.0)) * all
+    }
+
+    /// The place on a calm sea of the water that is at `at_m` now.
+    fn calm_m(&self, at_m: Vector, depth_m: f32, seen: f32) -> Vector {
+        (0..3).fold(at_m, |calm_m, _| {
+            at_m - self.displacement_m(calm_m, depth_m, seen)
+        })
+    }
+}
+
+/// Where a boat went through the water, as dashes laid by the distance that its
+/// middle, about which it turns, has moved. A dash that is laid never changes, and
+/// the water carries it as it does the dots, so leeway, a push and sternway show
+/// as what they are, and a boat that turns on the spot lays nothing.
+///
+/// Compromise: it starts empty when a boat appears, as after joining, because the
+/// boat's present speed doesn't tell which way it came.
+#[derive(Default)]
+struct Path {
+    /// The places on a calm sea where dashes begin and end, in turn, and when the
+    /// boat was there. After a beginning the dash still grows to the boat.
+    marks: VecDeque<(DVec2, f64)>,
+}
+
+impl Path {
+    /// The boat is at `calm_m` on a calm sea now, after the water drifted.
+    fn follow(&mut self, world_geometry: WorldGeometry, calm_m: DVec2, now_s: f64, drift_m: DVec2) {
+        for (at_m, _) in &mut self.marks {
+            *at_m += drift_m;
+        }
+        while let Some(&(at_m, _)) = self.marks.back() {
+            let way_m = (calm_m - at_m).into();
+            let way_m = DVec2::from(world_geometry.minimum_image_displacement_m(way_m));
+            if way_m.length() > LOST_M {
+                self.marks.clear();
+                break;
+            }
+            let next_m = if self.is_drawing() { DASH_M } else { GAP_M };
+            if way_m.length() < next_m {
+                break;
+            }
+            self.marks
+                .push_back((at_m + way_m.normalize() * next_m, now_s));
+        }
+        if self.marks.is_empty() {
+            self.marks.push_back((calm_m, now_s));
+        }
+        while self.marks.len() > 2 && now_s - self.marks[1].1 > PATH_SECONDS {
+            self.marks.drain(..2);
+        }
+    }
+
+    fn is_drawing(&self) -> bool {
+        self.marks.len() % 2 == 1
+    }
+
+    /// Each dash's ends, the older first, and how much of each still shows.
+    fn dashes(&self, calm_m: DVec2, now_s: f64) -> Vec<[(DVec2, f32); 2]> {
+        // The growing end is as old as the dash is short, so that the dash fades
+        // beside a boat that rests before it is whole.
+        let growing =
+            (self.marks.back().filter(|_| self.is_drawing())).map(|&(from_m, begun_s)| {
+                let whole = (from_m.distance(calm_m) / DASH_M).min(1.0);
+                (calm_m, begun_s + whole * (now_s - begun_s))
+            });
+        let marks: Vec<_> = (self.marks.iter().copied().chain(growing))
+            .map(|(at_m, seconds)| {
+                let left = 1.0 - (now_s - seconds) / PATH_SECONDS;
+                (at_m, left.max(0.0) as f32)
+            })
+            .collect();
+        marks.as_chunks().0.to_vec()
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct ShapeVertex {
@@ -307,15 +419,26 @@ struct ShapeVertex {
     from_start_m: [f32; 2],
     length_and_radius_m: [f32; 2],
     color: [f32; 4],
+    floats: f32,
 }
 
 /// Triangles of flat shapes, in metres from the view's centre.
 struct Shapes {
     vertices: Vec<ShapeVertex>,
     pixel_m: f32,
+    /// Half of the view's width and height.
+    view_m: Vector,
 }
 
 impl Shapes {
+    /// Whether a shape around `corners` that reaches `reach_m` further lies outside
+    /// the view.
+    fn misses_view(&self, corners: &[Vector], reach_m: f32) -> bool {
+        let lowest = corners.iter().copied().fold(Vector::MAX, Vector::min);
+        let highest = corners.iter().copied().fold(Vector::MIN, Vector::max);
+        lowest.cmpgt(self.view_m + reach_m).any() || highest.cmplt(-self.view_m - reach_m).any()
+    }
+
     /// A line with round ends.
     fn line(&mut self, from: Vector, to: Vector, width_m: f32, color: [f32; 4]) {
         self.fading_line(from, to, width_m, [color; 2]);
@@ -326,11 +449,15 @@ impl Shapes {
         let along = (to - from).try_normalize().unwrap_or(Vector::X);
         let radius_m = 0.5 * width_m.max(self.pixel_m);
         let reach_m = radius_m + self.pixel_m;
+        if self.misses_view(&[from, to], reach_m) {
+            return;
+        }
         let corner = |x: f32, y: f32| ShapeVertex {
             position_m: (from + along * x + along.perp() * y).to_array(),
             from_start_m: [x, y],
             length_and_radius_m: [length_m, radius_m],
             color: colors[usize::from(x > 0.0)],
+            floats: 0.0,
         };
         let corners = [
             corner(-reach_m, -reach_m),
@@ -344,6 +471,9 @@ impl Shapes {
 
     /// A shape its first corner sees whole.
     fn fill(&mut self, corners: &[Vector], color: [f32; 4]) {
+        if self.misses_view(corners, 0.0) {
+            return;
+        }
         for pair in corners[1..].windows(2) {
             self.vertices.extend(
                 [corners[0], pair[0], pair[1]].map(|position_m| ShapeVertex {
@@ -351,28 +481,11 @@ impl Shapes {
                     from_start_m: [0.0; 2],
                     length_and_radius_m: [0.0, f32::MAX],
                     color,
+                    floats: 0.0,
                 }),
             );
         }
     }
-}
-
-/// The parts of a line that lie further than `radius_m` from the origin.
-fn outside_circle(from: Vector, to: Vector, radius_m: f32) -> impl Iterator<Item = [Vector; 2]> {
-    let way = to - from;
-    let middle = -from.dot(way) / way.length_squared();
-    let nearest_squared_m2 = (from + middle * way).length_squared();
-    let inside_squared_m2 = radius_m * radius_m - nearest_squared_m2;
-    let [enters, leaves] = if inside_squared_m2 > 0.0 {
-        let half = (inside_squared_m2 / way.length_squared()).sqrt();
-        [middle - half, middle + half]
-    } else {
-        [1.0, 1.0]
-    };
-    [[0.0, enters.min(1.0)], [leaves.max(0.0), 1.0]]
-        .into_iter()
-        .filter(|[start, end]| start < end)
-        .map(move |shares| shares.map(|share| from + share * way))
 }
 
 fn from_camera(world_geometry: WorldGeometry, camera_m: Vector, position_m: Vector) -> Vector {
@@ -428,32 +541,17 @@ impl Sketch {
         inked(ink, self.sun_height, alpha)
     }
 
-    /// Where a boat has been on the water: the times and places it passed, up to
-    /// now. The dashes begin at even times of the match, so they stay where they
-    /// were laid, and longer ones mean more speed. Each is straight. None shows
-    /// within `hidden_m` of the boat, where it could pass for the rudder.
-    fn path_sailed(&mut self, path: &[(f64, Vector)], hidden_m: f32) {
-        let Some(&(now_s, boat)) = path.last() else {
-            return;
-        };
-        let passed = |time_s: f64| {
-            let next = path.partition_point(|(earlier_s, _)| *earlier_s < time_s);
-            let (from_s, from) = *path.get(next.checked_sub(1)?)?;
-            let (to_s, to) = *path.get(next)?;
-            Some(from.lerp(to, ((time_s - from_s) / (to_s - from_s)) as f32) - boat)
-        };
-        let mut begun_s = (now_s / DASH_SECONDS).floor() * DASH_SECONDS;
-        while now_s - begun_s < PATH_SECONDS {
-            let ended_s = (begun_s + 0.55 * DASH_SECONDS).min(now_s);
-            if let (Some(from), Some(to)) = (passed(begun_s), passed(ended_s)) {
-                let alpha = 0.85 * (1.0 - (now_s - begun_s) / PATH_SECONDS) as f32;
-                let color = self.ink(WHITE, alpha);
-                for [from, to] in outside_circle(from, to, hidden_m) {
-                    self.shapes
-                        .line(boat + from, boat + to, 3.4 * self.line_m, color);
-                }
-            }
-            begun_s -= DASH_SECONDS;
+    fn path(&mut self, dashes: &[[(Vector, f32); 2]], sea_height_m: f32) {
+        let first = self.shapes.vertices.len();
+        // The shader moves them with the waves, perhaps into the view.
+        self.shapes.view_m += sea_height_m;
+        for &[(from, older), (to, newer)] in dashes {
+            let colors = [older, newer].map(|left| self.ink(WHITE, 0.85 * left));
+            self.shapes.fading_line(from, to, 3.0 * self.line_m, colors);
+        }
+        self.shapes.view_m -= sea_height_m;
+        for vertex in &mut self.shapes.vertices[first..] {
+            vertex.floats = 1.0;
         }
     }
 
@@ -464,6 +562,10 @@ impl Sketch {
         let afloat = 1.0 - scene.foundering_seconds / FOUNDERING_SECONDS as f32;
         let shown = afloat.max(0.0) * sight.of(middle);
         let edge = rounded(&hull);
+        // Water would show through a wreck in the dark. As on land in the shader,
+        // it does only where the wreck can't be made out.
+        let hides = smoothstep(0.0, 0.02, shown);
+        self.shapes.fill(&edge, self.ink(WATER, hides));
         self.shapes.fill(&edge, self.ink(OUTLINE, shown));
         let color = self.ink(STOP, shown);
         let ahead = (hull[0] - middle).normalize_or_zero();
@@ -493,12 +595,13 @@ impl Sketch {
         self.outline(&hull, 3.0, self.ink(outline, 1.0));
         self.water_aboard(scene, &hull);
 
-        let [hinge, tip] = scene.rudder_m.map(|point| point - camera_m);
-        for (width, ink) in [(5.5, OUTLINE), (3.0, WHITE)] {
-            self.shapes
-                .line(hinge, tip, width * self.line_m, self.ink(ink, 1.0));
+        for ends in [scene.rudder_m, scene.sail_m] {
+            let [from, to] = ends.map(|point| point - camera_m);
+            for (width, ink) in [(5.5, OUTLINE), (3.0, WHITE)] {
+                self.shapes
+                    .line(from, to, width * self.line_m, self.ink(ink, 1.0));
+            }
         }
-        self.sail(scene, camera_m);
     }
 
     /// Water spreads from the middle of the floor, as far as `bilge_water` in
@@ -559,43 +662,6 @@ impl Sketch {
         for (index, &corner) in hull.iter().enumerate() {
             let next = hull[(index + 1) % hull.len()];
             self.shapes.line(corner, next, width * self.line_m, color);
-        }
-    }
-
-    /// Solid while it fills, the thicker the harder it pulls, and broken into thin
-    /// dashes, the shorter the more the wind blows along it, where it shivers.
-    fn sail(&mut self, scene: &BoatScene, camera_m: Vector) {
-        const DASHES: usize = 6;
-        let [mast, boom_end] = scene.sail_m.map(|point| point - camera_m);
-        let boom = boom_end - mast;
-        let wind = scene.apparent_wind_velocity_m_s;
-        let attack = boom
-            .normalize_or_zero()
-            .perp()
-            .dot(wind.normalize_or_zero());
-        let full = (attack.abs() / 0.26).min(1.0) * (wind.length() / 2.0).min(1.0);
-        let parameters = dinghy_parameters();
-        let force_n = flat_plate_force(
-            wind.as_dvec2(),
-            f64::from(boom.to_angle()),
-            parameters.air_density_kg_m3,
-            parameters.sail_area_m2,
-            parameters.sail_base_drag_coefficient,
-        )
-        .length() as f32;
-        let width = 1.8 + 6.0 * force_n / (force_n + 250.0);
-        // The casing sets it off from the own hull and keeps its length in sight.
-        self.shapes.line(
-            mast,
-            boom_end,
-            (width + 3.0) * self.line_m,
-            self.ink(OUTLINE, 1.0),
-        );
-        for dash in 0..DASHES {
-            let [from, to] = [dash as f32, dash as f32 + 0.35 + 0.65 * full]
-                .map(|along| mast + boom * along / DASHES as f32);
-            self.shapes
-                .line(from, to, width * self.line_m, self.ink(WHITE, 1.0));
         }
     }
 
@@ -736,10 +802,6 @@ impl Gusts {
     }
 }
 
-fn track_key(index: usize, scene: &BoatScene) -> String {
-    scene.id.clone().unwrap_or_else(|| format!("#{index}"))
-}
-
 /// What a frame shows.
 pub struct SimpleTrialFrame<'a> {
     pub world_geometry: WorldGeometry,
@@ -769,7 +831,12 @@ pub struct SimpleTrialPicture {
     /// centre.
     drift_m: [f64; 2],
     gusts: Gusts,
-    tracks: WakeTracks,
+    paths: HashMap<String, Path>,
+    /// Seconds drawn so far.
+    drawn_s: f64,
+    /// How often the step between dots has doubled. Between whole numbers the dots
+    /// that the next doubling leaves out fade.
+    doublings: Option<f32>,
 }
 
 impl SimpleTrialPicture {
@@ -858,7 +925,7 @@ impl SimpleTrialPicture {
             &[Some(wgpu::VertexBufferLayout {
                 array_stride: size_of::<ShapeVertex>() as u64,
                 step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Float32x4],
+                attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Float32x4, 4 => Float32],
             })],
         );
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
@@ -937,34 +1004,65 @@ impl SimpleTrialPicture {
             ground: Ground::EMPTY,
             drift_m: [0.0; 2],
             gusts: Gusts::default(),
-            tracks: WakeTracks::default(),
+            paths: HashMap::new(),
+            drawn_s: 0.0,
+            doublings: None,
         }
     }
 
-    /// The tracks follow the middle of each hull, about which it turns, so that
-    /// a turn doesn't look like a slip.
-    fn follow_boats(&mut self, frame: &SimpleTrialFrame, seconds: f64) {
-        let (keys, boats): (Vec<_>, Vec<_>) = frame
-            .scenes
-            .iter()
-            .enumerate()
-            .filter(|(_, scene)| !scene.wreck && !scene.trader)
-            .map(|(index, scene)| {
-                let boat =
-                    WakeBoat::of_scene(scene, frame.world_geometry, frame.match_seed, seconds);
-                (
-                    track_key(index, scene),
-                    WakeBoat {
-                        bow_m: boat.centre_m,
-                        ..boat
-                    },
-                )
-            })
-            .unzip();
-        self.tracks
-            .update(frame.world_geometry, seconds, &keys, &boats, |boat| {
-                water_motion(frame.world_geometry, frame.match_seed, seconds, boat)
+    /// Where the step between dots stands on its way to the one for `pixel_m`.
+    fn doublings(&mut self, pixel_m: f32, elapsed_s: f32) -> f32 {
+        let wanted = (STEP_PIXELS as f32 * pixel_m / FINEST_STEP_M as f32)
+            .log2()
+            .ceil()
+            .max(0.0);
+        // Dots further behind would be too many.
+        let doublings = (self.doublings.unwrap_or(wanted)).clamp(wanted - 1.0, wanted + 1.0);
+        let most = STEP_DOUBLINGS_PER_S * elapsed_s;
+        *self
+            .doublings
+            .insert(doublings + (wanted - doublings).clamp(-most, most))
+    }
+
+    /// The boats' paths, in metres from the view's centre on a calm sea.
+    fn follow_boats(
+        &mut self,
+        frame: &SimpleTrialFrame,
+        waves: &Waves,
+        water_height_m: f32,
+        drift_m: DVec2,
+        sight: &Sight,
+    ) -> Vec<[(Vector, f32); 2]> {
+        let mut paths = std::mem::take(&mut self.paths);
+        let mut dashes = Vec::new();
+        for (index, scene) in frame.scenes.iter().enumerate() {
+            if scene.wreck || scene.trader {
+                continue;
+            }
+            let key = scene.id.clone().unwrap_or_else(|| format!("#{index}"));
+            let at_m = scene.hull_m[0].midpoint(scene.hull_m[7].midpoint(scene.hull_m[8]));
+            let from_camera_m = at_m - frame.camera_m;
+            let vertex = std::array::from_fn(|axis| {
+                (f64::from(at_m[axis]) / self.ground.cell_m).round() as i64
             });
+            let depth_m = (self.ground.at(vertex)).map_or(-DEEPEST_M, |(ground_m, _)| {
+                water_height_m - f32::from(ground_m)
+            });
+            let calm_m = waves.calm_m(from_camera_m, depth_m, sight.of(from_camera_m));
+            let calm_m = (frame.camera_m + calm_m).as_dvec2();
+            let mut path = paths.remove(&key).unwrap_or_default();
+            path.follow(frame.world_geometry, calm_m, self.drawn_s, drift_m);
+            dashes.extend(path.dashes(calm_m, self.drawn_s).iter().map(|ends| {
+                ends.map(|(at_m, left)| {
+                    let from_camera_m = (at_m - frame.camera_m.as_dvec2()).into();
+                    let from_camera_m =
+                        (frame.world_geometry).minimum_image_displacement_m(from_camera_m);
+                    (DVec2::from(from_camera_m).as_vec2(), left)
+                })
+            }));
+            self.paths.insert(key, path);
+        }
+        dashes
     }
 
     pub fn draw(
@@ -1049,10 +1147,48 @@ impl SimpleTrialPicture {
         write_texels(queue, &self.fog_texture, [FOG_NODES; 2], &visible);
         let sun_height = sky.sun_direction[2];
         let line_m = (1.3 * pixel_m).max(0.028);
+
+        self.drawn_s += frame.elapsed_seconds;
+        let drift_m = water_drift_m_s(&environment) * frame.elapsed_seconds;
+        self.drift_m = std::array::from_fn(|axis| {
+            (self.drift_m[axis] + drift_m[axis]).rem_euclid(GRID_PERIOD_M)
+        });
+        let doublings = self.doublings(pixel_m, frame.elapsed_seconds as f32);
+        let step_m = FINEST_STEP_M * f64::from(doublings.ceil().exp2());
+        let finer = 1.0 - (doublings.ceil() - doublings);
+        let table = ocean_wave_table(world_geometry, match_seed, tick, fraction);
+        let mut waves = Waves {
+            waves: [[0.0; 4]; MAXIMUM_WAVES],
+            count: 0,
+            height_m: 0.0,
+        };
+        let mut squares_m2 = 0.0;
+        for (wave, (mode, amplitude_m)) in waves
+            .waves
+            .iter_mut()
+            .zip(environment.sea.simple_trial_waves(&table))
+        {
+            let number_per_m = [mode.wave_number_x_per_m, mode.wave_number_y_per_m];
+            let phase_rad =
+                number_per_m[0] * camera_m[0] + number_per_m[1] * camera_m[1] + mode.phase_rad;
+            let length_per_m = number_per_m[0].hypot(number_per_m[1]);
+            squares_m2 += amplitude_m * amplitude_m;
+            // Waves too short for the dots to follow fade out.
+            let steps = TAU / (length_per_m * step_m);
+            *wave = [
+                number_per_m[0] as f32,
+                number_per_m[1] as f32,
+                phase_rad.rem_euclid(TAU) as f32,
+                amplitude_m as f32 * smoothstep(2.0, 4.0, steps as f32),
+            ];
+            waves.count += 1;
+        }
+        waves.height_m = 4.0 * (0.5 * squares_m2 as f32).sqrt();
         let mut sketch = Sketch {
             shapes: Shapes {
                 vertices: Vec::new(),
                 pixel_m,
+                view_m: 0.5 * Vector::from(view_m),
             },
             sun_height,
             line_m,
@@ -1067,24 +1203,8 @@ impl SimpleTrialPicture {
                 seconds,
             },
         );
-        self.follow_boats(frame, seconds);
-        for (index, scene) in frame.scenes.iter().enumerate() {
-            let path: Vec<_> = self
-                .tracks
-                .simple_trial_path(
-                    &track_key(index, scene),
-                    world_geometry,
-                    frame.camera_m.as_dvec2(),
-                    PATH_SECONDS + DASH_SECONDS,
-                )
-                .into_iter()
-                .map(|(time_s, at_m)| (time_s, at_m.as_vec2()))
-                .collect();
-            let rudder_tip = scene.rudder_m[1] - frame.camera_m;
-            if let Some(&(_, boat)) = path.last() {
-                sketch.path_sailed(&path, rudder_tip.distance(boat) + 0.15);
-            }
-        }
+        let dashes = self.follow_boats(frame, &waves, environment.water_height_m, drift_m, &sight);
+        sketch.path(&dashes, waves.height_m);
         let (aloft, afloat): (Vec<_>, Vec<_>) = frame
             .flotsam
             .iter()
@@ -1116,46 +1236,10 @@ impl SimpleTrialPicture {
         }
         let shapes = sketch.shapes;
 
-        for (drift_m, speed_m_s) in self
-            .drift_m
-            .iter_mut()
-            .zip(water_drift_m_s(&environment).to_array())
-        {
-            *drift_m = (*drift_m + speed_m_s * frame.elapsed_seconds).rem_euclid(GRID_PERIOD_M);
-        }
-        let table = ocean_wave_table(world_geometry, match_seed, tick, fraction);
-        let step_m = FINEST_STEP_M
-            * (STEP_PIXELS * f64::from(pixel_m) / FINEST_STEP_M)
-                .log2()
-                .ceil()
-                .max(0.0)
-                .exp2();
-        let mut waves = [[0.0; 4]; MAXIMUM_WAVES];
-        let mut wave_count = 0;
-        let mut squares_m2 = 0.0;
-        for (wave, (mode, amplitude_m)) in waves
-            .iter_mut()
-            .zip(environment.sea.simple_trial_waves(&table))
-        {
-            let number_per_m = [mode.wave_number_x_per_m, mode.wave_number_y_per_m];
-            let phase_rad =
-                number_per_m[0] * camera_m[0] + number_per_m[1] * camera_m[1] + mode.phase_rad;
-            let length_per_m = number_per_m[0].hypot(number_per_m[1]);
-            squares_m2 += amplitude_m * amplitude_m;
-            // Waves too short for the dots to follow fade out.
-            let steps = TAU / (length_per_m * step_m);
-            *wave = [
-                number_per_m[0] as f32,
-                number_per_m[1] as f32,
-                phase_rad.rem_euclid(TAU) as f32,
-                amplitude_m as f32 * smoothstep(2.0, 4.0, steps as f32),
-            ];
-            wave_count += 1;
-        }
-        let sea_height_m = 4.0 * (0.5 * squares_m2).sqrt();
         // Waves carry dots into the view from this far outside it.
-        let reach_m = view_m.map(|length_m| 0.5 * f64::from(length_m) + sea_height_m);
-        let dots = reach_m.map(|reach_m| (2.0 * reach_m / step_m) as u32 + 1);
+        let reach_m = view_m.map(|length_m| 0.5 * f64::from(length_m) + f64::from(waves.height_m));
+        // The first of them stays when the step doubles.
+        let dots = reach_m.map(|reach_m| (2.0 * reach_m / step_m) as u32 + 3);
         let sinkage_m = (frame.scenes.iter())
             .find(|scene| scene.is_local)
             .map_or(0.0, |scene| scene.sinkage_m);
@@ -1167,7 +1251,7 @@ impl SimpleTrialPicture {
                 first_vertex_m: first_vertex_m.map(|length_m| length_m as f32),
                 first_dot_m: std::array::from_fn(|axis| {
                     let west_m = camera_m[axis] - self.drift_m[axis] - reach_m[axis];
-                    ((-west_m).rem_euclid(step_m) - reach_m[axis]) as f32
+                    ((-west_m).rem_euclid(2.0 * step_m) - 2.0 * step_m - reach_m[axis]) as f32
                 }),
                 center_m: camera_m.map(|length_m| length_m.rem_euclid(GRID_PERIOD_M) as f32),
                 cell_m: self.ground.cell_m as f32,
@@ -1175,16 +1259,16 @@ impl SimpleTrialPicture {
                 line_m,
                 step_m: step_m as f32,
                 dots_across: dots[0],
-                wave_count,
+                wave_count: waves.count as u32,
                 water_height_m: environment.water_height_m,
-                sea_height_m: sea_height_m as f32,
+                sea_height_m: waves.height_m,
                 // With the board down, which a Salvage Run lifts over shoals.
                 draft_m: dinghy_parameters().draft_m as f32 + sinkage_m,
                 rain_transmittance: rain_transmittance(environment.weather.rain_intensity),
                 seen_by_sky: sight.under(sight.light),
-                _padding: 0.0,
+                finer,
                 colors: [WATER, STOP, ICE, PALE].map(|ink| inked(ink, sun_height, 1.0)),
-                waves,
+                waves: waves.waves,
             }),
         );
         let vertex_bytes: &[u8] = bytemuck::cast_slice(&shapes.vertices);
@@ -1395,84 +1479,78 @@ mod tests {
         }
     }
 
-    #[test]
-    fn dashes_stay_where_the_boat_laid_them() {
-        // It sails 2 m/s along x until 6.1 s, then backs at 1 m/s.
-        let place = |time_s: f64| {
-            let backing_s = (time_s - 6.1).max(0.0);
-            Vector::new((2.0 * (time_s - backing_s) - backing_s) as f32, 0.0)
-        };
-        let dashes = |seconds: f64| {
-            let path: Vec<_> = (0..=80)
-                .map(|step| seconds - 0.1 * f64::from(80 - step))
-                .map(|time_s| (time_s, place(time_s)))
-                .collect();
-            let mut sketch = Sketch {
-                shapes: Shapes {
-                    vertices: Vec::new(),
-                    pixel_m: 0.01,
-                },
-                sun_height: 1.0,
-                line_m: 0.02,
-            };
-            sketch.path_sailed(&path, 0.0);
-            let lengths_m = sketch.shapes.vertices.chunks(6).map(|dash| {
-                let xs = dash.iter().map(|vertex| vertex.position_m[0]);
-                [
-                    xs.clone().fold(f32::MAX, f32::min),
-                    xs.fold(f32::MIN, f32::max),
-                ]
-            });
-            lengths_m.collect::<Vec<_>>()
-        };
-        let (earlier, later) = (dashes(8.6), dashes(9.1));
-        // The newest dash may still grow, and the oldest may be gone.
-        for laid in &earlier[1..earlier.len() - 1] {
-            let kept = |dash: &&[f32; 2]| {
-                (dash[0] - laid[0]).abs() < 0.02 && (dash[1] - laid[1]).abs() < 0.02
-            };
-            assert!(
-                later.iter().any(|dash| kept(&dash)),
-                "{laid:?} in {later:?}"
-            );
+    /// The path of a boat that was at `places` in frames `FRAME_S` apart, over a
+    /// water that stands still.
+    fn path_through(places: impl IntoIterator<Item = DVec2>) -> Path {
+        let mut path = Path::default();
+        for (frame, at_m) in places.into_iter().enumerate() {
+            let now_s = FRAME_S * frame as f64;
+            path.follow(WorldGeometry::default(), at_m, now_s, DVec2::ZERO);
         }
-        assert!(earlier.iter().any(|dash| dash[1] > place(8.6).x + 1.0));
+        path
+    }
+
+    const FRAME_S: f64 = 1.0 / 60.0;
+
+    #[test]
+    fn a_dash_stays_on_the_water_where_the_boat_laid_it() {
+        // It sails 2 m/s along x for 3 s, then backs at 1 m/s and is pushed aside.
+        let place = |frame: usize| {
+            let backing_s = (frame as f64 * FRAME_S - 3.0).max(0.0);
+            let sailed_s = frame as f64 * FRAME_S - backing_s;
+            DVec2::new(2.0 * sailed_s - backing_s, 0.5 * backing_s)
+        };
+        let earlier = path_through((0..240).map(place));
+        let mut later = path_through((0..240).map(place));
+        let drift_m = DVec2::new(0.01, -0.02);
+        for frame in 240..300 {
+            let now_s = FRAME_S * frame as f64;
+            let at_m = place(frame) + (frame - 239) as f64 * drift_m;
+            later.follow(WorldGeometry::default(), at_m, now_s, drift_m);
+        }
+        assert!(earlier.marks.len() >= 4);
+        assert!(later.marks.len() > earlier.marks.len());
+        for ((laid_m, _), (kept_m, _)) in earlier.marks.iter().zip(&later.marks) {
+            assert!(kept_m.distance(laid_m + 60.0 * drift_m) < 1.0e-9);
+        }
     }
 
     #[test]
-    fn a_path_grows_steadily_out_of_the_rudder() {
+    fn a_boat_that_only_rocks_and_turns_leaves_no_path() {
+        let rocking = (0..600).map(|frame| 0.2 * DVec2::from_angle(0.1 * f64::from(frame)));
+        let path = path_through(rocking);
+        let half_beam_m = 0.5 * dinghy_parameters().hull.beam_m;
+        for [(from_m, _), (to_m, _)] in path.dashes(DVec2::ZERO, 10.0) {
+            assert!(from_m.length().max(to_m.length()) < half_beam_m);
+        }
+    }
+
+    #[test]
+    fn the_path_fades_beside_a_boat_that_slipped_a_little_and_rests() {
+        let slipped_m = |frame: usize| DVec2::new((0.5 * FRAME_S * frame as f64).min(1.0), 0.0);
+        let path = path_through((0..60 * 60).map(slipped_m));
+        for [(_, older), (_, newer)] in path.dashes(DVec2::X, 60.0) {
+            assert_eq!([older, newer], [0.0; 2]);
+        }
+    }
+
+    #[test]
+    fn a_path_grows_and_fades_steadily() {
         const SPEED_M_S: f64 = 3.0;
-        const FRAME_S: f64 = 1.0 / 60.0;
-        // How much of it a frame shows, each metre as much as it is opaque.
-        let shown_m = |seconds: f64| {
-            let path: Vec<_> = (0..=80)
-                .map(|step| 0.1 * f64::from(80 - step))
-                .map(|age_s| {
-                    (
-                        seconds - age_s,
-                        Vector::new((-SPEED_M_S * age_s) as f32, 0.0),
-                    )
+        let place = |frame: usize| DVec2::new(SPEED_M_S * FRAME_S * frame as f64, 0.0);
+        // Each metre as much as it is opaque.
+        let shown_m = |frame: usize| {
+            let path = path_through((0..=frame).map(place));
+            (path.dashes(place(frame), FRAME_S * frame as f64).iter())
+                .map(|[(from_m, older), (to_m, newer)]| {
+                    from_m.distance(*to_m) * f64::from(older + newer) / 2.0
                 })
-                .collect();
-            let mut sketch = Sketch {
-                shapes: Shapes {
-                    vertices: Vec::new(),
-                    pixel_m: 0.01,
-                },
-                sun_height: 1.0,
-                line_m: 0.02,
-            };
-            sketch.path_sailed(&path, 3.0);
-            let dashes = sketch.shapes.vertices.chunks(6);
-            dashes
-                .map(|dash| dash[0].length_and_radius_m[0] * dash[0].color[3])
-                .sum::<f32>()
+                .sum::<f64>()
         };
-        for frame in 0..60 {
-            let now_s = 100.0 + f64::from(frame) * FRAME_S;
-            let change_m = (shown_m(now_s + FRAME_S) - shown_m(now_s)).abs();
+        for frame in 600..660 {
+            let change_m = (shown_m(frame + 1) - shown_m(frame)).abs();
             assert!(
-                f64::from(change_m) < 1.5 * SPEED_M_S * FRAME_S,
+                change_m < 1.5 * SPEED_M_S * FRAME_S,
                 "{frame}: {change_m} m"
             );
         }
@@ -1486,6 +1564,7 @@ mod tests {
             shapes: Shapes {
                 vertices: Vec::new(),
                 pixel_m: 0.01,
+                view_m: Vector::splat(10.0),
             },
             sun_height: 1.0,
             line_m: 0.02,

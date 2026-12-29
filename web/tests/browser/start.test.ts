@@ -45,6 +45,16 @@ async function openPage(t: TestContext, beside?: Page, prepare?: () => void, clo
   await loadPage(page);
   return page;
 }
+/** The same visitor's next page, on a touch screen, after they left this one. */
+async function phoneBeside(t: TestContext, page: Page): Promise<Page> {
+  // A page that ends without telling, or is still starting, would count as one that died.
+  await page.waitForFunction(() => window.startEngine);
+  await page.evaluate(() => { window.dispatchEvent(new Event("pagehide")); });
+  return openPage(t, page, () => {
+    const { matchMedia } = window;
+    window.matchMedia = (query) => query === "(pointer: coarse)" ? { matches: true } as MediaQueryList : matchMedia.call(window, query);
+  });
+}
 async function startEngine(page: Page): Promise<void> {
   await page.waitForFunction(() => window.startEngine);
   await page.evaluate(() => window.startEngine());
@@ -1054,6 +1064,162 @@ test("the preset may improve on the home screen but never once a player sails", 
     });
     assert.equal(raisesAfter, 0, start);
   }
+});
+
+test("a phone that proves too slow starts with the simple picture on its next visit", async (t) => {
+  const page = await openPage(t);
+  await startEngine(page);
+  await answer(page, "ready");
+  await page.evaluate(() => { window.engine.tooSlow = true; });
+  await page.waitForFunction(() => Object.values(localStorage).some((value) => value.startsWith("Infinity")));
+  await page.getByRole("button", { name: "Settings" }).click();
+  assert.ok(await page.getByRole("radio", { name: "Realistic" }).isChecked(), "nothing changes by itself");
+
+  const phone = await phoneBeside(t, page);
+  await startEngine(phone);
+  await answer(phone, "ready");
+  await phone.getByRole("button", { name: "Settings" }).click();
+  assert.ok(await phone.getByRole("radio", { name: "Simple" }).isChecked());
+  const reason = phone.getByText("because this device is slow");
+  assert.ok(await reason.isVisible());
+  await phone.getByRole("radio", { name: "Simple" }).click();
+  assert.equal(await reason.isVisible(), false, "the player's own choice");
+});
+
+test("a phone's graphics are measured again by a newer browser and after a reset", async (t) => {
+  const page = await openPage(t);
+  const browserVersion = await page.evaluate(() => navigator.userAgent);
+  // Without hardware graphics nothing can be measured here, which leaves the realistic picture.
+  for (const [saved, picture] of [
+    [`100000 ${browserVersion}`, "Simple"],
+    [`0.1 ${browserVersion}`, "Realistic"],
+    ["100000 an older browser", "Realistic"],
+  ] as const) {
+    await page.evaluate((saved) => localStorage.setItem("graphics-probe", saved), saved);
+    const phone = await phoneBeside(t, page);
+    await startEngine(phone);
+    await answer(phone, "ready");
+    await phone.getByRole("button", { name: "Settings" }).click();
+    assert.ok(await phone.getByRole("radio", { name: picture }).isChecked(), saved);
+    await phone.getByRole("button", { name: "Reset graphics" }).click();
+    assert.equal(await phone.evaluate(() => localStorage.getItem("graphics-probe")), null);
+    await phone.close();
+  }
+});
+
+test("the realistic picture is saved only once it has drawn, for building it can end a weak phone's page", async (t) => {
+  const page = await openPage(t);
+  await startEngine(page);
+  await answer(page, "ready");
+  const saved = (): Promise<string> => page.evaluate(() => Object.values(localStorage).join());
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("radio", { name: "Simple" }).click();
+  await page.evaluate(() => { window.engine.change = "building"; });
+  await page.getByText("Getting the simple picture ready").waitFor();
+  await page.evaluate(() => { window.engine.change = ""; });
+  await page.getByText("The simple picture is on").waitFor();
+
+  await page.getByRole("radio", { name: "Realistic" }).click();
+  await page.evaluate(() => { window.engine.change = "building"; });
+  await page.getByText("Getting the realistic picture ready").waitFor();
+  await page.getByRole("radio", { name: "Quality" }).click();
+  assert.match(await saved(), /picture=simple/);
+  assert.match(await saved(), /quality=high/);
+  await page.evaluate(() => { window.engine.change = ""; });
+  await page.getByText("The realistic picture is on").waitFor();
+  assert.match(await saved(), /picture=realistic/);
+});
+
+test("a device that can't start the realistic picture says so and starts with the simple one", async (t) => {
+  const page = await openPage(t);
+  await startEngine(page);
+  await page.evaluate(() => { window.engine.stays = "simple"; window.engine.change = "failed"; });
+  await answer(page, "ready");
+  const line = page.locator("#welcome").getByText("couldn’t draw the realistic picture, so the simple one is on");
+  await line.waitFor();
+  await page.getByRole("button", { name: "Settings" }).click();
+  assert.ok(await page.getByRole("radio", { name: "Simple" }).isChecked());
+  assert.match(await page.evaluate(() => Object.values(localStorage).join()), /picture=simple/);
+  await page.evaluate(() => { delete window.engine.stays; });
+  await page.getByRole("radio", { name: "Realistic" }).click();
+  await page.evaluate(() => { window.engine.change = "building"; });
+  await page.getByText("Getting the realistic picture ready").waitFor();
+  await page.getByRole("button", { name: "Done" }).click();
+  assert.equal(await line.isVisible(), false);
+});
+
+test("a page that died while the realistic picture started gives way to the simple one on the next visit", async (t) => {
+  // A page that stays open stands in for one that died: neither tells that it ends.
+  for (const [end, picture, before] of [
+    ["died while starting", "Simple", async () => {}],
+    ["was left while starting", "Realistic", (page: Page) => page.goto("about:blank")],
+    ["died in the background", "Realistic", (page: Page) => page.evaluate(() => {
+      Object.defineProperty(document, "hidden", { value: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    })],
+    ["died after drawing", "Realistic", async (page: Page) => {
+      await startEngine(page);
+      await page.waitForFunction(() => window.engine.presented_frames() > 30);
+      await answer(page, "ready");
+    }],
+  ] as const) {
+    const page = await openPage(t);
+    await page.waitForFunction(() => window.startEngine);
+    await before(page);
+    const next = await openPage(t, page);
+    await startEngine(next);
+    await answer(next, "ready");
+    const note = next.locator("#welcome").getByText("couldn’t draw the realistic picture, so the simple one is on");
+    assert.equal(await note.isVisible(), picture === "Simple", end);
+    await next.getByRole("button", { name: "Settings" }).click();
+    assert.ok(await next.getByRole("radio", { name: picture }).isChecked(), end);
+  }
+});
+
+test("another picture can be chosen for the next visit after the graphics stopped", async (t) => {
+  const page = await openPage(t);
+  await startEngine(page);
+  await answer(page, "ready");
+  await page.evaluate(() => { window.engine.frame = () => { throw new Error("lost"); }; });
+  await page.getByText("The graphics stopped").waitFor();
+  assert.ok(await page.getByText("choose the simple picture in the settings").isVisible());
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("radio", { name: "Simple" }).click();
+  await page.getByText("Saved for the next visit").waitFor();
+  assert.match(await page.evaluate(() => Object.values(localStorage).join()), /picture=simple/);
+
+  await page.reload();
+  await startEngine(page);
+  await answer(page, "ready");
+  await page.evaluate(() => { window.engine.frame = () => { throw new Error("lost"); }; });
+  await page.getByText("The graphics stopped").waitFor();
+  assert.equal(await page.getByText("choose the simple picture in the settings").isVisible(), false);
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("radio", { name: "Realistic" }).click();
+  await page.getByText("Saved for the next visit").waitFor();
+  assert.match(await page.evaluate(() => Object.values(localStorage).join()), /picture=realistic/);
+});
+
+test("the other picture is announced while it is built, and taken back if that fails", async (t) => {
+  const page = await openPage(t);
+  await startEngine(page);
+  await answer(page, "ready");
+  await page.getByRole("button", { name: "Settings" }).click();
+  const automatic = page.getByText("lowers the resolution");
+  assert.ok(await automatic.isVisible());
+  await page.getByRole("radio", { name: "Quality" }).click();
+  await page.getByRole("radio", { name: "Simple" }).click();
+  // On this screen the simple picture draws every resolution alike.
+  assert.equal(await automatic.isVisible(), false);
+  assert.equal(await page.getByRole("radiogroup", { name: "Visual detail" }).isVisible(), false);
+  assert.equal(await page.getByRole("radiogroup", { name: "Resolution" }).isVisible(), false);
+  await page.evaluate(() => { window.engine.change = "building"; });
+  await page.getByText("Getting the simple picture ready").waitFor();
+  await page.evaluate(() => { window.engine.stays = "realistic"; window.engine.change = "failed"; });
+  await page.locator("#settings").getByText("so the realistic one is on").waitFor();
+  assert.ok(await page.getByRole("radio", { name: "Realistic" }).isChecked());
+  assert.ok(await page.getByRole("radio", { name: "Quality" }).isChecked(), "the detail is kept");
+  assert.match(await page.evaluate(() => Object.values(localStorage).join()), /picture=realistic/);
 });
 
 test("a graphics choice that is already shown is kept once pressed", async (t) => {

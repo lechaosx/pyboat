@@ -1,3 +1,4 @@
+import { describeGraphicsSpeed } from "../graphics-speed";
 import { measureConnection } from "./connection";
 import { battery, describeDevice, megabytes } from "./device";
 import { chipMs, clockStep, differences, mean, median, pictures, quantile } from "./frames";
@@ -194,6 +195,7 @@ async function run(long: boolean): Promise<void> {
       `refreshes: ${(1000 / refreshMs).toFixed(1)} a second while the page is idle, every ${ms(refreshMs)}; 95% within ${ms(quantile(idle, .95))}, worst ${ms(Math.max(...idle))}`,
       `the page's clock moves in steps of ${clockStep(clock).toFixed(3)} ms`,
     );
+    if (usual) report.section("The game's speed test for phones", await describeGraphicsSpeed(navigator.gpu));
   });
 
   let first: Opening | undefined, connection: Opening["connection"], wantedPerSecond = Infinity;
@@ -326,7 +328,7 @@ async function run(long: boolean): Promise<void> {
       if (!simple) await measure("Trying the simple graphics", async () => {
         const { opening } = await visit({ simple: true, withTimestamps: timed });
         await stage!.sail();
-        report.section("Trial “simple”", `${opening.builds.length} shader programs; first picture after ${ms(opening.pictureMs)}`);
+        report.section("The simple graphics", `${opening.builds.length} shader programs; first picture after ${ms(opening.pictureMs)}`);
         const flatOut = await own(stage!.flatOut("resolution=window", timed));
         note("simple", flatOut);
         if (timed) report.more(...passTable([["simple", flatOut.passes]]));

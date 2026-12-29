@@ -1,7 +1,7 @@
 /**
  * Whether the browser offers only WebGPU's compatibility mode, as Chrome 146 and
- * newer do on many phones without a recent Vulkan driver. Only the simple graphics
- * keep to its rules. If so, whoever asks for an adapter from then on gets one of
+ * newer do on many phones without a recent Vulkan driver. Only the simple picture
+ * keeps to its rules. If so, whoever asks for an adapter from then on gets one of
  * that mode, because wgpu can't ask for it (https://github.com/gfx-rs/wgpu/issues/8124).
  */
 export async function onlyCompatibleGraphics(gpu: GPU): Promise<boolean> {

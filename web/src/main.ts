@@ -3,6 +3,7 @@ import "./style.css";
 import { SailingAudio } from "./audio";
 import { onlyCompatibleGraphics } from "./compatible-graphics";
 import { reloadIfOutdated } from "./freshness";
+import { forgetGraphicsSpeed, hasSlowGraphics, rememberSlowGraphics } from "./graphics-speed";
 import { direct, firstGamepad, GamepadPresses, leftStick, press as pressFocused } from "./gamepad";
 import { Helm } from "./helm";
 import { trialOn } from "./trial-choice";
@@ -41,7 +42,7 @@ const fps = document.querySelector<HTMLElement>("#fps")!;
 const graphicsForm = document.querySelector<HTMLFormElement>("#graphics-form")!;
 const graphicsNote = document.querySelector<HTMLElement>("#graphics-note")!;
 const graphicsDrawn = document.querySelector<HTMLOutputElement>("#graphics-drawn")!;
-const graphicsSettings = ["quality", "resolution", "fps"];
+const graphicsSettings = ["picture", "quality", "resolution", "fps"];
 const course = document.querySelector<HTMLElement>("#course")!;
 const watch = document.querySelector<HTMLElement>("#watch")!;
 const watched = document.querySelector<HTMLButtonElement>("#watched")!;
@@ -53,12 +54,36 @@ const errorMessage = document.querySelector<HTMLElement>("#error-message")!;
 const lostMessage = document.querySelector<HTMLElement>("#lost")!;
 const steeringHint = document.querySelector<HTMLElement>("#steering-hint")!;
 const simpleOnlyNote = document.querySelector<HTMLElement>("#simple-only")!;
+const pictureFailedNote = document.querySelector<HTMLElement>("#picture-failed")!;
 const scale = document.querySelector<HTMLElement>("#scale")!;
 const scaleLabel = document.querySelector<HTMLElement>("#scale-label")!;
 const scaleLine = document.querySelector<HTMLElement>("#scale-line")!;
 const graphicsStorageKey = "graphics-settings";
 let savedGraphics = new URLSearchParams();
 try { savedGraphics = new URLSearchParams(localStorage.getItem(graphicsStorageKey) ?? ""); } catch { /* Session settings still work without storage. */ }
+const graphicsOverrides = new URLSearchParams(location.search);
+// Kept while the realistic picture starts, unless the page is left or hidden. So a
+// visit that finds it follows one that the browser ended, often for lack of memory.
+const realisticStartKey = "realistic-start";
+let realisticStarts = false;
+let diedStarting = false;
+function markRealisticStart(starts: boolean): void {
+  realisticStarts = starts;
+  try {
+    if (starts && !document.hidden) localStorage.setItem(realisticStartKey, "started");
+    else localStorage.removeItem(realisticStartKey);
+  } catch { /* Then the next visit starts as this one did. */ }
+}
+try {
+  diedStarting = localStorage.getItem(realisticStartKey) !== null && !graphicsOverrides.has("picture");
+  if (diedStarting) {
+    savedGraphics.set("picture", "simple");
+    localStorage.setItem(graphicsStorageKey, savedGraphics.toString());
+  }
+} catch { /* Without storage there is no mark. */ }
+markRealisticStart(false);
+document.addEventListener("visibilitychange", () => markRealisticStart(realisticStarts));
+window.addEventListener("pagehide", () => markRealisticStart(false));
 const stickDeadZone = document.querySelector<HTMLInputElement>("#stick-dead-zone")!;
 document.querySelector<HTMLOptionElement>("#stick-dead-zone-default option")!.value = String(usualDeadZone);
 stickDeadZone.style.setProperty("--mark", String(usualDeadZone / widestDeadZone));
@@ -71,7 +96,6 @@ stickDeadZone.addEventListener("input", () => {
   showDeadZone();
   saveDeadZone(stickDeadZone.valueAsNumber);
 });
-const graphicsOverrides = new URLSearchParams(location.search);
 const gameCanvas = canvas;
 const audio = new SailingAudio();
 audio.setActive(false);
@@ -270,7 +294,7 @@ if ("pressed" in joinForm.dataset && document.hasFocus()) pressEarly();
 else if (matchMedia("(pointer: fine)").matches) joinButton.focus();
 function showFailure(title: string, message: string, detail: unknown, action = "Reload", act = (): void => location.reload()): void {
   showPanel("home");
-  for (const element of [course, captain, leaveButton, salvageOffer, copyLinkButton, watch, runBar, traderMark, actions, lostMessage, steeringHint, simpleOnlyNote]) element.hidden = true;
+  for (const element of [course, captain, leaveButton, salvageOffer, copyLinkButton, watch, runBar, traderMark, actions, lostMessage, steeringHint, simpleOnlyNote, pictureFailedNote]) element.hidden = true;
   welcomeTitle.textContent = title; status.textContent = message;
   errorMessage.textContent = String(detail); errorDetails.hidden = false;
   sailWhenReady = false; joinButton.classList.remove("waiting");
@@ -278,7 +302,6 @@ function showFailure(title: string, message: string, detail: unknown, action = "
   submit = act;
   canvas.classList.add("still");
   audio.setActive(false);
-  document.querySelector<HTMLFieldSetElement>("#graphics-controls")!.disabled = true;
   joinButton.focus();
 }
 let prepareSettings = (): void => {};
@@ -412,19 +435,24 @@ function boatKey(): Promise<string> {
 try {
   if (missing) throw new Error(`${missing} unavailable`);
   // The download hides the time this takes.
-  const asked = onlyCompatibleGraphics(navigator.gpu);
+  const asked = onlyCompatibleGraphics(navigator.gpu).then(async only =>
+    [only, !only && matchMedia("(pointer: coarse)").matches && await hasSlowGraphics(navigator.gpu)] as const);
   await downloadEngine();
   const { BrowserGame } = await import("browser");
-  const simpleOnly = await asked;
-  const game = await BrowserGame.create(canvas, savedGraphics.toString(), await boatKey(), simpleOnly || trialOn("simple"), trialOn("night"), trialOn("bright"), trialOn("surf"));
+  const [simpleOnly, slowPhone] = await asked;
+  markRealisticStart(!simpleOnly && (graphicsOverrides.get("picture") ?? savedGraphics.get("picture") ?? (slowPhone ? "simple" : "realistic")) === "realistic");
+  const game = await BrowserGame.create(canvas, savedGraphics.toString(), await boatKey(), simpleOnly, slowPhone, trialOn("night"), trialOn("bright"), trialOn("surf"));
   document.querySelector<HTMLFieldSetElement>("#graphics-controls")!.disabled = false;
   simpleOnlyNote.hidden = !simpleOnly;
-  if (simpleOnly) for (const setting of document.querySelectorAll<HTMLElement>(".full-graphics")) setting.hidden = true;
+  if (simpleOnly) for (const setting of document.querySelectorAll<HTMLElement>("#graphics-pictures, #trial-settings")) setting.hidden = true;
   let previousTimeMs = performance.now();
   let lastPresentedFrames = game.presented_frames();
   let quickFrames = 0;
   let fpsStart: { timeMs: number; frames: number } | undefined;
   let sailed = false;
+  let tooSlow = false;
+  let pictureChange = "";
+  let drawnPicture = new URLSearchParams(game.graphics_settings()).get("picture")!;
   let shownPixelRatio = 0;
   let currentState = "";
   atSea = () => currentState === "joining" || playing() || currentState === "salvaged";
@@ -494,8 +522,12 @@ try {
     const values = new URLSearchParams(game.graphics_settings());
     shownPixelRatio = devicePixelRatio;
     // Where two resolutions draw the same on this screen, one button stands for both.
-    // The simple graphics draw every choice but the full one alike, or nearly so.
-    const [twins, shown]: [string[], string?] = simpleOnly ? [["half", "window"], "auto"] : shownPixelRatio <= 1 ? [["window"], "full"] : shownPixelRatio === 2 ? [["half"], "window"] : [[]];
+    // The simple picture has 1.5 pixels per CSS pixel at least, as far as the screen has them.
+    const simple = values.get("picture") === "simple";
+    document.querySelector<HTMLElement>("#graphics-resolutions")!.hidden = simple && shownPixelRatio <= 1.5;
+    for (const element of document.querySelectorAll<HTMLElement>(".realistic-only")) element.hidden = simple;
+    document.querySelector<HTMLElement>("#graphics-slow")!.hidden = !simple || savedGraphics.has("picture") || graphicsOverrides.has("picture");
+    const [twins, shown]: [string[], string?] = simple ? [["half", "window"], "auto"] : shownPixelRatio <= 1 ? [["window"], "full"] : shownPixelRatio === 2 ? [["half"], "window"] : [[]];
     if (twins.includes(values.get("resolution")!)) values.set("resolution", shown!);
     for (const input of document.querySelectorAll<HTMLInputElement>("input[name=resolution]")) input.disabled = input.parentElement!.hidden = twins.includes(input.value);
     const screenRate = graphicsForm.querySelector<HTMLInputElement>("input[name=fps][value='0']")!;
@@ -503,15 +535,51 @@ try {
     screenRate.disabled = screenRate.parentElement!.hidden = quickFrames < 30 && values.get("fps") !== "0";
     for (const name of graphicsSettings) (graphicsForm.elements.namedItem(name) as RadioNodeList).value = values.get(name)!;
   }
-  function applyGraphics(): void {
-    game.set_graphics_settings(savedGraphics.toString(), graphicsOverrides.toString());
+  function storeGraphics(): void {
+    const stored = new URLSearchParams(savedGraphics);
+    // Building the realistic picture can end a weak phone's page, which must then open again.
+    const chosen = (graphicsForm.elements.namedItem("picture") as RadioNodeList).value;
+    if (!renderingStopped && chosen === "realistic" && drawnPicture === "simple") stored.set("picture", "simple");
     try {
-      if (savedGraphics.size) localStorage.setItem(graphicsStorageKey, savedGraphics.toString());
+      if (stored.size) localStorage.setItem(graphicsStorageKey, stored.toString());
       else localStorage.removeItem(graphicsStorageKey);
       const overridden = graphicsSettings.some(name => new URLSearchParams(location.search).has(name));
-      graphicsNote.textContent = `Saved on this device.${overridden ? " URL options apply again on reload." : ""}`;
+      graphicsNote.textContent = `Saved ${renderingStopped ? "for the next visit" : "on this device"}.${overridden ? " URL options apply again on reload." : ""}`;
     } catch { graphicsNote.textContent = "Applied for this visit. Device storage is unavailable."; }
-    updateGraphicsForm();
+  }
+  function applyGraphics(): void {
+    if (!renderingStopped) {
+      game.set_graphics_settings(savedGraphics.toString(), graphicsOverrides.toString());
+      updateGraphicsForm();
+    }
+    storeGraphics();
+  }
+  function tellPictureFailed(picture: string): void {
+    const other = picture === "simple" ? "realistic" : "simple";
+    graphicsNote.textContent = pictureFailedNote.textContent = `This device couldn’t draw the ${other} picture, so the ${picture} one is on.${other === "realistic" ? " To try again, close other tabs and programs first." : ""}`;
+    pictureFailedNote.hidden = false;
+  }
+  if (diedStarting) tellPictureFailed("simple");
+  /** Tells how the other picture comes along, and takes back a choice that failed. */
+  function showPictureChange(): void {
+    const before = pictureChange;
+    pictureChange = game.picture_change();
+    if (pictureChange === before) return;
+    const picture = new URLSearchParams(game.graphics_settings()).get("picture")!;
+    pictureFailedNote.hidden = true;
+    if (pictureChange === "building") {
+      graphicsNote.textContent = `Getting the ${picture} picture ready…`;
+      return;
+    }
+    drawnPicture = picture;
+    if (pictureChange === "failed") {
+      graphicsOverrides.delete("picture");
+      savedGraphics.set("picture", picture);
+      updateGraphicsForm();
+    }
+    storeGraphics();
+    if (pictureChange === "failed") tellPictureFailed(picture);
+    else if (before === "building") graphicsNote.textContent = `The ${picture} picture is on.`;
   }
   updateGraphicsForm();
   graphicsForm.addEventListener("submit", event => event.preventDefault());
@@ -527,6 +595,7 @@ try {
   document.querySelector("#graphics-reset")!.addEventListener("click", () => {
     for (const name of graphicsSettings) graphicsOverrides.delete(name);
     savedGraphics = new URLSearchParams(); applyGraphics();
+    forgetGraphicsSpeed();
   });
 
   /** From now on nothing brings the player back to the boat they had. */
@@ -799,7 +868,7 @@ try {
     clearInput();
     try { game.dispose(); } catch { /* A crashed engine cannot tidy up. */ }
     if (error instanceof WebAssembly.RuntimeError) showFailure("The game stopped", "Something in it failed. Reload to sail again.", error);
-    else showFailure("The graphics stopped", "The browser lost the graphics device. Reload to sail again.", error);
+    else showFailure("The graphics stopped", `The browser lost the graphics device. Reload to sail again.${drawnPicture === "realistic" ? " If it happens again, choose the simple picture in the settings." : ""}`, error);
   };
 
   let shownRun = "";
@@ -866,6 +935,11 @@ try {
       // Only before anyone sails, so the picture never changes under a player.
       sailed ||= atSea();
       if (!sailed && game.raise_default_quality(savedGraphics.toString(), graphicsOverrides.toString())) updateGraphicsForm();
+      if (!tooSlow && game.phone_is_too_slow()) {
+        tooSlow = true;
+        rememberSlowGraphics();
+      }
+      showPictureChange();
       const connected = ["ready", "crowded", "playing", "returning", "dead", "joining", "leaving", "salvaging", "salvaged"].includes(currentState);
       if (sailWhenReady && document.hasFocus() && (currentState === "ready" || currentState === "dead") && !editingName()) submit();
       audio.setActive(connected);
@@ -876,11 +950,15 @@ try {
         if (devicePixelRatio !== shownPixelRatio) updateGraphicsForm();
       }
       const frames = game.presented_frames();
-      const drawn = frames > lastPresentedFrames;
+      // The first pictures take memory too, and a browser may end the page only some
+      // frames later. `PROOF_FRAMES` in web.rs is as many.
+      if (realisticStarts && frames >= 30) markRealisticStart(false);
+      // Another picture counts from zero.
+      const drawn = frames !== lastPresentedFrames;
       if (drawn) helm.showRudder(game.rudder_angle_rad());
       if (connected) {
         if (!document.hidden && drawn) {
-          if (!fpsStart) fpsStart = { timeMs, frames };
+          if (!fpsStart || frames < fpsStart.frames) fpsStart = { timeMs, frames };
           else if (timeMs - fpsStart.timeMs >= 1000) {
             const rate = (frames - fpsStart.frames) * 1000 / (timeMs - fpsStart.timeMs);
             fps.textContent = `${rate < 1 ? rate.toPrecision(1) : Math.round(rate)} FPS`;

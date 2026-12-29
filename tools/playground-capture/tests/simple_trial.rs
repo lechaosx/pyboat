@@ -1,5 +1,5 @@
-//! The trial `simple` of web/src/trials.ts shows the water's motion and the ground
-//! as the simulation has them. Delete this file with the trial.
+//! The simple picture shows the water's motion and the ground as the simulation has
+//! them.
 
 use browser::{BoatScene, SimpleTrialFrame, SimpleTrialPicture, boat_scene};
 use game::{
@@ -260,7 +260,7 @@ fn no_water_shows_on_land_beside_a_lantern_at_night() {
     let camera_m = Vector::new(-8347.0, 1130.0);
     let boat = [own_boat(camera_m, Vector::ZERO)];
     let tick = TIME * TICKS_PER_SECOND;
-    // Only the dots, which drift, tell from the picture when the trial began.
+    // Only the dots, which drift, tell from the picture when it began.
     let [new, older] = [0, 4 * TICKS_PER_SECOND].map(|earlier| {
         Picture::after(&[(camera_m, tick - earlier, &boat), (camera_m, tick, &boat)])
     });

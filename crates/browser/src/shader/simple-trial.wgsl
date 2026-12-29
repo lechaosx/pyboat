@@ -12,7 +12,8 @@ struct Simple {
     view_m: vec2<f32>,
     // The south-west corner of the ground's vertices from the view's centre.
     first_vertex_m: vec2<f32>,
-    // Where the south-west dot would float on a calm sea.
+    // Where the south-west dot would float on a calm sea. It and every second one
+    // from it stay when the step doubles.
     first_dot_m: vec2<f32>,
     // The view centre's place on the grid that the hatching follows.
     center_m: vec2<f32>,
@@ -30,6 +31,8 @@ struct Simple {
     rain_transmittance: f32,
     // How well the eye makes out something unlit away from the lanterns.
     seen_by_sky: f32,
+    // How much shows of the dots and lines that go when the step doubles.
+    finer: f32,
     water: vec4<f32>,
     stop: vec4<f32>,
     ice: vec4<f32>,
@@ -135,8 +138,35 @@ fn lantern_glow(seen: f32) -> f32 {
 // The pixel's share of diagonal lines, one step apart along either axis, where
 // `along_m` grows by as much from one to the next.
 fn hatch(along_m: f32) -> f32 {
-    let away_m = abs(fract(along_m / simple.step_m + 0.5) - 0.5) * simple.step_m / sqrt(2.0);
-    return line(away_m / simple.pixel_m, 1.6 * simple.line_m);
+    let steps = along_m / simple.step_m;
+    let away_m = abs(fract(steps + 0.5) - 0.5) * simple.step_m / sqrt(2.0);
+    let stays = abs(fract(0.5 * steps + 0.25) - 0.25) < 0.25;
+    return select(simple.finer, 1.0, stays) * line(away_m / simple.pixel_m, 1.6 * simple.line_m);
+}
+
+fn seen_at(position_m: vec2<f32>) -> f32 {
+    let texels = vec2<f32>(textureDimensions(sight));
+    return textureSampleLevel(sight, linear_sampler, (texel_at(position_m) + 0.5) / texels, 0.0).r;
+}
+
+// Where a piece of the water's surface is that would lie at `calm_m` on a calm sea.
+// The waves carry it around as `sea_orbital_displacement_m` in ocean.rs does, and
+// `Waves::displacement_m` in simple_trial.rs repeats this.
+fn carried_m(calm_m: vec2<f32>) -> vec2<f32> {
+    var displacement_m = vec2<f32>(0.0);
+    for (var index = 0u; index < simple.wave_count; index++) {
+        let wave = simple.waves[index];
+        let phase = dot(wave.wave_number_per_m, calm_m) + wave.phase_rad;
+        displacement_m -= wave.amplitude_m * sin(phase) * normalize(wave.wave_number_per_m);
+    }
+    // `depth_scale` in ocean.rs.
+    let limit_m = 0.78 * max(simple.water_height_m - smooth_elevation_m(texel_at(calm_m)), 0.0);
+    var share = 0.0;
+    if limit_m > 0.0 && simple.sea_height_m > 0.0 {
+        share = limit_m * tanh(min(simple.sea_height_m / limit_m, 20.0)) / simple.sea_height_m;
+    }
+    // Calm water would give away a shoal in the dark.
+    return calm_m + mix(1.0, share, seen_at(calm_m)) * displacement_m;
 }
 
 @fragment
@@ -152,7 +182,8 @@ fn fragment_surface(surface: Surface) -> @location(0) vec4<f32> {
     let ashore = clamp(0.5 - depth_m / slope, 0.0, 1.0);
     let shoal = max(seen, lantern_glow(seen)) * clamp(1.0 - depth_m / simple.draft_m, 0.0, 1.0);
     let grounds = mix(shoal, seen, ashore);
-    var color = mix(simple.water.rgb, solid, 0.2 * seen * ashore);
+    let lit_water = mix(simple.water.rgb, simple.pale.rgb, 0.2 * lantern_glow(seen));
+    var color = mix(lit_water, solid, 0.2 * seen * ashore);
     color = mix(color, solid, grounds * lines);
     color = mix(color, solid, seen * line(abs(depth_m) / slope, 5.0 * simple.line_m));
     return vec4<f32>(through_air(color, surface.position.xy), 1.0);
@@ -165,29 +196,12 @@ struct Dot {
     @location(2) @interpolate(flat, either) alpha: f32,
 }
 
-// A piece of the water's surface, which the waves carry around its place in calm
-// water as `sea_orbital_displacement_m` in ocean.rs does.
 @vertex
 fn vertex_dot(@builtin(vertex_index) vertex: u32, @builtin(instance_index) dot_index: u32) -> Dot {
     let place = vec2<u32>(dot_index % simple.dots_across, dot_index / simple.dots_across);
     let calm_m = simple.first_dot_m + simple.step_m * vec2<f32>(place);
-    var displacement_m = vec2<f32>(0.0);
-    for (var index = 0u; index < simple.wave_count; index++) {
-        let wave = simple.waves[index];
-        let phase = dot(wave.wave_number_per_m, calm_m) + wave.phase_rad;
-        displacement_m -= wave.amplitude_m * sin(phase) * normalize(wave.wave_number_per_m);
-    }
-    // `depth_scale` in ocean.rs.
-    let limit_m = 0.78 * max(simple.water_height_m - smooth_elevation_m(texel_at(calm_m)), 0.0);
-    var share = 0.0;
-    if limit_m > 0.0 && simple.sea_height_m > 0.0 {
-        share = limit_m * tanh(min(simple.sea_height_m / limit_m, 20.0)) / simple.sea_height_m;
-    }
-    let texels = vec2<f32>(textureDimensions(sight));
-    let seen = textureSampleLevel(sight, linear_sampler, (texel_at(calm_m) + 0.5) / texels, 0.0).r;
-    // Calm water would give away a shoal in the dark.
-    share = mix(1.0, share, seen);
-    let at_m = calm_m + share * displacement_m;
+    let seen = seen_at(calm_m);
+    let at_m = carried_m(calm_m);
     let depth_m = simple.water_height_m - smooth_elevation_m(texel_at(at_m));
     // A gap would give away an island too dark to make out.
     let hides = smoothstep(0.0, 0.02, seen);
@@ -200,7 +214,8 @@ fn vertex_dot(@builtin(vertex_index) vertex: u32, @builtin(instance_index) dot_i
         clip(at_m + from_center_m),
         from_center_m,
         radius_m,
-        afloat * mix(0.3 + 0.45 * seen, 1.0, lantern_glow(seen)),
+        select(1.0, simple.finer, any(place % 2u == vec2<u32>(1u)))
+            * afloat * mix(0.3 + 0.45 * seen, 1.0, lantern_glow(seen)),
     );
 }
 
@@ -223,8 +238,14 @@ fn vertex_shape(
     @location(1) from_start_m: vec2<f32>,
     @location(2) length_and_radius_m: vec2<f32>,
     @location(3) color: vec4<f32>,
+    // 1 for a mark on the water, whose places are those on a calm sea.
+    @location(4) floats: f32,
 ) -> Shape {
-    return Shape(clip(position_m), from_start_m, length_and_radius_m, color);
+    var at_m = position_m;
+    if floats > 0.0 {
+        at_m = carried_m(position_m);
+    }
+    return Shape(clip(at_m), from_start_m, length_and_radius_m, color);
 }
 
 // A line with round ends, which starts at the origin and runs along x.

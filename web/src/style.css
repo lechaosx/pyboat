@@ -652,6 +652,13 @@ fieldset:disabled {
   opacity: 0;
   cursor: pointer;
 }
+.pictures img {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin-bottom: .3rem;
+  border-radius: .3rem;
+}
 .choices label:hover {
   background: #172c3a;
 }

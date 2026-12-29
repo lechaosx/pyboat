@@ -165,12 +165,14 @@ const stage = {
     const engineMs = now();
 
     const simpleOnly = await asked;
-    simple ||= simpleOnly || trials.includes("simple");
     const thread = watchThread();
     try {
-      game = await BrowserGame.create(canvas, saved, crypto.randomUUID().replaceAll("-", ""), simple, trials.includes("night"), trials.includes("bright"), trials.includes("surf"));
+      // Without the game's verdict that a phone is slow, whose threshold rests on
+      // times of such phones in the realistic picture.
+      game = await BrowserGame.create(canvas, saved, crypto.randomUUID().replaceAll("-", ""), simple || simpleOnly, false, trials.includes("night"), trials.includes("bright"), trials.includes("surf"));
     } finally { thread.over = true; }
     const createdMs = now();
+    simple = new URLSearchParams(game.graphics_settings()).get("picture") === "simple";
 
     let answer = "", picture: Frame | undefined, callbacks = 0;
     const frames = await play(frames => {

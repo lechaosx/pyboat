@@ -73,6 +73,9 @@ const LONGEST_WAIT_WINDOWS: u32 = 96;
 const SETTLED_WINDOWS: u32 = 4;
 /// Share of the interval the middle preset may use for the best one to fit.
 const QUALITY_HEADROOM: f64 = 0.45;
+/// The mean time of a frame above which a phone is too slow for the realistic
+/// picture: fewer than 28.6 frames a second where it should hold 30.
+const TOO_SLOW_FRAME_MS: f64 = LATE_SHARE * 1000.0 / 30.0;
 
 /// Turns when frames were submitted and reported complete into each one's time.
 #[derive(Default)]
@@ -116,6 +119,7 @@ pub struct ResolutionController {
     windows_since_fall: u32,
     wait_windows: u32,
     roomy_windows: u32,
+    slow_windows: u32,
 }
 
 impl ResolutionController {
@@ -130,6 +134,7 @@ impl ResolutionController {
             windows_since_fall: 0,
             wait_windows: 1,
             roomy_windows: 0,
+            slow_windows: 0,
         }
     }
 
@@ -138,6 +143,12 @@ impl ResolutionController {
     /// that slows its clock hides its room, so this errs towards no.
     pub fn best_quality_fits(&self) -> bool {
         self.roomy_windows >= SETTLED_WINDOWS
+    }
+
+    /// Whether the last seconds stayed above `TOO_SLOW_FRAME_MS` even at the
+    /// coarsest scale.
+    pub fn is_too_slow(&self) -> bool {
+        self.slow_windows >= SETTLED_WINDOWS
     }
 
     /// Takes the time of a frame that should take at most `interval_ms`.
@@ -164,6 +175,11 @@ impl ResolutionController {
         let scale = f64::from(self.scale);
         self.roomy_windows = if mean_ms / scale.powi(2) < QUALITY_HEADROOM * interval_ms {
             self.roomy_windows + 1
+        } else {
+            0
+        };
+        self.slow_windows = if mean_ms > TOO_SLOW_FRAME_MS && self.scale <= coarsest {
+            self.slow_windows + 1
         } else {
             0
         };
@@ -324,6 +340,13 @@ impl GraphicsDetail {
 /// computer is a laptop, or how fast its graphics card is, they don't.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Device {
+    /// Its browser has only WebGPU's compatibility mode, which draws nothing but the
+    /// simple picture.
+    CompatibleOnly,
+    /// A touch device that `web/src/graphics-speed.ts` or
+    /// `ResolutionController::is_too_slow` found too slow for the realistic
+    /// picture.
+    SlowTouch,
     Touch,
     Computer,
     /// `ResolutionController::best_quality_fits` this visit.
@@ -373,8 +396,32 @@ pub struct PictureScale {
     pub render_scales: [f32; 2],
 }
 
+/// What the game draws itself with. Each has shader programs of its own.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PictureStyle {
+    /// Plain shapes, in simple_trial.rs. No preset changes it.
+    Simple,
+    Realistic,
+}
+
+impl PictureStyle {
+    const ALL: [Self; 2] = [Self::Simple, Self::Realistic];
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|style| style.name() == name)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Simple => "simple",
+            Self::Realistic => "realistic",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GraphicsSettings {
+    pub picture: PictureStyle,
     pub quality: GraphicsQuality,
     pub resolution: Resolution,
     pub frame_rate_cap: Option<f64>,
@@ -382,10 +429,14 @@ pub struct GraphicsSettings {
 
 impl GraphicsSettings {
     pub fn from_sources(saved: &str, search: &str, device: Device) -> Self {
+        let mut picture = match device {
+            Device::CompatibleOnly | Device::SlowTouch => PictureStyle::Simple,
+            _ => PictureStyle::Realistic,
+        };
         let mut quality = match device {
-            Device::Touch => GraphicsQuality::Low,
             Device::Computer => GraphicsQuality::Medium,
             Device::FastComputer => GraphicsQuality::High,
+            _ => GraphicsQuality::Low,
         };
         let mut resolution = Resolution::Automatic;
         let mut chosen_cap = None;
@@ -396,6 +447,9 @@ impl GraphicsSettings {
             .filter_map(|parameter| parameter.split_once('='))
         {
             match key {
+                "picture" if device != Device::CompatibleOnly => {
+                    picture = PictureStyle::parse(value).unwrap_or(picture);
+                }
                 "quality" => {
                     quality = GraphicsQuality::parse(value).unwrap_or(quality);
                 }
@@ -411,8 +465,12 @@ impl GraphicsSettings {
                 _ => {}
             }
         }
-        let usual_cap = if device == Device::Touch { 30.0 } else { 60.0 };
+        let usual_cap = match device {
+            Device::Computer | Device::FastComputer => 60.0,
+            _ => 30.0,
+        };
         Self {
+            picture,
             quality,
             resolution,
             frame_rate_cap: chosen_cap.unwrap_or(Some(usual_cap)),
@@ -423,7 +481,11 @@ impl GraphicsSettings {
     /// per CSS pixel. Browser zoom changes that ratio, and with it how many
     /// pixels `Resolution::Window` is.
     pub fn picture_scale(&self, device_pixel_ratio: f64) -> PictureScale {
-        let range = self.quality.resolution_range();
+        let range = match self.picture {
+            PictureStyle::Simple => GraphicsQuality::Low,
+            PictureStyle::Realistic => self.quality,
+        }
+        .resolution_range();
         let [coarsest, finest] = range.render_scales;
         let usual_ratio = device_pixel_ratio.min(range.pixel_ratio);
         let scene_ratio = match self.resolution {
@@ -757,8 +819,27 @@ mod tests {
     }
 
     #[test]
+    fn a_phone_is_too_slow_once_it_misses_30_frames_a_second_at_the_coarsest_scale() {
+        let too_slow = |frame_ms: f64, interval_ms: f64| {
+            let mut controller = ResolutionController::new(0.67);
+            for _ in 0..10 * RESOLUTION_WINDOW_FRAMES {
+                controller.record_frame(frame_ms, interval_ms, [0.4, 0.67]);
+            }
+            controller.is_too_slow()
+        };
+        assert!(too_slow(40.0, 1000.0 / 30.0));
+        assert!(!too_slow(33.0, 1000.0 / 30.0));
+        // It misses only what the player asks beyond that.
+        assert!(!too_slow(25.0, SIXTIETH_MS));
+        let mut starting = ResolutionController::new(0.67);
+        record_window(&mut starting, 200.0, 0.67);
+        assert!(!starting.is_too_slow());
+    }
+
+    #[test]
     fn a_device_starts_with_its_preset_and_a_players_choice_wins() {
         for (device, quality) in [
+            (Device::SlowTouch, GraphicsQuality::Low),
             (Device::Touch, GraphicsQuality::Low),
             (Device::Computer, GraphicsQuality::Medium),
             (Device::FastComputer, GraphicsQuality::High),
@@ -766,17 +847,24 @@ mod tests {
             let default = GraphicsSettings::from_sources("", "?webtransportPort=1", device);
             assert_eq!(default.quality, quality);
             assert_eq!(default.resolution, Resolution::Automatic);
+            let simple = default.picture == PictureStyle::Simple;
+            assert_eq!(simple, device == Device::SlowTouch);
             for chosen in GraphicsQuality::ALL {
-                let saved = format!("quality={}", chosen.name());
-                let settings = GraphicsSettings::from_sources(&saved, "", device);
-                assert_eq!(settings.quality, chosen);
+                for picture in PictureStyle::ALL {
+                    let saved = format!("picture={}&quality={}", picture.name(), chosen.name());
+                    let settings = GraphicsSettings::from_sources(&saved, "", device);
+                    assert_eq!((settings.picture, settings.quality), (picture, chosen));
+                }
             }
         }
+        let only = GraphicsSettings::from_sources("picture=realistic", "", Device::CompatibleOnly);
+        assert_eq!(only.picture, PictureStyle::Simple);
     }
 
     #[test]
     fn only_the_player_changes_the_frame_rate() {
         for (device, usual) in [
+            (Device::SlowTouch, 30.0),
             (Device::Touch, 30.0),
             (Device::Computer, 60.0),
             (Device::FastComputer, 60.0),
