@@ -28,16 +28,19 @@ pub fn start_roughness(
 /// its tidal stream runs, a few minutes' sail from land, and in deep water with
 /// room for a fleet. At least half the horizon is open sea, so it is no closed
 /// bay. It is the nearest such place to the middle of the map that is not too
-/// rough, or the calmest one if all are. The search stops at 45° of latitude,
-/// short of the sea ice.
+/// rough, or the calmest one if all are. The search stops 16 km from there, so
+/// that it takes no longer in a larger world, and at 45° of latitude, short of
+/// the sea ice.
 pub fn match_start_m(world_geometry: WorldGeometry, match_seed: u64, tick: u64) -> Vector {
+    const FARTHEST_M: f64 = 16_000.0;
+    let farthest_m = FARTHEST_M.min(world_geometry.height_m() / 4.0);
     let mut calmest: Option<(f32, Vector)> = None;
     let bearings =
         || (0..16).map(|index| Vector::from_angle(std::f64::consts::TAU / 16.0 * f64::from(index)));
     for candidate in 0.. {
         // Golden-angle spiral, one candidate per 150 m disc.
         let radius_m = 150.0 * f64::from(candidate).sqrt();
-        if radius_m > world_geometry.height_m() / 4.0 {
+        if radius_m > farthest_m {
             break;
         }
         let candidate_m =
