@@ -9,8 +9,6 @@ Only the owner drops or reorders wanted items.
 
 ### Now
 
-- **A benchmark page** that opens on any device and gathers as much as it can
-  about how the game performs there, with a profile of where the time goes.
 - **Even motion on phones**, also below 30 FPS.
 - **Foam** for wakes and whitecaps together. Wakes have foam already; whitecaps
   were removed because they looked wrong. The two are one material:

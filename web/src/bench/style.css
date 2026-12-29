@@ -1,0 +1,121 @@
+:root {
+  color-scheme: dark;
+  color: #eee9df;
+  background: #08141e;
+  font: 1rem/1.45 ui-sans-serif, system-ui, sans-serif;
+}
+* {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+body {
+  margin: 0;
+}
+#stage iframe {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+/* The buttons end up at the bottom, within a thumb's reach. */
+#menu {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  max-width: 34rem;
+  min-height: 100dvh;
+  margin: auto;
+  padding: 1.2rem;
+}
+h1 {
+  margin: 0 0 .5rem;
+  font: italic 2.2rem/1.1 Georgia, serif;
+  text-wrap: balance;
+}
+p {
+  margin: .4rem 0;
+  color: #d3dade;
+}
+/* A result takes the place of the introduction. */
+#menu:has(#result:not([hidden])) > p {
+  display: none;
+}
+#interrupted {
+  color: #f0c27a;
+}
+#summary {
+  padding-left: 1.2rem;
+}
+#summary li {
+  margin: .4rem 0;
+}
+.buttons {
+  display: grid;
+  gap: .6rem;
+  margin-top: 1rem;
+}
+button {
+  min-height: 3rem;
+  padding: .6rem 1rem;
+  border: 1px solid #b4c1ce40;
+  border-radius: .45rem;
+  color: inherit;
+  background: #172c3a;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+button small {
+  display: block;
+  color: #a8b5bf;
+  font-weight: 400;
+}
+.primary {
+  color: #14202a;
+  background: #d5b47b;
+}
+.primary small {
+  color: #3d3a2e;
+}
+:focus-visible {
+  outline: 2px solid #d5b47b;
+  outline-offset: 3px;
+}
+details {
+  margin-top: 1rem;
+}
+summary {
+  padding: .7rem 0;
+  cursor: pointer;
+}
+pre {
+  margin: 0;
+  font-size: .75rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#running {
+  position: fixed;
+  z-index: 1;
+  inset: auto 0 0;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: .3rem 1rem;
+  padding: .7rem 1.2rem max(.7rem, env(safe-area-inset-bottom));
+  background: #08141e;
+}
+#running p {
+  margin: 0;
+}
+#progress {
+  grid-row: 2;
+  width: 100%;
+  accent-color: #d5b47b;
+}
+#stop {
+  grid-area: 1 / 2 / 3;
+}

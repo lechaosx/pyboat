@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#101e2a" />
+    <title>Benchmark · Under sail</title>
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="stylesheet" href="/src/bench/style.css" />
+  </head>
+  <body>
+    <div id="stage" aria-hidden="true"></div>
+    <main id="menu">
+      <h1>How well does the game run here?</h1>
+      <p>The page opens the game twice, sails by itself and measures. Close other tabs, unplug the charger if you can, and leave the page in front until it is done.</p>
+      <p>Nothing is sent anywhere. You get a report that you can read and pass on. The first run downloads the game, about 3 MB.</p>
+      <section id="result" hidden>
+        <p id="interrupted" hidden></p>
+        <ul id="summary"></ul>
+        <div class="buttons">
+          <button id="share" type="button">Share the report</button>
+          <button id="copy" type="button">Copy the report</button>
+        </div>
+        <details><summary>Full report</summary><pre id="report"></pre></details>
+      </section>
+      <div class="buttons">
+        <button id="start" class="primary" type="button">Start <small>about 2 minutes</small></button>
+        <button id="start-long" type="button">Long run <small>about 10 minutes, also times each part of the picture and shows whether the device gets hot</small></button>
+      </div>
+    </main>
+    <section id="running" hidden>
+      <p id="step" role="status"></p>
+      <progress id="progress" max="1" aria-label="Progress"></progress>
+      <button id="stop" type="button">Stop</button>
+    </section>
+    <script type="module" src="/src/bench/main.ts"></script>
+  </body>
+</html>

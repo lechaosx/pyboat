@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Stage of the benchmark · Under sail</title>
+    <style>
+      body {
+        margin: 0;
+        overflow: hidden;
+        display: grid;
+        place-items: center;
+        height: 100dvh;
+        background: #08141e;
+      }
+      /* The size that the game's page gives its picture. */
+      canvas {
+        display: block;
+        width: min(100vw, calc(100dvh * 7 / 3));
+        height: min(100dvh, calc(100vw * 7 / 3));
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="game"></canvas>
+    <script type="module" src="/src/bench/stage.ts"></script>
+  </body>
+</html>
