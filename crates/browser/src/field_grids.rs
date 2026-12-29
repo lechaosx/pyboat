@@ -46,6 +46,13 @@ pub const ENVIRONMENT_FIELD_LAYERS: u32 = 11;
 /// that octave's amplitude, about 0.3% of the water-vapour field.
 const ENVIRONMENT_FIELD_SPACING_M: f64 = 64.0;
 
+/// How far from the camera the shaders need the open water: a frame bakes ground
+/// beyond its view, and the environment grid ends up to two spacings beyond it.
+#[cfg(any(target_arch = "wasm32", feature = "playground", test))]
+pub(crate) fn open_water_reach_m(view_size_m: [f32; 2]) -> [f64; 2] {
+    view_size_m.map(|size_m| f64::from(size_m) + 2.0 * ENVIRONMENT_FIELD_SPACING_M)
+}
+
 /// Texels per axis of each occluder field layer; at 8 m this spans the 4 km
 /// shadow footprint of a boat-zoom view under a light at the sea-level horizon.
 pub const OCCLUDER_FIELD_TEXELS: u32 = 512;
@@ -1297,6 +1304,28 @@ mod tests {
             FieldGridTuning::PRODUCTION,
             &mut FieldGridHistory::default(),
         )
+    }
+
+    /// The environment's texels lie outside a small view, and take their sea
+    /// from the open water there.
+    #[test]
+    fn open_water_reaches_every_environment_texel() {
+        for view_height_m in [10.0, 15.0, 60.0, 240.0, 1_000.0, 20_000.0] {
+            for step in 0..64 {
+                let view_m = [16.0 / 9.0 * view_height_m, view_height_m];
+                let camera_m = [7.3 * step as f32, 1_000.0 + 11.9 * step as f32];
+                let extent = production_grids(MIDNIGHT_SECONDS, camera_m, view_m, NO_MOTION)
+                    .environment
+                    .extent();
+                let reach_m = open_water_reach_m(view_m);
+                for axis in 0..2 {
+                    assert!(
+                        -extent.min[axis] <= reach_m[axis] && extent.max[axis] <= reach_m[axis],
+                        "{view_height_m} m tall about {camera_m:?}: {extent:?} but {reach_m:?} m",
+                    );
+                }
+            }
+        }
     }
 
     fn assert_on_lattice(grid: &FieldGrid, lattice_origin_m: [f64; 2], label: &str) {

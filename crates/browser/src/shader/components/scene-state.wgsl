@@ -39,6 +39,9 @@ struct SceneUniforms {
     // spacing, then its texels and the bands it holds.
     wave_grid_m: vec4<f32>,
     wave_grid_texels: vec4<u32>,
+    // The first node of `open_water_map` relative to the camera and the nodes'
+    // spacing.
+    open_water_grid_m: vec4<f32>,
     terrain_cache_grid_m: vec4<f32>,
     terrain_cache_texels: vec4<u32>,
     terrain_cache_level: vec4<u32>,

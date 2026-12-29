@@ -41,9 +41,9 @@ use crate::{
     FieldGrids, FrameClock, FramePacer, GraphicsSettings, LANDFORM_HORIZON_LAYER,
     LANDFORM_HORIZON_SHADER, MAX_SERVER_MESSAGE_BYTES, MultiplayerClient, OCCLUDER_FIELD_LAYERS,
     OCCLUDER_FIELD_SHADER, OCCLUDER_FIELD_TEXELS, OCCLUDER_FIELD_TEXTURE_LAYERS,
-    OCEAN_WAVE_BAND_ROTATION_ROWS, Resolution, ResolutionController, SCENE_SHADER,
-    SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, SalvageRun, ScenePicture, TerrainCache,
-    TerrainCachePass, TerrainDepth, ViewCloudMotion, WAVE_GRID_LAYER, WaveTiles,
+    OCEAN_WAVE_BAND_ROTATION_ROWS, OpenWaterTexture, Resolution, ResolutionController,
+    SCENE_SHADER, SURFACE_HEIGHT_CLEAR, SURFACE_HEIGHT_FORMAT, SalvageRun, ScenePicture,
+    TerrainCache, TerrainCachePass, TerrainDepth, ViewCloudMotion, WAVE_GRID_LAYER, WaveTiles,
     baked_surface_sizes, bounded_canvas_dimensions, cloud_noise_time_uniforms,
     disconnect_and_clear_pending_snapshot, field_grids, gameplay_view_height_m, noise_time_uniform,
     ocean_wave_uniforms, queue_latest_snapshot, sample_view_cloud_state, scale_bar,
@@ -428,42 +428,10 @@ pub fn environment_field_shader_source() -> String {
 }
 
 #[cfg(feature = "playground")]
-fn playground_open_water(
-    world_width_m: f32,
-    world_height_m: f32,
-    match_seed: u64,
-) -> Result<Arc<game::OpenWaterMap>, JsValue> {
-    let world_geometry = WorldGeometry::new(f64::from(world_width_m), f64::from(world_height_m))
-        .map_err(js_error)?;
-    Ok(game::open_water_map(world_geometry, match_seed))
-}
-
-#[cfg(feature = "playground")]
-/// Width, height, and layer count of the world's open-water texture.
+/// Width, height, and layer count of the open-water texture.
 #[wasm_bindgen]
-pub fn playground_open_water_size(
-    world_width_m: f32,
-    world_height_m: f32,
-    match_seed: u64,
-) -> Result<Vec<u32>, JsValue> {
-    let map = playground_open_water(world_width_m, world_height_m, match_seed)?;
-    let (size, _) = crate::open_water::open_water_texels(&map);
-    Ok(size.map(|count| count as u32).to_vec())
-}
-
-#[cfg(feature = "playground")]
-/// The open-water texture's rg16uint texels, layer by layer.
-#[wasm_bindgen]
-pub fn playground_open_water_shares(
-    world_width_m: f32,
-    world_height_m: f32,
-    match_seed: u64,
-) -> Result<js_sys::Uint16Array, JsValue> {
-    let map = playground_open_water(world_width_m, world_height_m, match_seed)?;
-    let (_, texels) = crate::open_water::open_water_texels(&map);
-    Ok(js_sys::Uint16Array::from(bytemuck::cast_slice::<_, u16>(
-        &texels,
-    )))
+pub fn open_water_texture_size() -> Vec<u32> {
+    crate::OPEN_WATER_TEXTURE_SIZE.to_vec()
 }
 
 #[cfg(feature = "playground")]
@@ -642,6 +610,7 @@ pub struct PlaygroundSceneFrame {
     baked_surface_fill: Vec<u8>,
     baked_surface_workgroups: u32,
     wave_tiles: crate::WaveTileUniforms,
+    open_water: game::OpenWaterGrid,
 }
 
 #[cfg(feature = "playground")]
@@ -697,6 +666,12 @@ impl PlaygroundSceneFrame {
     #[wasm_bindgen(getter)]
     pub fn baked_surface_workgroups(&self) -> u32 {
         self.baked_surface_workgroups
+    }
+
+    /// The open-water texture's rg16uint texels, layer by layer.
+    #[wasm_bindgen(getter)]
+    pub fn open_water(&self) -> Vec<u16> {
+        bytemuck::cast_slice(&self.open_water.shares()).to_vec()
     }
 
     /// The wave tiles' state, which their generation and the scene read.
@@ -1055,6 +1030,8 @@ pub fn playground_scene_uniforms(
     );
     let (occluder_field_grid_m, occluder_field_texels) = grids.occluder_uniforms();
     let (wave_grid_m, wave_grid_texels) = grids.wave_uniforms();
+    let open_water =
+        crate::open_water_grid(geometry, match_seed, [camera_x_m, camera_y_m], view_size_m);
     let terrain_cache_frame =
         terrain_cache
             .0
@@ -1142,6 +1119,7 @@ pub fn playground_scene_uniforms(
         occluder_field_texels,
         wave_grid_m,
         wave_grid_texels,
+        open_water_grid_m: open_water.rows_m([camera_x_m, camera_y_m].map(f64::from)),
         terrain_cache_grid_m: terrain_cache_frame.grid_m,
         terrain_cache_texels: terrain_cache_frame.texels,
         terrain_cache_level: terrain_cache_frame.level,
@@ -1189,6 +1167,7 @@ pub fn playground_scene_uniforms(
         baked_surface_fill: baked_surface_frame.fill_bytes().0.to_vec(),
         baked_surface_workgroups: baked_surface_frame.fill_bytes().1,
         wave_tiles,
+        open_water,
     })
 }
 
@@ -1285,6 +1264,7 @@ struct SceneUniforms {
     occluder_field_texels: [[u32; 4]; OCCLUDER_FIELD_LAYERS],
     wave_grid_m: [f32; 4],
     wave_grid_texels: [u32; 4],
+    open_water_grid_m: [f32; 4],
     terrain_cache_grid_m: [f32; 4],
     terrain_cache_texels: [u32; 4],
     terrain_cache_level: [u32; 4],
@@ -1302,15 +1282,17 @@ struct SceneUniforms {
 struct EnvironmentFields {
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
-    input_layout: wgpu::BindGroupLayout,
-    /// The scene's uniforms and its world's open water, and that world.
-    input: Option<(WorldGeometry, u64, wgpu::BindGroup)>,
+    input: wgpu::BindGroup,
     pipeline: wgpu::ComputePipeline,
     output_bind_group: wgpu::BindGroup,
 }
 
 impl EnvironmentFields {
-    fn new(device: &wgpu::Device) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        uniform_buffer: &wgpu::Buffer,
+        open_water: &wgpu::TextureView,
+    ) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Environment fields"),
             size: wgpu::Extent3d {
@@ -1343,6 +1325,17 @@ impl EnvironmentFields {
                     count: None,
                 },
                 crate::OPEN_WATER_LAYOUT_ENTRY,
+            ],
+        });
+        let input = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Environment field input bind group"),
+            layout: &input_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform_buffer.as_entire_binding(),
+                },
+                crate::open_water_entry(open_water),
             ],
         });
         let output_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1386,43 +1379,10 @@ impl EnvironmentFields {
         Self {
             _texture: texture,
             view,
-            input_layout,
-            input: None,
+            input,
             pipeline,
             output_bind_group,
         }
-    }
-
-    /// Takes the open water of the world to draw, and returns it once for each.
-    fn enter_world(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        uniform_buffer: &wgpu::Buffer,
-        world_geometry: WorldGeometry,
-        match_seed: u64,
-    ) -> Option<wgpu::TextureView> {
-        if self
-            .input
-            .as_ref()
-            .is_some_and(|(geometry, seed, _)| (*geometry, *seed) == (world_geometry, match_seed))
-        {
-            return None;
-        }
-        let open_water = crate::open_water_view(device, queue, world_geometry, match_seed);
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Environment field input bind group"),
-            layout: &self.input_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniform_buffer.as_entire_binding(),
-                },
-                crate::open_water_entry(&open_water),
-            ],
-        });
-        self.input = Some((world_geometry, match_seed, bind_group));
-        Some(open_water)
     }
 
     /// Also transforms the wave tiles, which read the same scene uniforms.
@@ -1438,9 +1398,8 @@ impl EnvironmentFields {
                 label: Some("Environment field pass"),
                 timestamp_writes: None,
             });
-            let (_, _, input) = self.input.as_ref().expect("a world was entered");
             pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, input, &[]);
+            pass.set_bind_group(0, &self.input, &[]);
             pass.set_bind_group(1, &self.output_bind_group, &[]);
             let [columns, rows] = grids.environment_workgroups();
             pass.dispatch_workgroups(columns, rows, 1);
@@ -1893,7 +1852,8 @@ struct Renderer {
     terrain_cache_pass: TerrainCachePass,
     terrain_cache: TerrainCache,
     baked_surface_pass: BakedSurfacePass,
-    baked_surface_input: Option<wgpu::BindGroup>,
+    baked_surface_input: wgpu::BindGroup,
+    open_water: OpenWaterTexture,
     baked_surface: BakedSurface,
     baked_surface_resize: BakedSurfaceResize,
     /// None once even the smallest bake ran out of memory; the bake then keeps
@@ -2339,7 +2299,8 @@ impl Renderer {
                 resource: uniform_buffer.as_entire_binding(),
             }],
         });
-        let environment_fields = EnvironmentFields::new(&device);
+        let open_water = OpenWaterTexture::new(&device);
+        let environment_fields = EnvironmentFields::new(&device, &uniform_buffer, &open_water.view);
         let occluder_fields = OccluderFields::new(
             &device,
             &uniform_buffer,
@@ -2353,6 +2314,12 @@ impl Renderer {
             BAKED_SURFACE_SHADER,
             &[],
             &empty_bind_group_layout,
+        );
+        let baked_surface_input = baked_surface_pass.input_bind_group(
+            &device,
+            &uniform_buffer,
+            &terrain_cache_pass.noise_view,
+            &open_water.view,
         );
         let adapting_field =
             AdaptingField::new(&device, &bind_group_layout, crate::VISION_COLOR_FORMAT);
@@ -2444,7 +2411,8 @@ impl Renderer {
             bake_memory_bytes: Some(memory_bytes),
             pending_baked_surface: None,
             baked_surface_pass,
-            baked_surface_input: None,
+            baked_surface_input,
+            open_water,
             vision,
             vision_state,
             vision_targets: None,
@@ -2624,6 +2592,13 @@ impl Renderer {
         );
         let (occluder_field_grid_m, occluder_field_texels) = field_grids.occluder_uniforms();
         let (wave_grid_m, wave_grid_texels) = field_grids.wave_uniforms();
+        let open_water = crate::open_water_grid(
+            world_geometry,
+            match_seed,
+            canonical_camera_m,
+            [view_width_m, view_height_m],
+        );
+        self.open_water.show(&self.queue, open_water);
         let terrain_cache_frame = self.terrain_cache.frame(
             world_geometry,
             match_seed,
@@ -2765,6 +2740,7 @@ impl Renderer {
                 occluder_field_texels,
                 wave_grid_m,
                 wave_grid_texels,
+                open_water_grid_m: open_water.rows_m(canonical_camera_m.map(f64::from)),
                 terrain_cache_grid_m: terrain_cache_frame.grid_m,
                 terrain_cache_texels: terrain_cache_frame.texels,
                 terrain_cache_level: terrain_cache_frame.level,
@@ -2796,26 +2772,10 @@ impl Renderer {
             None,
         );
         self.terrain_cache.commit();
-        if let Some(open_water) = self.environment_fields.enter_world(
-            &self.device,
-            &self.queue,
-            &self.uniform_buffer,
-            world_geometry,
-            match_seed,
-        ) {
-            self.baked_surface_input = Some(self.baked_surface_pass.input_bind_group(
-                &self.device,
-                &self.uniform_buffer,
-                &self.terrain_cache_pass.noise_view,
-                &open_water,
-            ));
-        }
         self.baked_surface_pass.encode(
             &self.queue,
             &mut encoder,
-            self.baked_surface_input
-                .as_ref()
-                .expect("a world was entered"),
+            &self.baked_surface_input,
             &self.empty_bind_group,
             &baked_surface_frame,
             None,
@@ -3297,30 +3257,6 @@ impl Picture for Renderer {
     }
 }
 
-/// Builds the world's open-water map for one slice, and tells whether the map
-/// is there.
-fn advance_open_water(
-    build: &mut Option<game::OpenWaterMapBuild>,
-    world: (WorldGeometry, u64),
-) -> bool {
-    /// Leaves the loading page about 25 frames a second.
-    const SLICE_MS: f64 = 30.0;
-    if game::open_water_map_is_kept(world.0, world.1) {
-        return true;
-    }
-    let map = build.get_or_insert_with(|| game::OpenWaterMapBuild::new(world.0, world.1));
-    let slice_end_ms = now_ms() + SLICE_MS;
-    while map.step() {
-        if now_ms() >= slice_end_ms {
-            return false;
-        }
-    }
-    if let Some(map) = build.take() {
-        map.keep();
-    }
-    true
-}
-
 /// Works out for one slice the surf where the page will open, for the `surf`
 /// trial, and tells whether more of it is left.
 fn prepare_first_surf(
@@ -3378,8 +3314,6 @@ pub struct BrowserGame {
     device: crate::Device,
     reference_view_height_m: f32,
     presented_view_height_m: f32,
-    /// The world's open-water map while it is being built.
-    open_water_build: Option<game::OpenWaterMapBuild>,
     world_presented: bool,
     joining_seconds: Option<f64>,
     leaving: bool,
@@ -3398,7 +3332,6 @@ pub struct BrowserGame {
     /// the menu is open, and the luck of the player who waits for it.
     salvage_ahead: Option<game::salvage::Run>,
     salvage_wanted: Option<f64>,
-    salvage_map_build: Option<game::OpenWaterMapBuild>,
     /// The latest run's place in `game::salvage::STARTS`.
     salvage_start: Option<usize>,
 }
@@ -3480,21 +3413,15 @@ impl BrowserGame {
             Rc::clone(&outbox),
         )?;
         build_pipelines_asynchronously(touch_screen);
-        let mut open_water_build = None;
-        let mut surf_left = surf_trial && !simple_trial;
         // The page's thread is mostly idle while the browser builds pipelines.
-        let prepare_open_water = async {
-            loop {
+        let prepare_surf = async {
+            let mut surf_left = surf_trial && !simple_trial;
+            while surf_left {
                 let world = {
                     let client = client.borrow();
                     client.world_geometry().zip(client.match_seed())
                 };
-                if let Some(world) = world
-                    && advance_open_water(&mut open_water_build, world)
-                {
-                    if !surf_left {
-                        break;
-                    }
+                if let Some(world) = world {
                     surf_left = prepare_first_surf(world, pending_snapshot.borrow().as_ref());
                 }
                 next_task().await;
@@ -3530,9 +3457,9 @@ impl BrowserGame {
             }
             Ok(renderer)
         };
-        let renderer = match select(pin!(build_renderer), pin!(prepare_open_water)).await {
+        let renderer = match select(pin!(build_renderer), pin!(prepare_surf)).await {
             Either::Left((renderer, _)) => renderer,
-            Either::Right(_) => unreachable!("preparing the open water never ends"),
+            Either::Right(_) => unreachable!("preparing the surf never ends"),
         }
         .inspect_err(|_| {
             // A session that opens after this closes itself.
@@ -3553,7 +3480,6 @@ impl BrowserGame {
             device,
             reference_view_height_m: DEFAULT_VIEW_HEIGHT_M,
             presented_view_height_m: DEFAULT_VIEW_HEIGHT_M,
-            open_water_build,
             world_presented: false,
             joining_seconds: None,
             leaving: false,
@@ -3567,23 +3493,8 @@ impl BrowserGame {
             salvage: None,
             salvage_ahead: None,
             salvage_wanted: None,
-            salvage_map_build: None,
             salvage_start: None,
         })
-    }
-
-    /// The world that is about to be drawn, once it is known.
-    fn world(&self) -> Option<(WorldGeometry, u64)> {
-        if let Some(salvage) = &self.salvage {
-            return Some((salvage.run().world(), game::salvage::MATCH_SEED));
-        }
-        let client = self.client.borrow();
-        client.world_geometry().zip(client.match_seed())
-    }
-
-    fn open_water_is_ready(&mut self) -> bool {
-        self.world()
-            .is_some_and(|world| advance_open_water(&mut self.open_water_build, world))
     }
 
     /// Runs the next salvage run ahead for a slice of a frame, and tells whether
@@ -3602,20 +3513,6 @@ impl BrowserGame {
             SPARE_SLICE_MS
         };
         let slice_end_ms = now_ms() + slice_ms;
-        let (world, seed) = (run.world(), game::salvage::MATCH_SEED);
-        if !game::open_water_map_is_kept(world, seed) {
-            let build = self
-                .salvage_map_build
-                .get_or_insert_with(|| game::OpenWaterMapBuild::new(world, seed));
-            while build.step() {
-                if now_ms() >= slice_end_ms {
-                    return false;
-                }
-            }
-            if let Some(build) = self.salvage_map_build.take() {
-                build.keep();
-            }
-        }
         while !run.run_ahead() {
             if now_ms() >= slice_end_ms {
                 return false;
@@ -3669,13 +3566,6 @@ impl BrowserGame {
         } else if nobody_sails {
             self.run_salvage_ahead();
         }
-        // The hull forces and the picture need the map, so no snapshot is
-        // accepted, predicted from or drawn without it: the page is still
-        // loading, and starts from the newest snapshot.
-        let accepts_snapshots = self.open_water_is_ready();
-        if !accepts_snapshots && self.last_seen.is_none() {
-            return Ok(());
-        }
         if self.salvage.is_some() {
             return self.salvage_frame(elapsed_seconds, salvage_waits);
         }
@@ -3704,7 +3594,6 @@ impl BrowserGame {
             // meanwhile. Without a boat there is nothing to replay, and the
             // clock runs from the snapshot's arrival.
             if client.is_ready()
-                && accepts_snapshots
                 && (frame_permit.is_some() || client.player_id().is_none())
                 && let Some(snapshot) = self.pending_snapshot.borrow_mut().take()
             {
@@ -3784,6 +3673,14 @@ impl BrowserGame {
                 target_m,
                 [aspect, view_height_m],
             );
+            let world = (world, match_seed);
+            if let Some((start_m, elapsed)) = self.spawn_camera {
+                let progress = (elapsed / 2.0) as f32;
+                let flight = (start_m, target_m, progress);
+                crate::work_ahead_of_flight(world, flight, view_height_m, aspect);
+            } else if client.player_id().is_none() {
+                crate::work_ahead_of_take_off(world, camera_m, view_height_m, aspect);
+            }
         }
         let before = self.renderer.presented_frames();
         self.renderer.render(
@@ -3850,7 +3747,6 @@ impl BrowserGame {
             self.shutdown();
         }
         self.reference_view_height_m = view_height_m;
-        self.open_water_build = None;
         self.prepare_salvage(luck);
         self.salvage_wanted = Some(luck);
     }
@@ -4008,7 +3904,6 @@ impl BrowserGame {
         self.renderer.set_flotsam(Vec::new());
         self.reference_view_height_m = DEFAULT_VIEW_HEIGHT_M;
         self.last_seen = None;
-        self.open_water_build = None;
         self.world_presented = false;
         self.camera_m = None;
         self.camera_boat_id = None;

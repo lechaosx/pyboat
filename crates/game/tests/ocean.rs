@@ -482,14 +482,20 @@ fn the_seas_wind_keeps_the_winds_climate_and_changes_more_slowly() {
     };
     let (mut squares, mut changes) = ([0.0; 2], [0.0; 2]);
     for index in 0..8_192_u32 {
-        // Weyl sequences over longitude, sine of latitude and time.
-        let [x, y, time] = [0.754_877_7, 0.569_840_3, 0.438_579_0]
-            .map(|step: f64| (f64::from(index) * step).fract() as f32 - 0.5);
+        // Weyl sequences over longitude, sine of latitude and time, with many
+        // times at a place, because the first makes it work out its open water.
+        let place = index / 32;
+        let [x, y, time] = [
+            (place, 0.754_877_7),
+            (place, 0.569_840_3),
+            (index, 0.438_579_0),
+        ]
+        .map(|(index, step): (u32, f64)| (f64::from(index) * step).fract() as f32 - 0.5);
         let position_m = Vector::new(
             x * world.width_m() as f32,
             (2.0 * y).asin() / std::f32::consts::PI * world.height_m() as f32,
         );
-        let seed = u64::from(index % 4);
+        let seed = u64::from(place % 4);
         let tick = ((f64::from(time) + 0.5) * 6.0e10) as u64;
         let here = winds_m_s(seed, tick, position_m);
         let there = winds_m_s(seed, tick, position_m + Vector::new(300.0, 0.0));

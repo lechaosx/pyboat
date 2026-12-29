@@ -1269,7 +1269,8 @@ mod tests {
         assert!(settled.is_some(), "a one-pixel scene keeps baking");
     }
 
-    /// The scene's shader has nothing else to draw the ground from.
+    /// The scene's shader has nothing else to draw the ground from, and the bake
+    /// has the open water about the view alone.
     #[test]
     fn every_frame_reads_a_level_that_holds_its_whole_view() {
         let world = WorldGeometry::default();
@@ -1296,6 +1297,22 @@ mod tests {
                     "game {game}, frame {frame}: {scene:?} px of {memory_bytes} bytes \
                      show {view_m:?} m about {camera_m:?}",
                 );
+                let reach_m = crate::field_grids::open_water_reach_m(view_m);
+                for rect in &read.fill.rects[..read.fill.rect_count as usize] {
+                    let slot = surface.planned[rect.level as usize];
+                    let spacing_m = rect.spacing_m.map(f64::from);
+                    for axis in 0..2 {
+                        for edge in [slot.valid.min[axis], slot.valid.max[axis] - 1] {
+                            let away_m =
+                                (edge as f64 * spacing_m[axis] - surface.camera_m[axis]).abs();
+                            assert!(
+                                away_m <= reach_m[axis],
+                                "game {game}, frame {frame}: bakes {away_m} m from the camera, \
+                                 but open water is known for {reach_m:?} m",
+                            );
+                        }
+                    }
+                }
                 surface.commit();
                 let pan = between(0.0, 1.0);
                 match between(0.0, 100.0) as u32 {

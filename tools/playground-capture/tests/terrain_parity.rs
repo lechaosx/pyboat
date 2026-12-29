@@ -577,11 +577,11 @@ fn rendered_deck_cover_matches_authoritative_rust_upper_cloudiness() {
     assert!(compared >= 8, "only {compared} partial deck covers");
 }
 
-/// Points of `lighting_wave_surface`: `count` of them (53, 31) m apart from
+/// Points of `lighting_wave_surface`: `count` of them (37, 23) m apart from
 /// `camera_m`.
 fn wave_surface_points(camera_m: Vector, count: usize) -> Vec<Vector> {
     (0..count)
-        .map(|point| camera_m + point as f32 * Vector::new(53.0, 31.0))
+        .map(|point| camera_m + point as f32 * Vector::new(37.0, 23.0))
         .collect()
 }
 

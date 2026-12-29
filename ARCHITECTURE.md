@@ -27,9 +27,8 @@ Start: [simulation](crates/simulation/src/lib.rs) for physics,
 Terrain, weather, sea and light can be computed for any place and moment
 without knowing what came before, so server and clients agree without sending
 the world. What would need a history, such as ground drying after a tide, is
-worked out from the current moment. The map of open water is worked out from
-the seed once, before a match's first step. Only boats and damage are simulated
-and sent.
+worked out from the current moment. Only boats and damage are simulated and
+sent.
 
 ### Causes first, weather second
 
@@ -198,8 +197,7 @@ Start: [main.ts](web/src/main.ts)
 - **Simulation steps are fixed and never wait.** Frame rate, network and disk
   stay outside a step, or server and clients drift apart.
 - **Cost and detail don't depend on the world's size.** Work out only what the
-  boats and the view need around them, as the world may become much larger. The
-  map of open water still covers the whole world and has to become local.
+  boats and the view need around them, as the world may become much larger.
 - **Boats keep double precision** in physics and in what the server sends.
   Rounding shows up as jitter far from the start of the world and as false
   corrections.

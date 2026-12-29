@@ -1,10 +1,9 @@
-use game::{broad_landform_elevation_m, open_water_map, procedural_terrain_elevation_m};
+use game::{OpenWaterGrid, broad_landform_elevation_m, open_water, procedural_terrain_elevation_m};
 use physics::glamx::Vec2 as Vector;
 use simulation::WorldGeometry;
 
 const SEED: u64 = 0x5eed_cafe;
 
-/// Half the default world's sides, a quarter of its map's cost.
 fn world() -> WorldGeometry {
     WorldGeometry::new(32_000.0, 32_000.0).unwrap()
 }
@@ -46,13 +45,12 @@ fn marched_open_water_m(seed: u64, position_m: Vector, direction_rad: f64) -> f6
         .map_or(0.0, f64::from)
 }
 
-/// The height share a 10 m/s wind's sea reaches over the map's open water is
-/// that over open water marched upwind across the landform the map samples:
+/// The height share a 10 m/s wind's sea reaches over a place's open water is
+/// that over open water marched upwind across the broad landform:
 /// within 0.06 at the median of 48 places poleward of the coral and 0.2 at nine
 /// in ten.
 #[test]
-fn the_map_finds_the_open_water_that_marching_upwind_finds() {
-    let map = open_water_map(world(), SEED);
+fn places_have_the_open_water_that_marching_upwind_finds() {
     let height_share = |open_water_m: f64| {
         let sea = game::wind_sea(10.0);
         sea.after_open_water(10.0, open_water_m)
@@ -64,7 +62,7 @@ fn the_map_finds_the_open_water_that_marching_upwind_finds() {
         .filter(|(position_m, _)| position_m.y.abs() > coral_m)
         .take(48)
         .map(|(position_m, direction_rad)| {
-            // As the map weights them: directions within 90° by cos² of their
+            // As the nodes weight them: directions within 90° by cos² of their
             // angle, open distances saturating over 16 km, distances stretching
             // by F²/400 m.
             let (mut weights, mut shares) = (0.0, 0.0);
@@ -76,8 +74,10 @@ fn the_map_finds_the_open_water_that_marching_upwind_finds() {
                 shares += weight * (1.0 - (-marched_m / 16_000.0).exp());
             }
             let marched_m = -16_000.0 * (1.0 - shares / weights).ln();
-            let mapped_m = map.wind_sea_open_water_m(position_m, direction_rad);
-            (height_share(mapped_m) - height_share(marched_m + marched_m * marched_m / 400.0)).abs()
+            let open_water_m =
+                open_water(world(), SEED, position_m).wind_sea_open_water_m(direction_rad);
+            (height_share(open_water_m) - height_share(marched_m + marched_m * marched_m / 400.0))
+                .abs()
         })
         .collect();
     errors.sort_by(f64::total_cmp);
@@ -91,22 +91,25 @@ fn the_map_finds_the_open_water_that_marching_upwind_finds() {
 
 /// However steep the walls of a trench are, they stop no waves: over them the
 /// swell has grown at least since the nearest land upwind. This world has many
-/// steep ones.
+/// steep ones. Only swell from the pole's side counts, which met no coral reefs.
 #[test]
 fn trenches_stop_no_swell() {
     const SEED: u64 = 2;
     const MISSING_SHARE: f64 = 0.15;
-    let (world, map) = (world(), open_water_map(world(), SEED));
+    let world = world();
     let coral_m = (world.height_m() * 33.0 / 180.0) as f32;
     for (position_m, direction_rad) in water_points(SEED, 40_000) {
-        let share = map.swell_share(position_m, direction_rad);
-        if share > 1.0 - MISSING_SHARE
-            || position_m.y.abs() < coral_m
+        if position_m.y.abs() < coral_m
+            || direction_rad.sin() * f64::from(position_m.y.signum()) > -0.4
             || broad_landform_elevation_m(world, SEED, position_m) > -30.0
         {
             continue;
         }
-        // The map's directions blend waves from up to 22.5 degrees either side.
+        let share = open_water(world, SEED, position_m).swell_share(direction_rad);
+        if share > 1.0 - MISSING_SHARE {
+            continue;
+        }
+        // The nodes' directions blend waves from up to 22.5 degrees either side.
         let open_water_m = (-6..=6)
             .map(|ray| direction_rad + (4.0 * f64::from(ray)).to_radians())
             .map(|direction_rad| marched_open_water_m(SEED, position_m, direction_rad))
@@ -122,7 +125,6 @@ fn trenches_stop_no_swell() {
 /// Open water has no jump where the world joins or where directions do.
 #[test]
 fn open_water_joins_around_the_world_and_around_the_compass() {
-    let map = open_water_map(world(), SEED);
     let edge_m = 0.5 * world().width_m() as f32;
     for (position_m, direction_rad) in water_points(SEED, 32) {
         for (left, right) in [
@@ -137,9 +139,10 @@ fn open_water_joins_around_the_world_and_around_the_compass() {
             ),
         ] {
             let [left, right] = [left, right].map(|(position_m, direction_rad)| {
+                let open_water = open_water(world(), SEED, position_m);
                 [
-                    map.wind_sea_open_water_m(position_m, direction_rad).ln_1p(),
-                    map.swell_share(position_m, direction_rad),
+                    open_water.wind_sea_open_water_m(direction_rad).ln_1p(),
+                    open_water.swell_share(direction_rad),
                 ]
             });
             for (left, right) in left.into_iter().zip(right) {
@@ -153,7 +156,7 @@ fn open_water_joins_around_the_world_and_around_the_compass() {
 /// energy outside the reef is left in twelve worlds, and 0.98 without reefs.
 #[test]
 fn reefs_calm_the_lagoons_behind_them() {
-    let (world, map) = (world(), open_water_map(world(), SEED));
+    let world = world();
     let landform_m = |position_m: Vector| broad_landform_elevation_m(world, SEED, position_m);
     let (mut lagoons, mut inside, mut outside) = (0, 0.0, 0.0);
     for (position_m, _) in water_points(SEED, 40_000) {
@@ -177,12 +180,70 @@ fn reefs_calm_the_lagoons_behind_them() {
         }
         let toward_rad = f64::from(onshore.y.atan2(onshore.x));
         lagoons += 1;
-        inside += map.swell_share(position_m, toward_rad);
-        outside += map.swell_share(seaward(open_m), toward_rad);
+        inside += open_water(world, SEED, position_m).swell_share(toward_rad);
+        outside += open_water(world, SEED, seaward(open_m)).swell_share(toward_rad);
     }
     assert!(lagoons >= 20, "{lagoons} lagoon places");
     assert!(
         inside < 0.7 * outside,
         "{inside} inside, {outside} outside, over {lagoons} places"
     );
+}
+
+/// Server and clients keep different tiles, and drop them at other times.
+#[test]
+fn open_water_is_the_same_whatever_else_was_asked_for() {
+    let places: Vec<_> = water_points(SEED, 24).collect();
+    let bits = |&(position_m, direction_rad): &(Vector, f64)| {
+        let open_water = open_water(world(), SEED, position_m);
+        [
+            open_water.wind_sea_open_water_m(direction_rad).to_bits(),
+            open_water.swell_share(direction_rad).to_bits(),
+        ]
+    };
+    let first: Vec<_> = places.iter().map(bits).collect();
+    // As many tiles of other worlds as it takes to drop these: coarse ones in
+    // worlds that are mostly pole, which take little time to work out.
+    let low = WorldGeometry::new(256_000.0, 8_000.0).unwrap();
+    let mut tiles = 0;
+    for seed in 0..1_000 {
+        let grid = OpenWaterGrid::new(low, seed, [0.0; 2], [50_000.0, 1_000.0]);
+        while grid.work_ahead() {
+            tiles += 1;
+        }
+    }
+    assert!(tiles > 3_000, "{tiles} tiles");
+    let mut again: Vec<_> = places.iter().rev().map(bits).collect();
+    again.reverse();
+    assert_eq!(first, again);
+}
+
+/// A view sees nodes as far apart in every world.
+#[test]
+fn a_view_reads_open_water_as_finely_in_a_world_of_any_size() {
+    for reach_m in [[300.0, 200.0], [1_500.0, 900.0], [20_000.0, 12_000.0]] {
+        let spacing_m = |side_m: f64| {
+            let world = WorldGeometry::new(side_m, side_m).unwrap();
+            let [_, _, x_m, y_m] =
+                OpenWaterGrid::new(world, SEED, [500.0, 700.0], reach_m).rows_m([0.0; 2]);
+            [x_m, y_m]
+        };
+        let expected = spacing_m(64_000.0);
+        for side_m in [32_000.0, 128_000.0, 256_000.0] {
+            for (spacing_m, expected_m) in spacing_m(side_m).into_iter().zip(expected) {
+                assert!(
+                    (spacing_m / expected_m - 1.0).abs() < 0.05,
+                    "{spacing_m} m in a world of {side_m} m, {expected_m} m in the default one"
+                );
+            }
+        }
+    }
+}
+
+/// The playground can zoom out until the world repeats.
+#[test]
+fn a_view_wider_than_the_world_reads_open_water() {
+    let world = WorldGeometry::new(8_000.0, 8_000.0).unwrap();
+    let grid = OpenWaterGrid::new(world, SEED, [4_000.0, 2_800.0], [170_000.0, 96_000.0]);
+    assert!(grid.shares().iter().any(|&shares| shares != [0; 2]));
 }

@@ -17,6 +17,7 @@ import {
   landform_horizon_shader_source,
   occluder_field_shader_source,
   occluder_field_texture_size,
+  open_water_texture_size,
   playground_baked_surface_fill_bytes,
   playground_baked_surface_shader_source,
   playground_diagnostic_shader_source,
@@ -24,8 +25,6 @@ import {
   playground_find_place,
   playground_landform_horizon_shader_source,
   playground_occluder_field_shader_source,
-  playground_open_water_shares,
-  playground_open_water_size,
   playground_scene_render_size,
   playground_scene_shader_source,
   playground_scene_uniform_bytes,
@@ -865,32 +864,21 @@ function sizeTerrainDepth(): boolean {
   return true;
 }
 
-// How far waves came over open water in the world shown.
-let openWater: GPUTexture | undefined;
-let openWaterWorld = "";
-// Returns whether another world was entered, so the map's readers need new
-// bind groups.
-function enterWorld(): boolean {
-  const world = [worldSizeM, worldSizeM, parsedSeed()] as const;
-  if (openWaterWorld === world.join()) return false;
-  openWaterWorld = world.join();
-  openWater?.destroy();
-  const [width, height, layers] = playground_open_water_size(...world) as unknown as [number, number, number];
-  openWater = device.createTexture({ size: [width, height, layers], format: "rg16uint", usage: 0x04 | 0x02 });
-  device.queue.writeTexture(
-    { texture: openWater },
-    playground_open_water_shares(...world),
-    { bytesPerRow: 4 * width, rowsPerImage: height },
-    [width, height, layers],
-  );
-  return true;
-}
+const [openWaterWidth, openWaterHeight, openWaterLayers] =
+  open_water_texture_size() as unknown as [number, number, number];
+const openWater = device.createTexture({
+  size: [openWaterWidth, openWaterHeight, openWaterLayers],
+  format: "rg16uint",
+  usage: 0x04 | 0x02,
+});
+let openWaterShares: Uint16Array = new Uint16Array(2 * openWaterWidth * openWaterHeight * openWaterLayers);
+const openWaterView = openWater.createView({ dimension: "2d-array" });
 function environmentInput(pipeline: GPUComputePipeline): GPUBindGroup {
   return device.createBindGroup({
     layout: pipeline.getBindGroupLayout(0),
     entries: [
       { binding: 0, resource: { buffer: sceneBuffer } },
-      { binding: 33, resource: openWater!.createView({ dimension: "2d-array" }) },
+      { binding: 33, resource: openWaterView },
     ],
   });
 }
@@ -900,7 +888,7 @@ function bakedSurfaceInput(pipeline: GPUComputePipeline): GPUBindGroup {
     entries: [
       { binding: 0, resource: { buffer: sceneBuffer } },
       { binding: 4, resource: terrainCacheView },
-      { binding: 33, resource: openWater!.createView({ dimension: "2d-array" }) },
+      { binding: 33, resource: openWaterView },
     ],
   });
 }
@@ -997,7 +985,7 @@ function sceneEntries(): GPUBindGroupEntry[] {
     ...boatPass!.shadowEntries(),
     ...waveTiles.sceneEntries,
     ...bedLight.sceneEntries(),
-    { binding: 33, resource: openWater!.createView({ dimension: "2d-array" }) },
+    { binding: 33, resource: openWaterView },
   ];
 }
 
@@ -1142,6 +1130,7 @@ function updateUniforms(
   bakedSurfaceFill = frame.baked_surface_fill;
   bakedSurfaceWorkgroups = frame.baked_surface_workgroups;
   waveTileUniforms = frame.wave_tiles;
+  openWaterShares = frame.open_water;
   waveTileWorkgroups = frame.wave_tile_workgroups;
   frame.free();
 
@@ -1327,12 +1316,7 @@ function drawScene(pass: GPURenderPassEncoder, pipeline: GPURenderPipeline, pict
 }
 
 function renderFrame(): Promise<void> {
-  const worldEntered = enterWorld();
-  if (worldEntered && sceneFields) {
-    sceneFields.environmentSceneBindGroup = environmentInput(sceneFields.environmentPipeline);
-    bakedSurfacePass!.inputBindGroup = bakedSurfaceInput(bakedSurfacePass!.pipeline);
-  }
-  if (sizeTerrainDepth() || worldEntered) {
+  if (sizeTerrainDepth()) {
     if (installedScenePipelines && sceneFields) {
       installScenePipelines(installedScenePipelines, sceneFields);
     }
@@ -1349,6 +1333,12 @@ function renderFrame(): Promise<void> {
   }
   const renderResources = renderResourcesForFrame();
   device.queue.writeBuffer(sceneBuffer, 0, sceneUniforms);
+  device.queue.writeTexture(
+    { texture: openWater },
+    openWaterShares,
+    { bytesPerRow: 4 * openWaterWidth, rowsPerImage: openWaterHeight },
+    [openWaterWidth, openWaterHeight, openWaterLayers],
+  );
   device.queue.writeBuffer(playgroundBuffer, 0, tuningFloats);
   device.queue.writeBuffer(waveTiles.uniforms, 0, waveTileUniforms);
   if (renderResources.pipeline !== timedPipeline) {

@@ -134,7 +134,7 @@ const fn start(tick: u64, x_m: f64, y_m: f64, luck: u64) -> Start {
     }
 }
 
-/// All starts share a world, so that its open-water map is worked out once.
+/// The world of all `STARTS`.
 pub const MATCH_SEED: u64 = 3;
 
 /// Stretches of sea where something has gone wrong by the time the player comes,
@@ -149,7 +149,7 @@ pub const STARTS: [Start; 41] = [
     start(907_848_000, -3_540.0, -6_512.0, 469_760),
     start(1_310_256_000, 9_165.0, 13_089.0, 603_765),
     start(317_736_000, -13_431.0, -8_147.0, 604_979),
-    start(1_736_424_000, 2_185.0, 9_480.0, 605_644),
+    start(563_760_000, 24_814.0, 13_775.0, 2_209_585),
     start(1_532_088_000, 21_351.0, -4_446.0, 619_116),
     start(1_579_392_000, 10_910.0, 7_807.0, 790_279),
     start(642_816_000, -121.0, 6_096.0, 816_666),

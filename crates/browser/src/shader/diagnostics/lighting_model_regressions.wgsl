@@ -1132,7 +1132,7 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
         _ = initialize_playground_scene(input);
         let column = u32(input.position.x);
         let position_m = scene.camera_and_view_m.xy
-            + f32(column / 4u) * vec2<f32>(53.0, 31.0);
+            + f32(column / 4u) * vec2<f32>(37.0, 23.0);
         let swell = sheltered_swell(position_m, sea_drivers(position_m).swell_share);
         var values = array<f32, 4>(
             4000.0 * sqrt(swell.variance_m2),
@@ -1153,7 +1153,7 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
         // red and its low in green.
         _ = initialize_playground_scene(input);
         let position_m = scene.camera_and_view_m.xy
-            + floor(input.position.x) * vec2<f32>(53.0, 31.0);
+            + floor(input.position.x) * vec2<f32>(37.0, 23.0);
         let wind_m_s = water_surface_wind_m_s(position_m, resolved_surface_wind_m_s_from_pressure(
             position_m,
             procedural_pressure_sample_without_surface_gust(position_m),
@@ -1174,7 +1174,7 @@ fn fragment_lighting_model_regressions(input: VertexOutput) -> @location(0) vec4
         let column = u32(input.position.x);
         let point = f32(column / 3u);
         let waves = physical_water_wave_sample(
-            scene.camera_and_view_m.xy + point * vec2<f32>(53.0, 31.0),
+            scene.camera_and_view_m.xy + point * vec2<f32>(37.0, 23.0),
         );
         var values = array<f32, 3>(
             1000.0 * waves.displacement_m,

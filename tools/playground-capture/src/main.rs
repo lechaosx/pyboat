@@ -175,6 +175,7 @@ struct SceneUniforms {
     occluder_field_texels: [[u32; 4]; OCCLUDER_FIELD_LAYERS],
     wave_grid_m: [f32; 4],
     wave_grid_texels: [u32; 4],
+    open_water_grid_m: [f32; 4],
     terrain_cache_grid_m: [f32; 4],
     terrain_cache_texels: [u32; 4],
     terrain_cache_level: [u32; 4],
@@ -2897,22 +2898,44 @@ fn prepare_surf_trial(options: &Options, geometry: WorldGeometry, (width, height
     }
 }
 
-/// The open water of the capture's world, as the shaders read it.
+/// The open water about the capture's view, as the shaders read it.
 fn capture_open_water(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     options: &Options,
 ) -> Result<wgpu::TextureView, String> {
+    let mut open_water = browser::OpenWaterTexture::new(device);
+    open_water.show(queue, capture_open_water_grid(options)?);
+    Ok(open_water.view)
+}
+
+fn capture_open_water_grid(options: &Options) -> Result<game::OpenWaterGrid, String> {
     let world_geometry = WorldGeometry::new(
         f64::from(options.world_width_m),
         f64::from(options.world_height_m),
     )
     .map_err(|error| error.to_string())?;
-    Ok(browser::open_water_view(
-        device,
-        queue,
+    let camera_m = world_geometry
+        .wrap_position_m([f64::from(options.camera_x_m), f64::from(options.camera_y_m)])
+        .map(|v| v as f32);
+    let view_size_m = [
+        view_width_m(
+            options.width as f32 / options.height as f32,
+            options.view_height_m,
+        ),
+        options.view_height_m,
+    ];
+    // The diagnostics read points up to 1.8 km from the camera, whatever the view.
+    let least_size_m = if options.diagnostic.module.is_some() {
+        1_700.0
+    } else {
+        0.0
+    };
+    Ok(browser::open_water_grid(
         world_geometry,
         options.seed,
+        camera_m,
+        view_size_m.map(|size_m| size_m.max(least_size_m)),
     ))
 }
 
@@ -2981,20 +3004,21 @@ fn render_world(
     kept: &mut Kept,
 ) -> Result<(Vec<u8>, Option<AdaptingFieldTexels>), String> {
     let open_water = capture_open_water(device, queue, options)?;
-    let field_bindings = |fields: &CaptureFields, buffer: &wgpu::Buffer| {
-        fields.bindings(
-            device,
-            buffer,
-            &open_water,
-            &adaptation
-                .expect("grid scenes adapt to their illumination")
-                .field,
-            terrain_depth,
-            bed_light.expect("grid scenes light their beds"),
-            None,
-            wave_tiles,
-        )
-    };
+    let field_bindings =
+        |fields: &CaptureFields, buffer: &wgpu::Buffer, open_water: &wgpu::TextureView| {
+            fields.bindings(
+                device,
+                buffer,
+                open_water,
+                &adaptation
+                    .expect("grid scenes adapt to their illumination")
+                    .field,
+                terrain_depth,
+                bed_light.expect("grid scenes light their beds"),
+                None,
+                wave_tiles,
+            )
+        };
     let scene_bind_group = |terrain_cache_frame: &TerrainCacheFrame,
                             baked_surface_frame: &BakedSurfaceFrame,
                             options: &Options,
@@ -3097,7 +3121,7 @@ fn render_world(
             &view,
             adaptation_seconds.unwrap_or(SETTLED_ADAPTATION_SECONDS),
         )?;
-        let bindings = field_bindings(fields, &buffer);
+        let bindings = field_bindings(fields, &buffer, &capture_open_water(device, queue, &view)?);
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("baking frame encoder"),
         });
@@ -3798,6 +3822,7 @@ fn scene_uniforms(
     let field_grids = capture_field_grids(options)?;
     let (occluder_field_grid_m, occluder_field_texels) = field_grids.occluder_uniforms();
     let (wave_grid_m, wave_grid_texels) = field_grids.wave_uniforms();
+    let open_water = capture_open_water_grid(options)?;
     let world_geometry = WorldGeometry::new(
         f64::from(options.world_width_m),
         f64::from(options.world_height_m),
@@ -3890,6 +3915,7 @@ fn scene_uniforms(
         occluder_field_texels,
         wave_grid_m,
         wave_grid_texels,
+        open_water_grid_m: open_water.rows_m(canonical_camera_m.map(f64::from)),
         terrain_cache_grid_m: terrain_cache.grid_m,
         terrain_cache_texels: terrain_cache.texels,
         terrain_cache_level: terrain_cache.level,

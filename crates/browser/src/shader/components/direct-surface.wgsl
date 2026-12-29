@@ -88,7 +88,7 @@ fn land_wind_share(position_m: vec2<f32>, wind_m_s: vec2<f32>) -> f32 {
 }
 
 // The map's shares for waves travelling toward `direction_rad`, as
-// `OpenWaterMap::share` reads them.
+// `OpenWater::share` in crates/game/src/open_water.rs reads them.
 fn open_water_shares(position_m: vec2<f32>, direction_rad: f32) -> vec2<f32> {
     let sectors = i32(textureNumLayers(open_water_map)) - 1;
     let sector = direction_rad / TAU * f32(sectors);

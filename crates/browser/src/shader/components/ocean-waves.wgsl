@@ -52,31 +52,28 @@ fn wind_sea(surface_speed_m_s: f32) -> WindSea {
     );
 }
 
-// The shares `OpenWaterMap` in crates/game/src/open_water.rs stores, by column,
-// row and sector of travel: the wind sea's, then the swell's. The last layer
-// holds the sectors' means.
+// The nodes `OpenWaterGrid` in crates/game/src/open_water.rs gives for the
+// view, by column, row and sector of travel: the wind sea's share, then the
+// swell's. The last layer holds the sectors' means.
 @group(0) @binding(33)
 var open_water_map: texture_2d_array<u32>;
 
-// One layer of the map between its cells, of 65535.
+// One layer of the map between its nodes, of 65535.
 fn open_water_layer(position_m: vec2<f32>, layer: i32) -> vec2<f32> {
-    let cells = vec2<i32>(textureDimensions(open_water_map));
-    let world = position_m * scene.inverse_world_size_m;
-    let column = fract(world.x) * f32(cells.x) - 0.5;
-    let row = clamp((world.y + 0.5) * f32(cells.y) - 0.5, 0.0, f32(cells.y - 1));
-    let lower = vec2<i32>(i32(floor(column)), min(i32(row), cells.y - 2));
-    let weight = vec2<f32>(column - floor(column), row - f32(lower.y));
-    let left = (lower.x + cells.x) % cells.x;
-    let right = (lower.x + 1) % cells.x;
+    let node = (camera_relative_position_m(position_m) - scene.open_water_grid_m.xy)
+        / scene.open_water_grid_m.zw;
+    let last = vec2<i32>(textureDimensions(open_water_map)) - vec2<i32>(2);
+    let lower = clamp(vec2<i32>(floor(node)), vec2<i32>(0), last);
+    let weight = clamp(node - vec2<f32>(lower), vec2<f32>(0.0), vec2<f32>(1.0));
     return mix(
         mix(
-            vec2<f32>(textureLoad(open_water_map, vec2<i32>(left, lower.y), layer, 0).xy),
-            vec2<f32>(textureLoad(open_water_map, vec2<i32>(right, lower.y), layer, 0).xy),
+            vec2<f32>(textureLoad(open_water_map, lower, layer, 0).xy),
+            vec2<f32>(textureLoad(open_water_map, lower + vec2<i32>(1, 0), layer, 0).xy),
             weight.x,
         ),
         mix(
-            vec2<f32>(textureLoad(open_water_map, vec2<i32>(left, lower.y + 1), layer, 0).xy),
-            vec2<f32>(textureLoad(open_water_map, vec2<i32>(right, lower.y + 1), layer, 0).xy),
+            vec2<f32>(textureLoad(open_water_map, lower + vec2<i32>(0, 1), layer, 0).xy),
+            vec2<f32>(textureLoad(open_water_map, lower + vec2<i32>(1, 1), layer, 0).xy),
             weight.x,
         ),
         weight.y,
@@ -84,7 +81,7 @@ fn open_water_layer(position_m: vec2<f32>, layer: i32) -> vec2<f32> {
 }
 
 // The open water that `WindSea::after_open_water` in crates/game/src/ocean.rs
-// lets a sea grow over, from the share `OpenWaterMap` stores, on the distances
+// lets a sea grow over, from the share a node holds, on the distances
 // `TRUE_DISTANCE_M` in crates/game/src/open_water.rs stretches.
 const WIND_SEA_DISTANCE_SCALE_M: f32 = 16000.0;
 const TRUE_DISTANCE_M: f32 = 400.0;

@@ -19,7 +19,9 @@ pub use ocean::{
     sea_components, sea_orbital_displacement_m, surface_drift_m_s, swell_climate_knots, wind_sea,
     wind_sea_components, wind_sea_slope_variance,
 };
-pub use open_water::{OpenWaterMap, OpenWaterMapBuild, open_water_map, open_water_map_is_kept};
+pub use open_water::{
+    OPEN_WATER_GRID_NODES, OPEN_WATER_SECTORS, OpenWater, OpenWaterGrid, open_water,
+};
 use physics::glamx::Vec2 as Vector;
 use physics::prelude::Vector as PhysicsVector;
 use simulation::{
@@ -2598,20 +2600,17 @@ fn world_environment_and_hull_fit(
         celestial.geographic_latitude_degrees,
     );
     let water_depth_m = (water_height_m - solid_surface_elevation_m).max(0.0);
-    let open_water = open_water_map(world_geometry, match_seed);
+    let open_water = open_water(world_geometry, match_seed, position_m);
     let wave_forcing = OceanWaveForcing {
         surface_wind_velocity_m_s: sea_wind_velocity_m_s,
-        open_water_m: open_water.wind_sea_open_water_m(
-            position_m,
-            libm::atan2(
-                f64::from(sea_wind_velocity_m_s.y),
-                f64::from(sea_wind_velocity_m_s.x),
-            ),
-        ),
+        open_water_m: open_water.wind_sea_open_water_m(libm::atan2(
+            f64::from(sea_wind_velocity_m_s.y),
+            f64::from(sea_wind_velocity_m_s.x),
+        )),
         swell: if water_depth_m > 0.0 {
             let swell =
                 background_swell(world_geometry, match_seed, tick, tick_fraction, position_m);
-            let share = open_water.swell_share(position_m, swell.direction_rad);
+            let share = open_water.swell_share(swell.direction_rad);
             Swell {
                 significant_height_m: swell.significant_height_m * f64::sqrt(share),
                 ..swell
@@ -4089,15 +4088,35 @@ fn broad_landform(
     (elevation_m, elevation_scale)
 }
 
-/// The broad landform's longest waves, down to 768 m, at the scale of flat
-/// coasts: they tell deep water from places that may hold land.
-fn longest_landforms_elevation_m(
+/// The broad landform as cells of the open water's lattice see it.
+struct LandformOutline {
+    /// In metres before `scale` raises it. The coast lies at 0.
+    height: f32,
+    scale: f32,
+    /// About how much the detail too fine for the cells moves the height.
+    left_out: f32,
+    /// How much that detail rises and falls over each metre.
+    left_out_slope: f32,
+}
+
+/// Cells of the finest level, 128 m long, hold the valleys and all but the
+/// shortest of the islands' octaves; each level after it, of cells twice as long,
+/// leaves out one more.
+fn landform_outline(
     world_geometry: WorldGeometry,
     match_seed: u64,
     position_m: Vector,
-) -> f32 {
-    const ISLAND_OCTAVE_COUNT: usize = 2;
-    let cluster = terrain_simplex_fractal_noise(
+    level: u32,
+) -> LandformOutline {
+    /// About an octave's standard deviation.
+    const OCTAVE_SPREAD: f64 = 0.35;
+    /// How far an octave rises and falls over its wavelength, in spreads: 2π √(2/π)
+    /// if all its waves ran along the line. Compromise: this noise's do 3.1 to 3.9.
+    /// With 3.5, deep tropical seas in 30 m/s of wind come out 4% too high in a
+    /// world of 64 km and right in one of 128 km; with this, 1% too high and 4% too
+    /// low.
+    const OCTAVE_SLOPE: f64 = 5.0;
+    let cluster = f64::from(terrain_simplex_fractal_noise(
         world_geometry,
         match_seed,
         TERRAIN_CLUSTER_NOISE_FIELD,
@@ -4106,24 +4125,61 @@ fn longest_landforms_elevation_m(
         TERRAIN_CLUSTER_OCTAVE_COUNT,
         0.5,
         TERRAIN_CLUSTER_CIRCLE_OCTAVE_COUNT,
-    ) as f64;
-    let island = terrain_simplex_fractal_noise(
-        world_geometry,
-        match_seed,
-        TERRAIN_ISLAND_NOISE_FIELD,
-        position_m,
-        1536.0,
-        ISLAND_OCTAVE_COUNT,
-        TERRAIN_ISLAND_PERSISTENCE,
-        TERRAIN_ISLAND_CIRCLE_OCTAVE_COUNT,
-    ) as f64;
-    let amplitudes = |octave_count: usize| {
-        (0..octave_count).fold(0.0, |sum, _| {
-            1.0 + f64::from(TERRAIN_ISLAND_PERSISTENCE) * sum
-        })
+    ));
+    let outline =
+        |(height, scale): (f64, f64), [left_out, left_out_slope]: [f64; 2]| LandformOutline {
+            height: height as f32,
+            scale: scale as f32,
+            left_out: left_out as f32,
+            left_out_slope: left_out_slope as f32,
+        };
+    // Not even the highest island noise would raise land here.
+    if uncut_landform(cluster, 1.0).0 < 0.0 {
+        return outline(uncut_landform(cluster, 0.0), [0.0; 2]);
+    }
+    let octaves = (TERRAIN_ISLAND_OCTAVE_COUNT - 1).saturating_sub(level as usize);
+    let persistence = f64::from(TERRAIN_ISLAND_PERSISTENCE);
+    let amplitudes = |octaves: std::ops::Range<usize>| {
+        octaves.map(|octave| libm::pow(persistence, octave as f64))
     };
-    let island = island * amplitudes(ISLAND_OCTAVE_COUNT) / amplitudes(TERRAIN_ISLAND_OCTAVE_COUNT);
-    (uncut_landform(cluster, island).0 * TERRAIN_ELEVATION_SCALE) as f32
+    let all: f64 = amplitudes(0..TERRAIN_ISLAND_OCTAVE_COUNT).sum();
+    let island = if octaves == 0 {
+        0.0
+    } else {
+        let noise = f64::from(terrain_simplex_fractal_noise(
+            world_geometry,
+            match_seed,
+            TERRAIN_ISLAND_NOISE_FIELD,
+            position_m,
+            1536.0,
+            octaves,
+            TERRAIN_ISLAND_PERSISTENCE,
+            TERRAIN_ISLAND_CIRCLE_OCTAVE_COUNT,
+        ));
+        noise * amplitudes(0..octaves).sum::<f64>() / all
+    };
+    let (height, scale) = uncut_landform(cluster, island);
+    if level == 0 {
+        let cut_m = drowned_valley_elevation_m(
+            world_geometry,
+            match_seed,
+            position_m,
+            height,
+            scale,
+            || terrain_ruggedness_noise(world_geometry, match_seed, position_m),
+            || terrain_gully_noise(world_geometry, match_seed, position_m),
+        );
+        return outline((cut_m / scale, scale), [0.0; 2]);
+    }
+    let height_of_noise = uncut_landform(cluster, 1.0).0 - uncut_landform(cluster, 0.0).0;
+    // The octaves' spreads and slopes add up as squares.
+    let left_out = |weight: &dyn Fn(usize) -> f64| {
+        let squares = (octaves..TERRAIN_ISLAND_OCTAVE_COUNT)
+            .map(|octave| (libm::pow(persistence, octave as f64) / all * weight(octave)).powi(2));
+        OCTAVE_SPREAD * height_of_noise * squares.sum::<f64>().sqrt()
+    };
+    let slope = |octave| OCTAVE_SLOPE / 1536.0 * f64::from(1 << octave);
+    outline((height, scale), [left_out(&|_| 1.0), left_out(&slope)])
 }
 
 /// The landform before valleys cut it, unscaled, and its vertical scale.

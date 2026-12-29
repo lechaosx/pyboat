@@ -35,7 +35,12 @@ mod graphics;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 mod open_water;
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
-pub use open_water::{OPEN_WATER_LAYOUT_ENTRY, open_water_entry, open_water_view};
+pub use open_water::{
+    OPEN_WATER_LAYOUT_ENTRY, OPEN_WATER_TEXTURE_SIZE, OpenWaterTexture, open_water_entry,
+    open_water_grid,
+};
+#[cfg(target_arch = "wasm32")]
+use open_water::{work_ahead_of_flight, work_ahead_of_take_off};
 mod salvage;
 pub use salvage::{Flotsam, SalvageRun};
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]

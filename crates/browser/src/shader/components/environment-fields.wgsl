@@ -211,8 +211,8 @@ fn land_wind_share_from_environment_fields(position_m: vec2<f32>) -> f32 {
 
 // What raises the sea at a point, as `OceanWaveForcing` in
 // crates/game/src/ocean.rs holds it: the slower wind, then the shares by which
-// open water lets its waves grow and leaves the swell, as `OpenWaterMap` in
-// crates/game/src/open_water.rs stores them.
+// open water lets its waves grow and leaves the swell, as the nodes in
+// crates/game/src/open_water.rs hold them.
 struct SeaDrivers {
     wind_m_s: vec2<f32>,
     open_water_share: f32,

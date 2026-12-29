@@ -604,7 +604,7 @@ fn swell_clock(
 /// storms beyond the world's scale send a sea at its latitude in its season,
 /// wandering with slow signals in a log-normal steepness and period that keep
 /// the climate's mean square height and mean period. Land shadows it by
-/// `OpenWaterMap::swell_share`. Compromise: the picture draws no swell, so
+/// `OpenWater::swell_share`. Compromise: the picture draws no swell, so
 /// boats feel it, and its shadow, where nothing shows either.
 pub fn background_swell(
     world_geometry: WorldGeometry,
