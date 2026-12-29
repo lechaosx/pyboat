@@ -87,6 +87,20 @@ async function openPage(path: string, ready: (page: Page) => Promise<void>, { da
         };
       };
     });
+    // The page gives a lost boat up after 30 s, and software can take that long
+    // for two pictures. So the page's clock stops 1.5 s after each picture until
+    // the next: enough for the page to act at every picture, however late.
+    await page.addInitScript(() => {
+      const request = window.requestAnimationFrame.bind(window), now = Date.now;
+      let drawnMs = now(), lateMs = 0;
+      Date.now = () => Math.min(now(), drawnMs + 1500) - lateMs;
+      window.requestAnimationFrame = (draw) => request((timeMs) => {
+        const nowMs = now();
+        lateMs += Math.max(0, nowMs - drawnMs - 1500);
+        drawnMs = nowMs;
+        draw(timeMs - lateMs);
+      });
+    });
     // Chromium on Linux falls back to software Vulkan here, which no phone has.
     if (olderPhone) await page.addInitScript(() => {
       const requestAdapter = GPU.prototype.requestAdapter;
@@ -156,11 +170,20 @@ describe("the built pages", { concurrency: true }, () => {
         await title.and(page.getByText("Under sail")).waitFor({ state: "detached" });
         assert.equal(await title.textContent(), "At the helm");
 
-        await page.evaluate(() => window.silenceConnection());
-        const message = page.locator("#lost");
-        await message.waitFor({ timeout: 60_000 });
+        // Watched from within the page: it can be over before a busy machine asks.
+        await page.evaluate(() => {
+          window.silenceConnection();
+          const message = document.querySelector<HTMLElement>("#lost")!, sinceMs = Date.now();
+          const watch = () => {
+            if (!message.hidden) window.silenceTold = "in time";
+            else if (Date.now() - sinceMs > 5000) window.silenceTold = "too late";
+            else requestAnimationFrame(watch);
+          };
+          watch();
+        });
+        assert.equal(await (await page.waitForFunction(() => window.silenceTold)).jsonValue(), "in time");
         await page.waitForFunction(() => window.refusalNoticed);
-        await message.waitFor({ state: "hidden" });
+        await page.locator("#lost").waitFor({ state: "hidden" });
         assert.equal(await title.textContent(), "At the helm");
 
         await page.locator("#game.shown").waitFor();

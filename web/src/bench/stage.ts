@@ -69,7 +69,7 @@ function draw(callbackMs: number, elapsedSeconds: number, waits: boolean): Frame
   probes.frame = frame;
   probes.submitted = undefined;
   if (!waits) game.set_player_input(0, 0, 1, 0);
-  game.frame(elapsedSeconds, waits);
+  game.frame(elapsedSeconds, elapsedSeconds, waits);
   probes.frame = undefined;
   frame.endMs = now();
   return frame as Frame;

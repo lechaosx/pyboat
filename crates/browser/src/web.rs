@@ -284,9 +284,9 @@ const MAXIMUM_PENDING_INPUTS: usize = 15;
 /// Room for several of the largest snapshots while the page is busy with a frame.
 /// The browser throws away the oldest datagrams beyond it.
 const MAXIMUM_WAITING_DATAGRAMS: u32 = 64;
-/// How long a match may stay silent before the page connects again, in time that
-/// it spends drawing. The server sends something every tick, so silence means a
-/// connection that carries nothing, such as that of a phone which has left a
+/// How long a match may stay silent before the page connects again, in time in
+/// which the page is awake. The server sends something every tick, so silence
+/// means a connection that carries nothing, such as that of a phone which has left a
 /// network, or Safari's if it takes no more from streams (`protocol::LANES`). A
 /// change of cells should interrupt it for a shorter time, after which snapshots
 /// go on at once, while a new connection repeats its lost packets later and later.
@@ -3389,7 +3389,9 @@ pub struct BrowserGame {
     sound_sampler: crate::sound::SoundSampler,
     boat_key: String,
     last_heard_ms: f64,
-    silent_seconds: f64,
+    /// None until a frame has found the connection open, which it may have been for
+    /// only a part of that frame's time.
+    silent_seconds: Option<f64>,
     /// The salvage run played instead of the match.
     salvage: Option<SalvageRun>,
     /// The next run, which lives through the time before the player comes while
@@ -3561,7 +3563,7 @@ impl BrowserGame {
             sound_sampler: crate::sound::SoundSampler::default(),
             boat_key,
             last_heard_ms: 0.0,
-            silent_seconds: 0.0,
+            silent_seconds: None,
             salvage: None,
             salvage_ahead: None,
             salvage_wanted: None,
@@ -3638,7 +3640,14 @@ impl BrowserGame {
         }
     }
 
-    pub fn frame(&mut self, elapsed_seconds: f64, salvage_waits: bool) -> Result<(), JsValue> {
+    /// The page was awake for `awake_seconds` of the `elapsed_seconds` since the
+    /// last frame.
+    pub fn frame(
+        &mut self,
+        elapsed_seconds: f64,
+        awake_seconds: f64,
+        salvage_waits: bool,
+    ) -> Result<(), JsValue> {
         if !self.renderer.is_available() {
             return Err(JsValue::from_str("WebGPU renderer is unavailable"));
         }
@@ -3671,15 +3680,15 @@ impl BrowserGame {
             return self.salvage_frame(elapsed_seconds, salvage_waits);
         }
         if self.connection_status.get() == ConnectionStatus::Open {
-            // A page that was hidden comes back with one long frame.
-            self.silent_seconds = match *self.pending_snapshot.borrow() {
-                Some(_) => {
-                    self.last_heard_ms = js_sys::Date::now();
-                    0.0
-                }
-                None => self.silent_seconds + elapsed_seconds.min(1.0),
+            let silent_seconds = if self.pending_snapshot.borrow().is_some() {
+                self.last_heard_ms = js_sys::Date::now();
+                0.0
+            } else {
+                self.silent_seconds
+                    .map_or(0.0, |silent_seconds| silent_seconds + awake_seconds)
             };
-            if self.silent_seconds > MAXIMUM_SILENCE_SECONDS {
+            self.silent_seconds = Some(silent_seconds);
+            if silent_seconds > MAXIMUM_SILENCE_SECONDS {
                 self.shutdown();
                 return Ok(());
             }
@@ -4026,7 +4035,7 @@ impl BrowserGame {
         self.connection_status = Rc::new(Cell::new(ConnectionStatus::Connecting));
         self.transport = Rc::new(RefCell::new(None));
         self.outbox = Rc::default();
-        self.silent_seconds = 0.0;
+        self.silent_seconds = None;
         self.joining_seconds = None;
         self.leaving = false;
         connect_webtransport(

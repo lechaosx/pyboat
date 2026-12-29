@@ -426,6 +426,7 @@ test("a silent connection counts down over the sea until the player is back at t
   await page.clock.runFor(800);
   assert.ok(await message.isHidden(), "a short gap shows nothing");
   await page.clock.runFor(700);
+  assert.ok(await message.isVisible());
   assert.match(await message.innerText(), /Connection lost.*\b29$/s);
 
   await become(page, "lost");
@@ -481,6 +482,37 @@ test("a page that slept still looks for the boat before it gives it up", async (
   assert.ok((await calls(page)).every((call) => call === "seek boat"));
   await page.clock.runFor(8000);
   assert.ok(await page.getByRole("heading", { name: "Connection lost" }).isVisible());
+});
+
+/** From the next picture on, one comes only every so often, while the page's timers run on. */
+const drawEvery = (page: Page, ms: number) => page.evaluate((ms) => {
+  window.requestAnimationFrame = (draw) => window.setTimeout(() => draw(performance.now()), ms);
+}, ms);
+
+test("a player whose device takes seconds for a picture hears of the lost connection too", async (t) => {
+  const page = await sail(t);
+  await drawEvery(page, 4000);
+  await silence(page);
+  await page.clock.runFor(9000);
+  assert.ok(await page.locator("#lost").isVisible());
+  assert.match(await page.locator("#lost").innerText(), /Connection lost.*\b2\d$/s);
+  await become(page, "unreachable", 30_000);
+  assert.ok(await page.getByRole("heading", { name: "Connection lost" }).isVisible());
+  assert.match(await page.locator("#status").innerText(), /boat is gone/);
+});
+
+test("a page behind another tab still looks for the boat before it gives it up", async (t) => {
+  const page = await sail(t);
+  await drawEvery(page, 45_000);
+  await silence(page);
+  await page.clock.runFor(44_900);
+  await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
+  await drawEvery(page, 16);
+  await become(page, "lost", 500);
+  assert.ok(await page.locator("#lost").isHidden());
+  await page.clock.runFor(3000);
+  assert.match(await page.locator("#lost").innerText(), /\b7$/);
+  assert.ok((await calls(page)).every((call) => call === "seek boat"));
 });
 
 test("a boat that is left while the message shows stays left", async (t) => {

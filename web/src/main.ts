@@ -456,6 +456,15 @@ try {
   let newsMs = 0;
   /** When the page last came back from sleep, in which it could hear nothing. */
   let wokenMs = 0;
+  let aliveMs = Date.now();
+  // A sleeping page's timers stand still. Late pictures alone are no sleep: a
+  // slow graphics chip takes seconds for one, while the page hears everything.
+  function noticeSleep(): void {
+    const nowMs = Date.now();
+    if (nowMs - aliveMs > 3000) wokenMs = nowMs;
+    aliveMs = nowMs;
+  }
+  setInterval(noticeSleep, 1000);
   let soughtAtMs = -Infinity;
   let gaveUpBoat = false;
 
@@ -775,6 +784,8 @@ try {
   window.addEventListener("blur", clearInput);
   window.addEventListener("resize", clearInput);
   document.addEventListener("visibilitychange", () => {
+    // A hidden page's timers may run on, but it takes no news.
+    if (!document.hidden) wokenMs = Date.now();
     if (!document.hidden || pageEnded) return;
     clearInput();
     game.release_controls();
@@ -828,7 +839,7 @@ try {
     if (pageEnded) return;
     const elapsedSeconds = (timeMs - previousTimeMs) / 1000;
     previousTimeMs = timeMs;
-    if (elapsedSeconds > 3) wokenMs = Date.now();
+    noticeSleep();
     // Quick frames in a row prove a display faster than 60 Hz. Slow ones prove
     // nothing, because browsers call less often while the graphics chip is busy.
     if (quickFrames < 30) {
@@ -847,7 +858,7 @@ try {
       hintSteering(inputEnabled(), orders.some(Boolean));
       // The run, unlike the match, waits while the menu is open.
       const salvageWaits = currentState === "salvaging" && Boolean(menuButton.hidden);
-      game.frame(elapsedSeconds, salvageWaits);
+      game.frame(elapsedSeconds, Math.min(elapsedSeconds, (Date.now() - wokenMs) / 1000), salvageWaits);
       updateSession();
       if (currentState === "salvaging") showRun(game.salvage_state()!);
       if (currentState === "returning") seekBoat(timeMs);
