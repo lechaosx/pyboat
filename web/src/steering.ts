@@ -16,6 +16,23 @@ export function withDeadZone([x = 0, y = 0]: readonly number[], deadZone: number
 /** The widest dead zone on offer: with more, half of the stick's travel is lost. */
 export const widestDeadZone = .3;
 
+// Between Unity's 12.5% and the 24% XInput suggests for Xbox sticks.
+export const usualDeadZone = .15;
+const deadZoneStorageKey = "stick-dead-zone";
+
+/** The dead zone chosen on this device. */
+export function savedDeadZone(): number {
+  try {
+    const saved = localStorage.getItem(deadZoneStorageKey);
+    if (saved && Number.isFinite(Number(saved))) return Math.min(widestDeadZone, Math.max(0, Number(saved)));
+  } catch { /* The default still works without storage. */ }
+  return usualDeadZone;
+}
+
+export function saveDeadZone(deadZone: number): void {
+  try { localStorage.setItem(deadZoneStorageKey, String(deadZone)); } catch { /* The choice still applies this visit. */ }
+}
+
 /** The dead zone for a stick that comes to rest this far from its middle. */
 export function deadZoneAround(rest: number): number {
   // A stick that rests at 7% now may rest a little farther out next time.

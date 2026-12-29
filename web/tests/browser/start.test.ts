@@ -306,6 +306,36 @@ test("a gamepad alone sails, opens the menu, changes a setting and sails on", as
   assert.ok(await steers([0, -1]));
 });
 
+test("a drag steers from where it began, fully at the wheel's rim, until it ends or the window changes", async (t) => {
+  const page = await openPage(t);
+  await startEngine(page);
+  await answer(page, "playing");
+  const orders = () => page.evaluate(() => new Promise<number[]>((resolve) => {
+    window.engine.set_player_input = (...input: number[]) => { resolve(input); };
+  }));
+  const wheel = page.locator(".pointer-helm");
+  await page.mouse.move(300, 300);
+  await page.mouse.down();
+  assert.deepEqual(await orders(), [0, 0, 0, 0]);
+  assert.ok(await wheel.isVisible());
+  await page.mouse.move(332, 268);
+  assert.deepEqual(await orders(), [0, 0, .5, .5]);
+  await page.keyboard.down("KeyW");
+  await page.mouse.move(300, 500);
+  assert.deepEqual(await orders(), [1, 0, 0, -1]);
+  await page.keyboard.up("KeyW");
+  await page.mouse.up();
+  assert.deepEqual(await orders(), [0, 0, 0, 0]);
+  assert.ok(await wheel.isHidden());
+
+  await page.mouse.down();
+  await page.mouse.move(364, 500);
+  assert.deepEqual(await orders(), [0, 0, 1, 0]);
+  await page.setViewportSize({ width: 900, height: 700 });
+  await wheel.waitFor({ state: "hidden" });
+  assert.deepEqual(await orders(), [0, 0, 0, 0]);
+});
+
 test("a stick too worn to rest in its dead zone still steers", async (t) => {
   const page = await openPage(t);
   await startEngine(page);

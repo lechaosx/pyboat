@@ -350,9 +350,10 @@ function anchorDrag(): void {
 
 previewCanvas.addEventListener("pointerdown", (event) => {
   if (event.button !== 0 || pointers.size === 2) return;
-  previewCanvas.setPointerCapture(event.pointerId);
   pointers.set(event.pointerId, canvasViewPoint(event));
-  if (pointers.size === 2) drivingBoat.releaseStick();
+  if (pointers.size === 2) drivingBoat.helm.releasePointer();
+  // The helm gives up the capture of a finger that steered.
+  for (const id of pointers.keys()) previewCanvas.setPointerCapture(id);
   anchorDrag();
 });
 previewCanvas.addEventListener("pointermove", (event) => {
@@ -375,6 +376,7 @@ function finishDrag(event: PointerEvent): void {
 }
 previewCanvas.addEventListener("pointerup", finishDrag);
 previewCanvas.addEventListener("pointercancel", finishDrag);
+previewCanvas.addEventListener("lostpointercapture", finishDrag);
 // Browsers turn Shift+wheel into horizontal scrolling.
 previewCanvas.addEventListener("wheel", (event) => {
   event.preventDefault();

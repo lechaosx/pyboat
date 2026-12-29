@@ -1,3 +1,5 @@
+import { withDeadZone } from "./steering";
+
 // The buttons of the browsers' standard gamepad, by their names on an Xbox pad.
 const buttons = { accept: 0, back: 1, finish: 3, previous: 4, next: 5, menu: 9, up: 12, down: 13, left: 14, right: 15 } as const;
 export type Press = keyof typeof buttons;
@@ -10,6 +12,18 @@ const isDirection = (press: Press): press is Direction => (directions as readonl
 const stickOut = .5;
 const firstRepeatMs = 450;
 const repeatMs = 110;
+
+/** The gamepad in use while the player is with this page. */
+export function firstGamepad(): Gamepad | null {
+  if (!document.hasFocus() || document.hidden) return null;
+  return [...navigator.getGamepads()].find(gamepad => gamepad?.connected && gamepad.axes.length >= 2) ?? null;
+}
+
+/** The left stick's push, without its dead zone. */
+export function leftStick(deadZone: number): [number, number] {
+  const gamepad = firstGamepad();
+  return gamepad ? withDeadZone(gamepad.axes, deadZone) : [0, 0];
+}
 
 /** Turns a gamepad's state into presses, which a held direction repeats. */
 export class GamepadPresses {

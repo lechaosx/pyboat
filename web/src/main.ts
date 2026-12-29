@@ -1,9 +1,10 @@
-import { deadZoneAround, pointerVector, SteeringKeys, StickRests, withDeadZone, worldSteering } from "./steering";
+import { deadZoneAround, saveDeadZone, savedDeadZone, SteeringKeys, StickRests, usualDeadZone, widestDeadZone } from "./steering";
 import "./style.css";
 import { SailingAudio } from "./audio";
 import { onlyCompatibleGraphics } from "./compatible-graphics";
 import { reloadIfOutdated } from "./freshness";
-import { direct, GamepadPresses, press as pressFocused } from "./gamepad";
+import { direct, firstGamepad, GamepadPresses, leftStick, press as pressFocused } from "./gamepad";
+import { Helm } from "./helm";
 import { trialOn } from "./trial-choice";
 import engineUrl from "../../crates/browser/pkg-production/browser_bg.wasm?url";
 
@@ -59,21 +60,18 @@ const graphicsStorageKey = "graphics-settings";
 let savedGraphics = new URLSearchParams();
 try { savedGraphics = new URLSearchParams(localStorage.getItem(graphicsStorageKey) ?? ""); } catch { /* Session settings still work without storage. */ }
 const stickDeadZone = document.querySelector<HTMLInputElement>("#stick-dead-zone")!;
-const stickDeadZoneStorageKey = "stick-dead-zone";
-try {
-  const saved = localStorage.getItem(stickDeadZoneStorageKey);
-  if (saved && Number.isFinite(Number(saved))) stickDeadZone.value = saved;
-} catch { /* The default still works without storage. */ }
+document.querySelector<HTMLOptionElement>("#stick-dead-zone-default option")!.value = String(usualDeadZone);
+stickDeadZone.style.setProperty("--mark", String(usualDeadZone / widestDeadZone));
+stickDeadZone.valueAsNumber = savedDeadZone();
 function showDeadZone(): void {
   stickDeadZone.ariaValueText = document.querySelector("output[for=stick-dead-zone]")!.textContent = `${Math.round(stickDeadZone.valueAsNumber * 100)}%`;
 }
 showDeadZone();
 stickDeadZone.addEventListener("input", () => {
   showDeadZone();
-  try { localStorage.setItem(stickDeadZoneStorageKey, stickDeadZone.value); } catch { /* The choice still applies this visit. */ }
+  saveDeadZone(stickDeadZone.valueAsNumber);
 });
 const graphicsOverrides = new URLSearchParams(location.search);
-const keys = new SteeringKeys();
 const gameCanvas = canvas;
 const audio = new SailingAudio();
 audio.setActive(false);
@@ -118,15 +116,7 @@ function firstInteraction(): void {
 const interactions = ["click", "keydown", "pointerup", "gamepadconnected"];
 for (const interaction of interactions) window.addEventListener(interaction, firstInteraction);
 window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
-function firstGamepad(): Gamepad | null {
-  if (!document.hasFocus() || document.hidden) return null;
-  return [...navigator.getGamepads()].find(gamepad => gamepad?.connected && gamepad.axes.length >= 2) ?? null;
-}
-/** The left stick's push, without its dead zone. */
-function stick(): [number, number] {
-  const gamepad = firstGamepad();
-  return gamepad ? withDeadZone(gamepad.axes, Number(stickDeadZone.value)) : [0, 0];
-}
+const stick = (): [number, number] => leftStick(stickDeadZone.valueAsNumber);
 const stickPicture = document.querySelector<SVGElement>("#stick-picture")!;
 const stickState = document.querySelector<HTMLElement>("#stick-state")!;
 const stickHelp = document.querySelector<HTMLElement>("#stick-help")!;
@@ -759,52 +749,11 @@ try {
     for (const end of ["pointerup", "pointercancel", "lostpointercapture"]) button.addEventListener(end, () => { heldActions.delete(button.id); });
     button.addEventListener("contextmenu", event => event.preventDefault());
   }
-  let pointer: { id: number; x: number; y: number; vector: [number, number] } | undefined;
-  const pointerRadiusPx = 64;
-  const helm = document.createElement("div");
-  helm.className = "pointer-helm";
-  helm.hidden = true;
-  helm.setAttribute("aria-hidden", "true");
-  helm.innerHTML = `<svg class="helm-wheel" viewBox="0 0 140 140">
-    <defs>
-      <linearGradient id="helm-wood" x2="1" y2="1"><stop stop-color="#f3c47a"/><stop offset=".45" stop-color="#aa652e"/><stop offset="1" stop-color="#633517"/></linearGradient>
-      <radialGradient id="helm-brass"><stop stop-color="#ffe3a0"/><stop offset=".6" stop-color="#c99d50"/><stop offset="1" stop-color="#775326"/></radialGradient>
-    </defs>
-    <g stroke="#4c2a18" stroke-width="10" stroke-linecap="round">
-      <path d="M70 12V128 M12 70H128 M29 29L111 111 M29 111L111 29"/>
-    </g>
-    <g stroke="url(#helm-wood)" stroke-width="7" stroke-linecap="round">
-      <path d="M70 12V128 M12 70H128 M29 29L111 111 M29 111L111 29"/>
-    </g>
-    <circle cx="70" cy="70" r="42" fill="none" stroke="#4c2a18" stroke-width="15"/>
-    <circle cx="70" cy="70" r="42" fill="none" stroke="url(#helm-wood)" stroke-width="11"/>
-    <circle cx="70" cy="70" r="47" fill="none" stroke="#ddb566" stroke-width="1.5"/>
-    <circle cx="70" cy="70" r="37" fill="none" stroke="#ddb566" stroke-width="1.5"/>
-    <circle cx="70" cy="70" r="12" fill="url(#helm-brass)" stroke="#61401f" stroke-width="2"/>
-    <circle cx="70" cy="70" r="4" fill="#835a2d"/>
-    <path d="M67 10H73V22H67Z" fill="#f7d896"/>
-  </svg><span class="helm-direction"></span>`;
-  canvas.parentElement!.append(helm);
-  const wheel = helm.querySelector<SVGElement>(".helm-wheel")!;
-  const direction = helm.querySelector<HTMLElement>(".helm-direction")!;
-
-  function releasePointer(): void {
-    const id = pointer?.id;
-    pointer = undefined;
-    helm.hidden = true;
-    if (id === undefined || !gameCanvas.hasPointerCapture(id)) return;
-    try {
-      gameCanvas.releasePointerCapture(id);
-    } catch (error) {
-      // The browser can retire the pointer before clearing its capture state.
-      if (!(error instanceof DOMException) || error.name !== "NotFoundError") throw error;
-    }
-  }
+  const helm = new Helm(canvas, inputEnabled);
 
   function clearInput(): void {
-    keys.clear();
+    helm.release();
     heldActions.clear();
-    releasePointer();
     // After a panic inside a call into the engine, later calls throw.
     if (!renderingStopped) game.set_player_input(0, 0, 0, 0);
   }
@@ -815,14 +764,12 @@ try {
       if (!event.repeat) setMenu(Boolean(welcome.hidden));
       return;
     }
-    if (inputEnabled() && keys.press(event)) event.preventDefault();
     if (inputEnabled() && currentState === "salvaging" && actionKeys.includes(event.code) && !event.ctrlKey && !event.metaKey && !event.altKey) {
       heldActions.add(event.code);
       event.preventDefault();
     }
   });
   window.addEventListener("keyup", (event) => {
-    if (keys.release(event.code) && inputEnabled()) event.preventDefault();
     if (heldActions.delete(event.code)) event.preventDefault();
   });
   window.addEventListener("blur", clearInput);
@@ -834,31 +781,6 @@ try {
     fpsStart = undefined;
     fps.hidden = true;
   });
-  canvas.addEventListener("pointerdown", (event) => {
-    if (!inputEnabled() || !event.isPrimary || event.button !== 0 || pointer) return;
-    pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, vector: [0, 0] };
-    canvas.setPointerCapture(event.pointerId);
-    helm.style.left = `${event.clientX}px`;
-    helm.style.top = `${event.clientY}px`;
-    direction.style.transform = "translate(0, 0)";
-    helm.hidden = false;
-    event.preventDefault();
-  });
-  canvas.addEventListener("pointermove", (event) => {
-    if (pointer?.id !== event.pointerId) return;
-    pointer.vector = pointerVector(
-      (event.clientX - pointer.x) / pointerRadiusPx,
-      (event.clientY - pointer.y) / pointerRadiusPx,
-    );
-    direction.style.transform = `translate(${pointer.vector[0] * pointerRadiusPx}px, ${-pointer.vector[1] * pointerRadiusPx}px)`;
-    event.preventDefault();
-  });
-  const finishPointer = (event: PointerEvent): void => {
-    if (pointer?.id === event.pointerId) releasePointer();
-  };
-  canvas.addEventListener("pointerup", finishPointer);
-  canvas.addEventListener("pointercancel", finishPointer);
-  canvas.addEventListener("lostpointercapture", finishPointer);
 
   stopGame = (error: unknown): void => {
     console.error(error);
@@ -914,16 +836,15 @@ try {
       if (quickFrames === 30) updateGraphicsForm();
     }
     try {
-      const [worldX, worldY] = worldSteering(inputEnabled() && stickActs() ? stick() : undefined, pointer?.vector ?? [0, 0]);
-      const forward = keys.axis("KeyW", "KeyS"), turn = keys.axis("KeyA", "KeyD");
-      game.set_player_input(forward, turn, worldX, worldY);
+      const orders = helm.orders(inputEnabled() && stickActs() ? stick() : undefined);
+      game.set_player_input(...orders);
       const buttons = inputEnabled() ? firstGamepad()?.buttons : undefined;
       const rows = heldActions.has("Space") || heldActions.has("row") || (buttons?.[7]?.pressed ?? false);
       const throws = heldActions.has("KeyE") || heldActions.has("throw") || (buttons?.[2]?.pressed ?? false);
       game.set_salvage_actions(rows, throws);
       rowButton.classList.toggle("held", rows);
       throwButton.classList.toggle("held", throws);
-      hintSteering(inputEnabled(), [worldX, worldY, forward, turn].some(Boolean));
+      hintSteering(inputEnabled(), orders.some(Boolean));
       // The run, unlike the match, waits while the menu is open.
       const salvageWaits = currentState === "salvaging" && Boolean(menuButton.hidden);
       game.frame(elapsedSeconds, salvageWaits);
@@ -945,8 +866,7 @@ try {
       }
       const frames = game.presented_frames();
       const drawn = frames > lastPresentedFrames;
-      // The rudder uses counterclockwise world angles; CSS rotates clockwise.
-      if (drawn) wheel.style.transform = `rotate(${-game.rudder_angle_rad()}rad)`;
+      if (drawn) helm.showRudder(game.rudder_angle_rad());
       if (connected) {
         if (!document.hidden && drawn) {
           if (!fpsStart) fpsStart = { timeMs, frames };

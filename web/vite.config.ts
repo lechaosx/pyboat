@@ -13,7 +13,9 @@ const linkPicture: Plugin = {
   ] : [],
 };
 
-export default defineConfig({
+const playgroundPages = ["playground/index.html", "playground/controller-lab/index.html"];
+
+export default defineConfig(({ mode }) => ({
   plugins: [wasm(), linkPicture],
   worker: { format: "es", plugins: () => [wasm()] },
   base: "./",
@@ -21,8 +23,11 @@ export default defineConfig({
   define: { ENGINE_BYTES: statSync(`${import.meta.dirname}/../crates/browser/pkg-production/browser_bg.wasm`, { throwIfNoEntry: false })?.size ?? 0 },
   build: {
     target: "esnext",
-    license: { fileName: "third-party-licenses-npm.md" },
-    rollupOptions: { input: ["index.html", "playground/index.html", "playground/controller-lab/index.html"] },
+    license: { fileName: `third-party-licenses-npm${mode === "playground" ? "-playground" : ""}.md` },
+    emptyOutDir: mode !== "playground",
+    // Built together with the playground, the game would load the code both share
+    // from a file of its own.
+    rollupOptions: { input: mode === "playground" ? playgroundPages : "index.html" },
   },
   optimizeDeps: { exclude: ["browser", "browser/playground"] },
-});
+}));

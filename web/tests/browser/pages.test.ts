@@ -195,7 +195,7 @@ describe("the built pages", { concurrency: true }, () => {
       await page.waitForFunction(() => window.gpuDevice);
     }));
 
-  test("the playground draws its full scene, then the map its address names, and returns to it from a comparison", () =>
+  test("the playground draws its full scene, then the map its address names, and returns to it from a comparison", (t) =>
     openPage("/playground/?diagnostic=wind_surface", async (page) => {
       await page.locator("#preview[aria-busy=false]").waitFor();
       // Shown until the map is there.
@@ -218,5 +218,28 @@ describe("the built pages", { concurrency: true }, () => {
         await page.waitForFunction(() => document.querySelector<HTMLSelectElement>("#diagnostic")!.value === "wind_surface");
         assert.doesNotMatch(page.url(), /compare/);
       }
+
+      await t.test("a second finger zooms and lets go of the helm, and so does another window", async () => {
+        await page.keyboard.press("h");
+        await page.locator("#boat-go").and(page.getByText("Pause")).waitFor({ state: "attached" });
+        const wheel = page.locator(".pointer-helm");
+        const screen = await page.context().newCDPSession(page);
+        const touch = (type: "touchStart" | "touchMove" | "touchEnd", ...xs: number[]) =>
+          screen.send("Input.dispatchTouchEvent", { type, touchPoints: xs.map((x, id) => ({ x, y: 90, id })) });
+        const seaShownM = () => page.locator("#view-height").inputValue().then(Number);
+        const before = await seaShownM();
+        await touch("touchStart", 140);
+        await wheel.waitFor();
+        await touch("touchStart", 140, 180);
+        await wheel.waitFor({ state: "hidden", timeout: 60_000 });
+        await touch("touchMove", 100, 220);
+        await page.waitForFunction((before) => Number(document.querySelector<HTMLInputElement>("#view-height")!.value) < before, before);
+        await touch("touchEnd");
+
+        await touch("touchStart", 140);
+        await wheel.waitFor();
+        await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+        await wheel.waitFor({ state: "hidden", timeout: 60_000 });
+      });
     }));
 });

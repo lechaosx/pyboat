@@ -1,3 +1,4 @@
+@import "./helm.css";
 /* Libre Caslon Text Italic, SIL Open Font License 1.1, cut down to Latin
    letters. Its license ships as libre-caslon-text-license.txt. */
 @font-face {
@@ -837,32 +838,6 @@ small, .hint {
   display: flex;
   justify-content: space-between;
   margin-top: .15rem;
-}
-.pointer-helm {
-  position: fixed;
-  width: 128px;
-  height: 128px;
-  margin: -64px 0 0 -64px;
-  border: 1px dashed #ecdab173;
-  border-radius: 50%;
-  background: #04121838;
-  pointer-events: none;
-  filter: drop-shadow(0 2px 3px #041218a6);
-}
-.helm-wheel {
-  width: 100%;
-  height: 100%;
-}
-.helm-direction {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 10px;
-  height: 10px;
-  margin: -5px;
-  border: 2px solid #fff2d4;
-  border-radius: 50%;
-  background: #173b45;
 }
 @media (max-width: 40rem) {
   .welcome {

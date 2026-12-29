@@ -118,9 +118,8 @@
           <div class="setting">
             <label for="stick-dead-zone">Stick dead zone</label><output for="stick-dead-zone"></output>
             <p class="hint" id="stick-dead-zone-hint">How far the stick moves before it steers. Raise it if the boat turns by itself.</p>
-            <!-- The default lies between Unity's 12.5% and the 24% XInput suggests for Xbox sticks. -->
-            <input id="stick-dead-zone" class="slider" type="range" min="0" max="0.3" step="0.01" value="0.15" list="stick-dead-zone-default" style="--mark: .5" aria-describedby="stick-dead-zone-hint" />
-            <datalist id="stick-dead-zone-default"><option value="0.15"></option></datalist>
+            <input id="stick-dead-zone" class="slider" type="range" min="0" max="0.3" step="0.01" list="stick-dead-zone-default" aria-describedby="stick-dead-zone-hint" />
+            <datalist id="stick-dead-zone-default"><option></option></datalist>
           </div>
           <div class="stick-test">
             <svg id="stick-picture" viewBox="-104 -104 208 208" aria-hidden="true">

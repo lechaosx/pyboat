@@ -9,6 +9,9 @@ import {
   axes, defaultPreset, fields, changeAxis, describe, fillAxis, fillPreset, presets, serialize, type Shape, type Settings,
 } from "./controller-settings.ts";
 import type { BoatStart } from "./link.ts";
+import { leftStick } from "../../web/src/gamepad";
+import { Helm } from "../../web/src/helm";
+import { savedDeadZone } from "../../web/src/steering";
 import type { Conditions } from "./sampler-worker.ts";
 
 export const lanternLayoutEntries: GPUBindGroupLayoutEntry[] = [
@@ -55,9 +58,8 @@ export class DrivingBoat {
   private readonly go: HTMLButtonElement;
   private readonly restart: HTMLButtonElement;
   private readonly remove: HTMLButtonElement;
-  private readonly keys = new Set<string>();
-  private pointer: { id: number; x: number; y: number; dx: number; dy: number } | undefined;
-  private readonly stick = document.createElement("div");
+  readonly helm: Helm;
+  private readonly deadZone = savedDeadZone();
   private world: BoatWorld | undefined;
   private start: { world: BoatWorld; center: [number, number]; heading: number } | undefined;
 
@@ -127,45 +129,16 @@ export class DrivingBoat {
       if (this.start) this.spawn(this.start.world, this.start.center, this.start.heading);
     });
     this.remove.addEventListener("click", () => this.leave());
-    window.addEventListener("keydown", (event) => {
-      if (!this.driver || event.ctrlKey || event.metaKey || event.altKey || isTyping(event.target)) return;
-      if (["KeyW", "KeyS", "KeyA", "KeyD"].includes(event.code)) {
-        this.keys.add(event.code); event.preventDefault();
-      }
-    });
-    window.addEventListener("keyup", (event) => this.keys.delete(event.code));
-    window.addEventListener("blur", () => this.clearInput());
-    document.addEventListener("visibilitychange", () => { if (document.hidden) this.clearInput(); });
+    this.helm = new Helm(canvas, (target) => this.driving && !isTyping(target));
+    // The helm keeps a press on the sea from taking the focus out of a text field,
+    // where the next keys would go.
+    canvas.addEventListener("pointerdown", () => (document.activeElement as HTMLElement | null)?.blur());
     // An open list can keep the release of a held key to itself.
     for (const type of ["focusin", "pointerdown"]) {
       window.addEventListener(type, ({ target }) => {
-        if (isTyping(target) || target instanceof HTMLSelectElement) this.clearInput();
+        if (isTyping(target) || target instanceof HTMLSelectElement) this.helm.release();
       });
     }
-    this.stick.className = "boat-stick"; this.stick.hidden = true;
-    this.stick.innerHTML = "<span></span>";
-    canvas.after(this.stick);
-    canvas.addEventListener("pointerdown", (event) => {
-      if (!this.driving || event.button !== 0 || !event.isPrimary) return;
-      this.pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, dx: 0, dy: 0 };
-      this.stick.hidden = false;
-      this.stick.firstElementChild!.removeAttribute("style");
-      const rect = canvas.getBoundingClientRect();
-      this.stick.style.left = `${event.clientX - rect.left}px`;
-      this.stick.style.top = `${event.clientY - rect.top}px`;
-    });
-    canvas.addEventListener("pointermove", (event) => {
-      if (this.pointer?.id !== event.pointerId) return;
-      const dx = (event.clientX - this.pointer.x) / 64;
-      const dy = (this.pointer.y - event.clientY) / 64;
-      const scale = Math.max(1, Math.hypot(dx, dy));
-      this.pointer.dx = dx / scale; this.pointer.dy = dy / scale;
-      this.stick.firstElementChild!.setAttribute("style", `transform: translate(${this.pointer.dx * 48}px, ${-this.pointer.dy * 48}px)`);
-    });
-    const release = (event: PointerEvent) => { if (this.pointer?.id === event.pointerId) this.releaseStick(); };
-    canvas.addEventListener("pointerup", release);
-    canvas.addEventListener("pointercancel", release);
-    canvas.addEventListener("lostpointercapture", release);
   }
   /** Whether a drag on the water steers instead of moving the view. */
   get driving(): boolean { return Boolean(this.driver) && !this.paused; }
@@ -221,7 +194,7 @@ export class DrivingBoat {
     this.heading.value = course;
     if (!this.driver) this.readout.textContent = "";
     this.message.textContent = "";
-    this.clearInput();
+    this.helm.release();
     this.syncActions();
   }
   /** The wind and water a boat meets now, rounded as the sampler takes them. */
@@ -238,7 +211,7 @@ export class DrivingBoat {
   }
   leave(): void {
     if (!this.driver) return;
-    this.driver.free(); this.driver = undefined; this.clearInput();
+    this.driver.free(); this.driver = undefined; this.helm.release();
     this.start = undefined;
     this.following = this.paused = false;
     this.readout.textContent = this.message.textContent = "";
@@ -248,12 +221,10 @@ export class DrivingBoat {
   setPaused(paused: boolean): void {
     this.paused = paused;
     if (!paused) this.following = true;
-    this.clearInput();
+    this.helm.release();
     this.syncActions();
     this.playback(true, paused);
   }
-  releaseStick(): void { this.pointer = undefined; this.stick.hidden = true; }
-  private clearInput(): void { this.keys.clear(); this.releaseStick(); }
   private syncActions(): void {
     this.go.textContent = !this.driver ? "Sail from here" : this.paused ? "Sail on" : "Pause";
     this.go.classList.toggle("primary", !this.driving);
@@ -298,16 +269,14 @@ export class DrivingBoat {
   }
   step(): void {
     if (!this.driver) return;
-    const pads = document.hasFocus() && document.visibilityState === "visible" ? navigator.getGamepads?.() : []; const pad = Array.from(pads ?? []).find((pad) => pad && pad.connected && pad.axes.length >= 2);
-    const x = (this.pointer?.dx ?? 0) + (pad?.axes[0] ?? 0);
-    const y = (this.pointer?.dy ?? 0) - (pad?.axes[1] ?? 0);
-    const forward = Number(this.keys.has("KeyW")) - Number(this.keys.has("KeyS")), turn = Number(this.keys.has("KeyA")) - Number(this.keys.has("KeyD"));
-    for (const driver of [this.driver, this.rival]) driver?.step(forward, turn, x, y);
+    const orders = this.helm.orders(leftStick(this.deadZone));
+    for (const driver of [this.driver, this.rival]) driver?.step(...orders);
     if (this.world) this.world = { ...this.world, tick: this.world.tick + 1n };
   }
   state(): Float64Array | undefined {
     const state = this.driver?.state();
     if (state) {
+      this.helm.showRudder(state[8]!);
       const degrees = (radians: number) => (radians * 180 / Math.PI).toLocaleString("en", { maximumFractionDigits: 0, signDisplay: "negative" }) + "°";
       const trim = this.hull === "Brig"
         ? "yards " + [state[12]!, state[13]!].map(degrees).join(" / ")
