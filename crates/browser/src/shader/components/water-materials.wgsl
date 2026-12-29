@@ -29,7 +29,7 @@ fn ocean_current_m_s(
     let gyre = spatiotemporal_fractal_sample(
         OCEAN_CURRENT_NOISE_FIELD,
         position_m,
-        0.25 * scene.world_size_m.x,
+        16000.0,
         noise_time(scene.ocean_current_noise_time),
         3u,
         0.5,

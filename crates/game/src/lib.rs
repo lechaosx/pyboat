@@ -277,16 +277,18 @@ pub const TERRAIN_ELEVATION_SCALE: f64 = 3.0;
 const TIDE_OCTAVE_COUNT: usize = 3;
 const TIDE_CIRCLE_OCTAVE_COUNT: usize = 3;
 const FINE_TERRAIN_CIRCLE_OCTAVE_COUNT: usize = 0;
-// A quarter-circumference wavelength represents an ocean-basin gyre. The
-// circumference scaling is Earth-like; the single-band spectrum and strength
-// are gameplay tuning rather than a scaled basin circulation model.
-const OCEAN_CURRENT_WORLD_FRACTION: f64 = 0.25;
+// Compromise: a quarter of the default world's circumference represents an
+// ocean-basin gyre, as on Earth, but larger worlds get more gyres rather than
+// wider ones, so that currents are as strong and as varied everywhere. The
+// single-band spectrum and strength are gameplay tuning rather than a scaled
+// basin circulation model.
+const OCEAN_CURRENT_WAVELENGTH_M: f32 = 16_000.0;
 const OCEAN_CURRENT_OCTAVE_COUNT: usize = 3;
 const OCEAN_CURRENT_STREAMFUNCTION_SCALE_M2_S: f64 = 5_500.0;
 const OCEAN_CURRENT_PRESSURE_COUPLING: f64 = 0.006;
 // Current strength, pressure coupling, and evolution rate are provisional
 // gameplay values without hydrodynamic calibration; only the gyre wavelength
-// fraction carries the Earth-scale analogy.
+// carries the Earth-scale analogy.
 const OCEAN_CURRENT_EVOLUTION_SPEED_M_S: f32 = 0.012;
 const OCEAN_TIDAL_POTENTIAL_SCALE_M2_S: f64 = 2_400.0;
 // The tidal stream speeds up over the shelf as a long wave does on a slope, by
@@ -2712,7 +2714,7 @@ fn procedural_current_velocity_m_s(query: OceanQuery) -> Vector {
         query.match_seed,
         OCEAN_CURRENT_NOISE_FIELD,
         query.position_m,
-        (query.world_geometry.width_m() as f32) * OCEAN_CURRENT_WORLD_FRACTION as f32,
+        OCEAN_CURRENT_WAVELENGTH_M,
         query.current_time_coordinate,
         OCEAN_CURRENT_OCTAVE_COUNT,
         0.5,
@@ -4385,7 +4387,7 @@ pub fn vector_field_time_coordinates_interpolated(
             tick,
             tick_fraction,
             OCEAN_CURRENT_EVOLUTION_SPEED_M_S,
-            (world_geometry.width_m() as f32) * OCEAN_CURRENT_WORLD_FRACTION as f32,
+            OCEAN_CURRENT_WAVELENGTH_M,
         ),
     }
 }

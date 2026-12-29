@@ -169,40 +169,55 @@ fn currents_have_no_worldwide_prevailing_transport() {
     );
 }
 
+/// The energy of what a tide's cycle leaves of the currents along a parallel.
+fn residual_current_energy(world: WorldGeometry, y_m: f32) -> f32 {
+    let tide_ticks = 12 * 3_600 * TICKS_PER_SECOND;
+    let mut energy = 0.0;
+    for seed in 0..16 {
+        for x_index in 0..8 {
+            let x_m = world.width_m() as f32 * ((x_index as f32 + 0.5) / 8.0 - 0.5);
+            let mean = (0..8)
+                .map(|eighth| {
+                    procedural_world_environment(
+                        world,
+                        seed,
+                        TICK + eighth * tide_ticks / 8,
+                        Vector::new(x_m, y_m),
+                    )
+                    .ocean
+                    .current_velocity_m_s
+                })
+                .sum::<Vector>()
+                / 8.0;
+            energy += mean.length_squared();
+        }
+    }
+    energy
+}
+
 /// The gyres turn with the Coriolis force, so what a tide's cycle leaves of the
 /// current is weaker at the equator than in the subtropics.
 #[test]
 fn coriolis_suppresses_rotating_currents_at_the_equator() {
     let world = geometry();
-    let tide_ticks = 12 * 3_600 * TICKS_PER_SECOND;
-    let residual_energy = |y_m: f32| {
-        let mut energy = 0.0;
-        for seed in 0..16 {
-            for x_index in 0..8 {
-                let x_m = world.width_m() as f32 * ((x_index as f32 + 0.5) / 8.0 - 0.5);
-                let mean = (0..8)
-                    .map(|eighth| {
-                        procedural_world_environment(
-                            world,
-                            seed,
-                            TICK + eighth * tide_ticks / 8,
-                            Vector::new(x_m, y_m),
-                        )
-                        .ocean
-                        .current_velocity_m_s
-                    })
-                    .sum::<Vector>()
-                    / 8.0;
-                energy += mean.length_squared();
-            }
-        }
-        energy
-    };
-    let equatorial = residual_energy(0.0);
-    let subtropical = residual_energy(0.25 * world.height_m() as f32);
+    let equatorial = residual_current_energy(world, 0.0);
+    let subtropical = residual_current_energy(world, 0.25 * world.height_m() as f32);
     assert!(
         equatorial < subtropical,
         "equatorial energy {equatorial}, subtropical energy {subtropical}",
+    );
+}
+
+/// A larger world has more gyres, not weaker ones.
+#[test]
+fn gyres_are_as_strong_in_a_larger_world() {
+    let [default, large] = [64_000.0, 256_000.0].map(|side_m| {
+        let world = WorldGeometry::new(side_m, side_m).unwrap();
+        residual_current_energy(world, 0.25 * side_m as f32).sqrt()
+    });
+    assert!(
+        (0.7..1.4).contains(&(large / default)),
+        "{large} in the large world, {default} in the default one",
     );
 }
 
