@@ -285,6 +285,49 @@ fn srgb_channel_to_linear(channel: u8) -> f32 {
     }
 }
 
+/// On calm water under a clear, low Sun a sail's shadow reaches further than
+/// anything else of a boat: one 18 m outside the picture still darkens the water
+/// in it.
+#[test]
+fn a_boat_outside_the_picture_casts_its_shadow_into_it() {
+    let seconds = 183_600.0;
+    let boat_m = Vector::new(-62_830.0, -770.0);
+    assert_afloat(boat_m);
+    let conditions = world_celestial_conditions(WorldGeometry::default(), seconds, boat_m);
+    let sun = celestial_lighting(conditions).sun_direction;
+    let away = -Vector::new(sun[0], sun[1]).normalize();
+    let view = View {
+        camera_m: (boat_m + 24.0 * away).into(),
+        view_height_m: 6.0,
+        size: (256, 256),
+    };
+    let outside_m = (24.0 * away).abs().max_element() - view.view_height_m / 2.0;
+    assert!(outside_m > 18.0, "only {outside_m} m outside");
+    let broadside = away.perp();
+    let heading = broadside.y.atan2(broadside.x).to_degrees();
+    let boat = format!("{},{},{heading}", boat_m.x, boat_m.y);
+    let time = seconds.to_string();
+    let without = capture(&view, &["--world-time", &time], "outside-without");
+    let with = capture(
+        &view,
+        &["--world-time", &time, "--boat", &boat],
+        "outside-with",
+    );
+    let light = |pixel: &[u8]| {
+        pixel[..3]
+            .iter()
+            .map(|&value| u32::from(value))
+            .sum::<u32>()
+    };
+    let darkened = with
+        .chunks(4)
+        .zip(without.chunks(4))
+        .filter(|(with, without)| light(with) + 1 < light(without))
+        .count();
+    let share = darkened as f32 / (view.size.0 * view.size.1) as f32;
+    assert!(share > 0.05, "{share} of the picture darkened");
+}
+
 /// Over shallow water that shows its bed, a hull broadside to the Sun shades
 /// the bed where refracted light places it: on average over the drawn waves,
 /// the shadow its freeboard throws on the surface, moved the water's depth ×

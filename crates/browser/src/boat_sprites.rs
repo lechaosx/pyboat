@@ -5,7 +5,7 @@ pub(crate) mod brig_mesh;
 use std::{borrow::Cow, mem};
 
 use bytemuck::{Pod, Zeroable};
-use game::Waterplane;
+use game::{DINGHY_BOOM_ABOVE_SHEER_M, Waterplane};
 use rapier2d_f64::glamx::Vec2 as Vector;
 use simulation::WorldGeometry;
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
@@ -19,7 +19,9 @@ use crate::{
     BOAT_IMAGES, BoatScene, BoatSpriteVertex, ClothPose, FOUNDERING_SECONDS, Flotsam,
     boat_asset::drawn_hull_pose,
     cargo_mesh::{cargo_mesh, gap_mesh, hole_mesh, oar_mesh},
-    drawn_boat_pose, hull_sprite_mesh, sprite_mip_chain, tilted_by_deck, windsock_mesh_with_cloth,
+    drawn_boat_pose, hull_sprite_mesh,
+    lantern::LANTERN_REACH_M,
+    sprite_mip_chain, tilted_by_deck, windsock_mesh_with_cloth,
 };
 
 /// The scene pass's second target: the height above mean sea level of the
@@ -1380,6 +1382,30 @@ fn index_buffer(device: &wgpu::Device, quads: usize) -> wgpu::Buffer {
     })
 }
 
+/// Whether a boat `offset_m` from the view's middle, or its shadow or its lantern's
+/// light, can lie in the view.
+fn reaches_view(
+    offset_m: Vector,
+    highest_m: f32,
+    lights: [[f32; 3]; 2],
+    half_view_m: Vector,
+) -> bool {
+    // A lantern hangs up to a boat's length from its middle. This is also room for
+    // the hull, and for the shadow that refracted light carries on to a shallow bed.
+    const BESIDE_M: f32 = LANTERN_REACH_M + 4.0;
+    lights.iter().any(|&[x, y, z]| {
+        // Compromise: under a lower light, shadows longer than about 200 m go missing.
+        let shadow_m = if z > 0.0 {
+            -Vector::new(x, y) / z.max(0.03) * highest_m
+        } else {
+            Vector::ZERO
+        };
+        let end_m = offset_m + shadow_m;
+        let reach_m = half_view_m + Vector::splat(BESIDE_M);
+        offset_m.min(end_m).cmple(reach_m).all() && offset_m.max(end_m).cmpge(-reach_m).all()
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sprite_vertices(
     scenes: &[BoatScene],
@@ -1400,6 +1426,14 @@ pub(crate) fn sprite_vertices(
     // Authored deck details keep their local order; distinct coplanar boats
     // break depth ties by persistent identity.
     ordered.sort_by(|(a, _), (b, _)| a.id.cmp(&b.id));
+    let conditions = game::world_celestial_conditions(world_geometry, time_seconds, camera_m);
+    let orbit = game::celestial_orbit(conditions);
+    let (sun, moon) = game::celestial_directions_at_height(world_geometry, orbit, conditions, 0.0);
+    let half_view_m = 0.5
+        * Vector::new(
+            crate::view_width_m(output_size.0 as f32 / output_size.1 as f32, view_height_m),
+            view_height_m,
+        );
     for (boat_index, (scene, &cloth)) in ordered.into_iter().enumerate() {
         let state = if scene.wreck {
             1.0
@@ -1410,6 +1444,14 @@ pub(crate) fn sprite_vertices(
         };
         let stern_m = (scene.hull_m[7] + scene.hull_m[8]) * 0.5;
         let center_m = (scene.hull_m[0] + stern_m) * 0.5;
+        let mut center_offset_m = center_m - camera_m;
+        center_offset_m.x -= (center_offset_m.x / world_geometry.width_m() as f32).round()
+            * world_geometry.width_m() as f32;
+        // The sheer rides less than 1 m over the water around it.
+        let highest_m = 1.0 + DINGHY_BOOM_ABOVE_SHEER_M + scene.sail_luff_m;
+        if !reaches_view(center_offset_m, highest_m, [sun, moon], half_view_m) {
+            continue;
+        }
         let forward = scene.hull_m[0] - stern_m;
         let heading_rad = f64::from(forward.y.atan2(forward.x));
         let mut pose = drawn_boat_pose(
@@ -1439,9 +1481,6 @@ pub(crate) fn sprite_vertices(
         }
         let remaining = 1.0
             - ((foundered - FOUNDERING_FADE_START) / (1.0 - FOUNDERING_FADE_START)).clamp(0.0, 1.0);
-        let mut center_offset_m = center_m - camera_m;
-        center_offset_m.x -= (center_offset_m.x / world_geometry.width_m() as f32).round()
-            * world_geometry.width_m() as f32;
         // Along a ray through sea-level offset q, the tilted sheer
         // intersects at h. Its h/(1 - h/H) is affine in q, so the shader
         // can recover the same mask even when the relief sits below it.
