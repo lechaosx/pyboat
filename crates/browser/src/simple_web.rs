@@ -39,7 +39,7 @@ impl SimpleRenderer {
             terminal_error,
         } = open_canvas(&canvas, pixel_ratio(graphics), false).await?;
         let picture = SimplePicture::new(&device, config.format);
-        pipelines_built().await?;
+        pipelines_built(false).await?;
         Ok(Self {
             _page_gpu_session: page_gpu_session,
             canvas,

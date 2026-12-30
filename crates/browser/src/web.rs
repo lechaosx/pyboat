@@ -106,15 +106,23 @@ extern "C" {
 //
 // Every build under way holds memory in the browser's graphics process, and a
 // phone may close the page for it, so phones build one at a time.
+//
+// They build the realistic picture's in the reverse order of the last complete
+// visit. On Android Chromium keeps 2 MB of built shaders
+// (gpu/config/gpu_preferences.cc), less than that picture stores, and those used
+// last stay. In the same order each would be gone before its turn came again. The
+// last one may come first, so nothing builds until the page has created them all.
 #[wasm_bindgen(inline_js = "
 const built = new WeakMap();
 const building = [];
+let inTurn = false;
 export function buildPipelinesAsynchronously(oneAtATime) {
+    inTurn = oneAtATime;
     for (const kind of ['Render', 'Compute']) {
         GPUDevice.prototype[`create${kind}Pipeline`] = function (descriptor) {
             const standIn = {};
             const build = () => this[`create${kind}PipelineAsync`](descriptor).then(pipeline => { built.set(standIn, pipeline); });
-            building.push(oneAtATime && building.length ? building.at(-1).then(build) : build());
+            building.push(inTurn ? build : build());
             return standIn;
         };
         const encoder = globalThis[`GPU${kind}PassEncoder`].prototype;
@@ -123,7 +131,16 @@ export function buildPipelinesAsynchronously(oneAtATime) {
     }
 }
 export const nextTask = () => new Promise(done => setTimeout(done));
-export async function pipelinesBuilt() { await Promise.all(building.splice(0)); }
+export async function pipelinesBuilt(overflowsStore) {
+    const builds = building.splice(0);
+    if (!inTurn) return void await Promise.all(builds);
+    const key = 'shaders-turned';
+    let turned = false;
+    if (overflowsStore) try { turned = localStorage.getItem(key) === 'false'; } catch { /* Then the order stays. */ }
+    if (turned) builds.reverse();
+    for (const build of builds) await build();
+    if (overflowsStore) try { localStorage.setItem(key, turned); } catch { /* As above. */ }
+}
 ")]
 extern "C" {
     #[wasm_bindgen(js_name = buildPipelinesAsynchronously)]
@@ -131,8 +148,9 @@ extern "C" {
     /// Leaves the page's thread to whatever waits for it.
     #[wasm_bindgen(js_name = nextTask)]
     async fn next_task();
+    /// `overflows_store` for more programs than a phone's browser keeps.
     #[wasm_bindgen(js_name = pipelinesBuilt, catch)]
-    async fn pipelines_built() -> Result<JsValue, JsValue>;
+    async fn pipelines_built(overflows_store: bool) -> Result<JsValue, JsValue>;
 }
 
 #[wasm_bindgen]
@@ -2233,7 +2251,15 @@ impl Renderer {
             memory_bytes = halved_bake_memory(memory_bytes)
                 .ok_or_else(|| JsValue::from_str("not enough memory for the stored ground"))?;
         };
-        let pipeline = scene_pipeline(&device, &scene_layout);
+        // The two dearest programs come first and last, so that a phone finds one of
+        // them in the browser's store at every visit, see `pipelinesBuilt`.
+        let baked_surface_pass = BakedSurfacePass::new(
+            &device,
+            baked_surface_textures,
+            BAKED_SURFACE_SHADER,
+            &[],
+            &empty_bind_group_layout,
+        );
         let surface_height = (
             (1, 1),
             surface_height_texture(&device, (1, 1)).create_view(&Default::default()),
@@ -2261,13 +2287,6 @@ impl Renderer {
             &empty_bind_group_layout,
         );
         let terrain_cache_pass = TerrainCachePass::new(&device, &bind_group_layout);
-        let baked_surface_pass = BakedSurfacePass::new(
-            &device,
-            baked_surface_textures,
-            BAKED_SURFACE_SHADER,
-            &[],
-            &empty_bind_group_layout,
-        );
         let baked_surface_input = baked_surface_pass.input_bind_group(
             &device,
             &uniform_buffer,
@@ -2289,8 +2308,9 @@ impl Renderer {
             graphics.quality.detail().caustics,
         );
         let vision = crate::VisionPass::new(&device, config.format);
-        // Pictures decode on this thread, so they come after what the browser can
-        // build meanwhile, whose commands it may keep until this thread is idle.
+        // Pictures decode on this thread, so they come after what a computer's
+        // browser can build meanwhile, whose commands it may keep until this thread
+        // is idle. Phones build nothing before `pipelinesBuilt`.
         next_task().await;
         let boat_sprites =
             BoatSprites::new(&device, &queue, &scene_layout, crate::VISION_COLOR_FORMAT)
@@ -2327,7 +2347,8 @@ impl Renderer {
         });
         let vision_state = vision.state_bind_group(&device, &uniform_buffer, &adapting_field.view);
         let clouds = crate::CloudLayerPass::new(&device, &bind_group_layout, &scene_layout, false);
-        pipelines_built().await?;
+        let pipeline = scene_pipeline(&device, &scene_layout);
+        pipelines_built(true).await?;
 
         Ok(Self {
             _page_gpu_session: page_gpu_session,

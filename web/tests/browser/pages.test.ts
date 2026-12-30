@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
-import { chromium, type Page } from "playwright-core";
+import { chromium, type Browser, type Page } from "playwright-core";
 import { preview, type PreviewServer } from "vite";
 
 // Building the shaders in software takes minutes on a busy machine. Only a page
@@ -23,9 +23,9 @@ after(() => site?.close());
 const shorten = (text: string): string =>
   text.split("\n").map((line) => line.slice(0, 300)).join("\n");
 
-async function openPage(path: string, ready: (page: Page) => Promise<void>, { datagrams = true, olderPhone = false, phone = false, outOfMemory = false } = {}): Promise<void> {
+function launch(adapter = "swiftshader"): Promise<Browser> {
   const executablePath = process.env["CHROMIUM"];
-  const browser = await chromium.launch({
+  return chromium.launch({
     ...(executablePath ? { executablePath } : { channel: "chromium" }),
     args: [
       "--enable-unsafe-webgpu",
@@ -33,12 +33,16 @@ async function openPage(path: string, ready: (page: Page) => Promise<void>, { da
       "--enable-features=Vulkan",
       "--use-vulkan=swiftshader",
       "--use-angle=swiftshader",
-      `--use-webgpu-adapter=${olderPhone ? "opengles" : "swiftshader"}`,
+      `--use-webgpu-adapter=${adapter}`,
       // The published build has the real server's address compiled in. This
       // leads it, and anything else a page asks for, to this machine.
       "--host-resolver-rules=MAP * 127.0.0.1",
     ],
   });
+}
+
+async function openPage(path: string, ready: (page: Page) => Promise<void>, { datagrams = true, olderPhone = false, phone = false, outOfMemory = false } = {}): Promise<void> {
+  const browser = await launch(olderPhone ? "opengles" : "swiftshader");
   try {
     // Small, because software takes seconds to draw a large frame.
     const page = await browser.newPage({ viewport: { width: 320, height: 180 }, hasTouch: phone, isMobile: phone });
@@ -249,6 +253,40 @@ describe("the built pages", { concurrency: true }, () => {
       },
       device,
     );
+  });
+
+  test("a phone builds the realistic picture's programs one by one, and starts each time with those it built last", async (t) => {
+    const browser = await launch();
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 320, height: 180 }, hasTouch: true, isMobile: true });
+    page.setDefaultTimeout(READY_TIMEOUT_MS);
+    // Nothing is really built, which would take minutes, so the page can start but not draw.
+    await page.addInitScript(() => {
+      window.programs = [];
+      let building = false;
+      const stand = <D extends GPUObjectDescriptorBase, P>(create: (descriptor: D) => Promise<P>) => async function (this: GPUDevice, descriptor: D): Promise<P> {
+        // The page's own speed test has no label.
+        if (!descriptor.label) return create.call(this, descriptor);
+        window.programs.push(building ? "two at once" : descriptor.label);
+        building = true;
+        await new Promise((built) => setTimeout(built));
+        building = false;
+        return {} as P;
+      };
+      GPUDevice.prototype.createRenderPipelineAsync = stand(GPUDevice.prototype.createRenderPipelineAsync);
+      GPUDevice.prototype.createComputePipelineAsync = stand(GPUDevice.prototype.createComputePipelineAsync);
+    });
+    const visit = async (query: string): Promise<string[]> => {
+      await page.goto(new URL(`/?picture=${query}`, site.resolvedUrls!.local[0]).href);
+      await page.locator("#graphics-controls:enabled").waitFor({ state: "attached" });
+      return page.evaluate(() => window.programs);
+    };
+    const order = await visit("realistic");
+    assert.ok(order.length > 10 && !order.includes("two at once"), order.join());
+    assert.deepEqual(await visit("realistic"), order.toReversed());
+    // The simple picture's few programs don't count.
+    assert.ok((await visit("simple")).length < 10);
+    assert.deepEqual(await visit("realistic"), order);
   });
 
   test("a typed name survives the reload to a newer version", () =>
