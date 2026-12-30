@@ -41,8 +41,8 @@ pub use open_water::{
 };
 #[cfg(target_arch = "wasm32")]
 use open_water::{work_ahead_of_boat, work_ahead_of_flight, work_ahead_of_take_off};
-mod salvage;
-pub use salvage::{Flotsam, SalvageRun};
+mod prize;
+pub use prize::{Flotsam, PrizeRun};
 #[cfg(any(target_arch = "wasm32", feature = "playground"))]
 mod scud;
 #[cfg(feature = "playground")]
@@ -52,8 +52,6 @@ pub use storm::{LightningEvent, StormField, lightning_sources};
 #[cfg(any(target_arch = "wasm32", test))]
 mod sound;
 mod terrain_cache;
-#[cfg(any(target_arch = "wasm32", feature = "playground"))]
-mod trader_mesh;
 pub use baked_surface::{
     BAKED_SURFACE_COLOR_LAYERS, BAKED_SURFACE_LEVELS, BakedSurface, BakedSurfaceFrame,
     BakedSurfaceResize, BakedSurfaceSizes, baked_surface_sizes,
@@ -82,9 +80,9 @@ pub use terrain_cache::{TerrainCache, TerrainCacheFrame};
 use game::{
     CloudFieldTimeCoordinates, NoiseTime, OCEAN_WAVE_BAND_COUNT, OCEAN_WAVE_DIRECTIONS,
     OceanWaveForcing, OceanWaveMode, SeaComponents, WorldEnvironment,
-    cloud_field_time_coordinates_interpolated, dinghy_parameters, procedural_match_environment,
-    procedural_world_environment, procedural_world_environment_interpolated, sailor_targets,
-    salvage::Goods,
+    cloud_field_time_coordinates_interpolated, dinghy_parameters, prize::Goods,
+    procedural_match_environment, procedural_world_environment,
+    procedural_world_environment_interpolated, sailor_targets,
 };
 use protocol::{BoatSnapshot, ClientMessage, ServerMessage};
 use rapier2d_f64::glamx::Vec2 as Vector;
@@ -175,7 +173,7 @@ mod web;
 
 pub const DEFAULT_VIEW_HEIGHT_M: f32 = 15.0;
 /// How long a foundering wreck takes to go under, mast and all.
-pub const FOUNDERING_SECONDS: f64 = 6.0;
+pub const FOUNDERING_SECONDS: f64 = game::prize::FOUNDERING_SECONDS;
 /// The time in which a foundering wreck loses all but 1/e of its way.
 /// Compromise: an estimate that stands in for the water it takes on and drags
 /// along. Below a wave's period, it keeps the wreck from gliding on with the
@@ -601,13 +599,11 @@ pub struct BoatScene {
     pub heel: f32,
     /// How full of water it is, up to 1.
     pub flooded: f32,
-    /// Whether it is the salvage run's trader.
-    pub trader: bool,
+    /// Where its side is stove in, forward and to port, and how badly, up to 1.
+    pub hole: Option<(Vector, f32)>,
     /// How far its oars are through a stroke, up to 1, while they pull.
     pub stroke: Option<f32>,
     pub hold: Vec<Goods>,
-    /// How far the last piece of the hold has slid, forward and to port.
-    pub slid_m: Vector,
     /// A piece on its way aboard: where it came alongside, forward and to port,
     /// and the share of the way.
     pub lift: Option<(Goods, Vector, f32)>,
@@ -1502,10 +1498,9 @@ pub fn boat_scene(parameters: BoatParameters, motion: BoatMotion) -> BoatScene {
         heel: 0.0,
         flooded: 0.0,
         hold: Vec::new(),
-        slid_m: Vector::ZERO,
         lift: None,
         hooked_m: None,
-        trader: false,
+        hole: None,
         stroke: None,
     }
 }

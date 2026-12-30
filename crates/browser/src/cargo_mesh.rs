@@ -1,15 +1,14 @@
-//! Crates and barrels, afloat and stowed, and oars, in the boats' own timber.
+//! Crates and barrels, afloat and stowed, oars and broken planks, in the boats' own
+//! timber.
 
-use game::salvage::Goods;
+use game::prize::Goods;
 use rapier2d_f64::glamx::{Vec2 as Vector, Vec3};
 
 use crate::BoatSpriteVertex;
 
-/// The smooth middle of the rigging image's spar, its dark timber edge, and its
-/// sailcloth between two seams.
+/// The smooth middle of the rigging image's spar and its dark timber edge.
 pub(crate) const OAK: [f32; 4] = [150.0, 852.0, 500.0, 876.0];
 pub(crate) const DARK: [f32; 4] = [291.0, 585.0, 305.0, 594.0];
-pub(crate) const CANVAS: [f32; 4] = [205.0, 1040.0, 315.0, 1340.0];
 /// How far above the water line spray and swash keep the wood wet.
 const WET_ABOVE_WATER_M: f32 = 0.07;
 /// Wet wood reflects about half as much light as dry wood.
@@ -31,6 +30,22 @@ pub(crate) fn cargo_mesh(goods: Goods, wet_m: f32, roll_rad: f32) -> Vec<BoatSpr
     mesh.vertices
 }
 
+/// The dark gap between a stowed piece and what lies around it. Compromise: no
+/// light is shaded inside a boat, so this stands in for the shade there.
+pub(crate) fn gap_mesh(goods: Goods) -> Vec<BoatSpriteVertex> {
+    const GAP_M: f32 = 0.1;
+    let [length_m, width_m, _] = goods.size_m().map(|size_m| size_m as f32);
+    let half = Vector::new(length_m, width_m) / 2.0 + GAP_M;
+    let mut mesh = Mesh::dry();
+    mesh.face(
+        [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+            .map(|(x, y)| Vec3::new(x * half.x, y * half.y, 0.01)),
+        DARK,
+        0.2,
+    );
+    mesh.vertices
+}
+
 /// An oar along x from its rowlock at the origin, blade outboard.
 pub(crate) fn oar_mesh() -> Vec<BoatSpriteVertex> {
     let mut mesh = Mesh::dry();
@@ -40,6 +55,49 @@ pub(crate) fn oar_mesh() -> Vec<BoatSpriteVertex> {
         Vec3::new(1.95, 0.07, 0.03),
         1.15,
     );
+    mesh.vertices
+}
+
+/// A bite out of the rail with planks splintered inwards. The rail runs along x and
+/// inboard is y.
+pub(crate) fn hole_mesh(damage: f32) -> Vec<BoatSpriteVertex> {
+    /// Just over the rail and the deck beside it.
+    const HEIGHT_M: f32 = 0.03;
+    const OUTBOARD_M: f32 = -0.06;
+    const DEPTHS: [f32; 7] = [0.03, 0.55, 0.4, 1.0, 0.7, 0.85, 0.05];
+    let half_m = 0.25 + 0.4 * damage;
+    let deep_m = 0.2 + 0.25 * damage;
+    let step_m = 2.0 * half_m / (DEPTHS.len() - 1) as f32;
+    let edge = |index: usize, share: f32| {
+        Vec3::new(
+            step_m * index as f32 - half_m,
+            share * deep_m * DEPTHS[index],
+            HEIGHT_M,
+        )
+    };
+    let outboard = |index: usize| Vec3::new(edge(index, 0.0).x, OUTBOARD_M, HEIGHT_M);
+    let mut mesh = Mesh::dry();
+    for index in 1..DEPTHS.len() {
+        mesh.face(
+            [
+                outboard(index - 1),
+                outboard(index),
+                edge(index, 1.0),
+                edge(index - 1, 1.0),
+            ],
+            DARK,
+            0.15,
+        );
+        // Fresh wood shows where the planks broke.
+        let (root, tip) = (edge(index, 1.15), edge(index, 0.25));
+        let half_width = Vec3::new(0.02, 0.0, 0.0);
+        let up = Vec3::new(0.05, 0.0, 0.02);
+        mesh.face(
+            [root - half_width, root + half_width, tip + up, tip + up],
+            OAK,
+            1.7,
+        );
+    }
     mesh.vertices
 }
 
@@ -151,14 +209,14 @@ impl Mesh {
             self.board(
                 Vec3::new(-half.x, y, 0.0),
                 Vec3::new(half.x, y + pitch_m - GAP_M, lid_m),
-                [0.95, 0.82, 1.0, 0.88][board],
+                [1.3, 1.15, 1.4, 1.2][board],
             );
         }
         for x in [-half.x, half.x - 0.09] {
             self.board(
                 Vec3::new(x, -half.y - 0.01, 0.0),
                 Vec3::new(x + 0.09, half.y + 0.01, height_m),
-                1.05,
+                0.7,
             );
         }
     }

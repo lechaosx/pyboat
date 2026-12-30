@@ -1,11 +1,15 @@
-use game::{SeaComponents, salvage};
-use rapier2d_f64::glamx::Vec2 as Vector;
-use simulation::{BoatMotion, DT_SECONDS};
+use game::{SeaComponents, prize};
+use rapier2d_f64::{glamx::Vec2 as Vector, prelude::Vector as PhysicsVector};
+use simulation::{BoatMotion, DT_SECONDS, MotionIntent};
 
 use crate::{BoatScene, Windsock, boat_scene_at, player_motion_intent};
 
 /// How far the simulation catches up after a frame that took long.
 const MAXIMUM_CATCH_UP_SECONDS: f64 = 0.25;
+
+/// How many of a run's first frames simulate one step at most. They build what the run
+/// needs, and catching up on that time made the next frame long as well.
+const FIRST_FRAMES: u32 = 3;
 
 /// How high a piece flies that is thrown overboard.
 const THROW_HEIGHT_M: f32 = 0.7;
@@ -15,7 +19,7 @@ const STROKES_PER_SECOND: f64 = 0.6;
 /// A piece of cargo to draw on the water.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Flotsam {
-    pub goods: salvage::Goods,
+    pub goods: prize::Goods,
     pub position_m: Vector,
     pub heading_rad: f32,
     pub sea: SeaComponents,
@@ -28,40 +32,57 @@ pub struct Flotsam {
     pub aloft_m: f32,
 }
 
-/// A salvage run that this page simulates by itself.
-pub struct SalvageRun {
-    run: salvage::Run,
-    orders: salvage::Orders,
+/// A Prize Run that this page simulates by itself.
+pub struct PrizeRun {
+    run: prize::Run,
+    intent: MotionIntent,
     unsimulated_seconds: f64,
+    first_frames: u32,
     /// The latest rams, for the sound.
     impacts: Vec<protocol::HullImpact>,
     next_impact_id: u64,
 }
 
-impl SalvageRun {
-    /// Lets the player join a run that has been run ahead.
-    pub fn new(mut run: salvage::Run, luck: u64) -> Self {
-        run.join(luck);
+impl PrizeRun {
+    pub fn new(start: prize::Start) -> Self {
         Self {
-            run,
-            orders: salvage::Orders::default(),
+            run: prize::Run::new(start, prize::CAPTAINS),
+            intent: MotionIntent::default(),
             unsimulated_seconds: 0.0,
+            first_frames: FIRST_FRAMES,
             impacts: Vec::new(),
             next_impact_id: 1,
         }
     }
 
-    pub fn run(&self) -> &salvage::Run {
+    pub fn run(&self) -> &prize::Run {
         &self.run
     }
 
-    pub fn finish(&mut self) {
-        self.run.finish();
+    pub fn go_home(&mut self) {
+        self.run.go_home();
     }
 
-    /// The player's boat.
-    pub fn player(&self) -> usize {
-        self.run.player().unwrap_or_default()
+    /// How many kilos of cargo are aboard, or were when the run ended; the shares of a
+    /// sound boat's hold that cargo takes, that blows have taken, and that water fills
+    /// of these; and, as 1 or 0, whether nothing more fits, the boat sits on the
+    /// ground, is too heavy to push off and has gone down, and the crew rows.
+    pub fn state(&self) -> Vec<f64> {
+        let flag = |set: bool| f64::from(u8::from(set));
+        let boat = self.run.player().map(|player| &self.run.boats()[player]);
+        let end = self.run.end();
+        let cargo_kg = end.map_or(boat.map_or(0.0, prize::Boat::cargo_kg), |end| end.cargo_kg);
+        vec![
+            cargo_kg,
+            cargo_kg / prize::HOLD_KG,
+            boat.map_or(0.0, |boat| boat.lost_kg / prize::HOLD_KG),
+            boat.map_or(0.0, |boat| boat.water_kg / prize::HOLD_KG),
+            flag(boat.is_some_and(prize::Boat::full)),
+            flag(self.run.aground()),
+            flag(self.run.too_heavy()),
+            flag(end.is_some_and(|end| end.sunk)),
+            flag(boat.is_some_and(|boat| boat.rowing)),
+        ]
     }
 
     pub fn set_player_input(
@@ -71,25 +92,25 @@ impl SalvageRun {
         world_x: f32,
         world_y: f32,
     ) {
-        self.orders.intent = player_motion_intent(
-            Some(self.motion(self.player()).angle_rad),
-            keyboard_forward,
-            keyboard_turn,
-            world_x,
-            world_y,
-        );
-    }
-
-    pub fn set_actions(&mut self, oars: bool, throw: bool) {
-        self.orders.oars = oars;
-        self.orders.throw = throw;
+        let angle_rad = self
+            .run
+            .player()
+            .map(|player| self.motion(player).angle_rad);
+        self.intent =
+            player_motion_intent(angle_rad, keyboard_forward, keyboard_turn, world_x, world_y);
     }
 
     pub fn advance(&mut self, elapsed_seconds: f64) {
-        self.unsimulated_seconds += elapsed_seconds.clamp(0.0, MAXIMUM_CATCH_UP_SECONDS);
+        let most_seconds = if self.first_frames > 0 {
+            self.first_frames -= 1;
+            DT_SECONDS
+        } else {
+            MAXIMUM_CATCH_UP_SECONDS
+        };
+        self.unsimulated_seconds += elapsed_seconds.clamp(0.0, most_seconds);
         while self.unsimulated_seconds >= DT_SECONDS {
             self.unsimulated_seconds -= DT_SECONDS;
-            self.run.step(self.orders);
+            self.run.step(self.intent);
             let tick = self.run.tick();
             // The sound looks less often than the simulation steps.
             self.impacts
@@ -113,12 +134,22 @@ impl SalvageRun {
         )
     }
 
+    /// Above the player's boat, and over the place where the run ended after that.
     pub fn camera_m(&self) -> Vector {
-        self.motion(self.player()).position_m.as_vec2()
+        self.listener_m().as_vec2()
+    }
+
+    fn listener_m(&self) -> PhysicsVector {
+        match self.run.player() {
+            Some(player) if self.run.end().is_none() => self.motion(player).position_m,
+            _ => self.run.middle_m(),
+        }
     }
 
     pub fn rudder_angle_rad(&self) -> f64 {
-        self.motion(self.player()).rudder_angle_rad
+        self.run
+            .player()
+            .map_or(0.0, |player| self.motion(player).rudder_angle_rad)
     }
 
     pub fn scenes_at(&self, camera_m: Vector) -> Vec<BoatScene> {
@@ -130,14 +161,14 @@ impl SalvageRun {
             .map(|(index, boat)| {
                 let mut scene = boat_scene_at(
                     self.run.world(),
-                    salvage::MATCH_SEED,
+                    prize::MATCH_SEED,
                     self.run.tick(),
                     camera_m.as_dvec2(),
                     self.run.parameters(index),
                     self.motion(index),
                 );
                 scene.id = Some(boat.id.to_string());
-                scene.is_local = index == self.player();
+                scene.is_local = boat.crew == prize::Crew::Player;
                 if scene.is_local {
                     scene.windsock = Some(Windsock {
                         anchor_m: scene.hull_m[0],
@@ -146,21 +177,23 @@ impl SalvageRun {
                 }
                 scene.sinkage_m =
                     simulation::sinkage_m(game::dinghy_parameters(), boat.load_kg()) as f32;
-                scene.heel = boat.heel as f32;
-                scene.flooded = (boat.water_kg / salvage::BUOYANCY_KG).min(1.0) as f32;
-                scene.trader = boat.crew == salvage::Crew::Trader;
-                if boat.rowing && !boat.pushing {
+                scene.heel = heel(boat, self.motion(index));
+                scene.flooded = (boat.water_kg / prize::HOLD_KG) as f32;
+                scene.hole = (boat.lost_kg > 0.0).then(|| {
+                    let lost = (boat.lost_kg / prize::HOLD_KG).min(1.0);
+                    (boat.struck_m.as_vec2(), lost as f32)
+                });
+                if boat.rowing {
                     let seconds = self.run.tick() as f64 * DT_SECONDS + self.unsimulated_seconds;
                     scene.stroke = Some((seconds * STROKES_PER_SECOND).fract() as f32);
                 }
-                scene.hold = boat.hold.iter().map(|piece| piece.goods).collect();
-                scene.slid_m = boat.slid_m.as_vec2();
+                scene.hold = boat.hold.clone();
                 scene.lift = boat.lift.map(|lift| {
                     let ticks = (self.run.tick() - lift.since) as f32;
                     (
                         lift.cargo.goods,
                         lift.from_m.as_vec2(),
-                        ticks / salvage::LIFT_TICKS as f32,
+                        ticks / prize::LIFT_TICKS as f32,
                     )
                 });
                 scene.hooked_m = self
@@ -183,7 +216,7 @@ impl SalvageRun {
             .iter()
             .map(|cargo| {
                 let flight_ticks = cargo.lands_at.saturating_sub(self.run.tick()) as f32;
-                let flight = flight_ticks / salvage::THROW_TICKS as f32;
+                let flight = flight_ticks / prize::THROW_TICKS as f32;
                 let position_m = self.run.cargo_position_m(cargo, tick_fraction);
                 Flotsam {
                     goods: cargo.goods,
@@ -208,13 +241,13 @@ impl SalvageRun {
         playback_epoch: u32,
     ) -> Vec<f32> {
         let (tick, fraction) = self.render_clock();
-        let listener_m = self.motion(self.player()).position_m;
+        let listener_m = self.listener_m();
         let mut boats: Vec<_> = self
             .run
             .boats()
             .iter()
             .enumerate()
-            .filter(|(_, boat)| boat.sunk_for(tick).is_none() && boat.crew != salvage::Crew::Trader)
+            .filter(|(_, boat)| boat.sunk_for(tick).is_none())
             // An id of 0 would mean no boat.
             .map(|(index, boat)| (boat.id as u32 + 1, self.motion(index)))
             .collect();
@@ -226,7 +259,7 @@ impl SalvageRun {
         });
         sampler.sample(
             self.run.world(),
-            salvage::MATCH_SEED,
+            prize::MATCH_SEED,
             tick,
             fraction,
             now_seconds,
@@ -235,7 +268,7 @@ impl SalvageRun {
             listener_m,
             &boats,
             &self.impacts,
-            Some("salvage run"),
+            Some("Prize Run"),
         )
     }
 
@@ -249,4 +282,16 @@ impl SalvageRun {
         motion.rudder_angle_rad += motion.rudder_angular_velocity_rad_s * seconds;
         motion
     }
+}
+
+/// The tangent of the angle by which the wind in its sail leans a boat, to port. Only
+/// drawn. Compromise: it follows the sail's force at once, and cargo and water don't
+/// change it.
+fn heel(boat: &prize::Boat, motion: BoatMotion) -> f32 {
+    /// About as far as a crew lets a dinghy lean, and the force of a wind of 12 m/s
+    /// across the boat.
+    const FURTHEST: f64 = 0.45;
+    const STRONG_N: f64 = 1_000.0;
+    let port = PhysicsVector::from_angle(motion.angle_rad).perp();
+    (FURTHEST * (boat.sail_n.dot(port) / STRONG_N).tanh()) as f32
 }

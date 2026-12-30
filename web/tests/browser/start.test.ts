@@ -359,16 +359,16 @@ test("a stick too worn to rest in its dead zone still steers", async (t) => {
   assert.ok(await page.evaluate(() => window.steered.some((input) => input.some(Boolean))));
 });
 
-test("a gamepad starts a salvage run and another one after it", async (t) => {
+test("a gamepad starts a Prize Run and another one after it", async (t) => {
   const page = await openPage(t);
   await startEngine(page);
   await answer(page, "ready");
-  await pressUntilOn(page, "salvage");
+  await pressUntilOn(page, "prize");
   await press(page, "A");
-  assert.deepEqual(await calls(page), ["salvage"]);
-  await answer(page, "salvaged");
+  assert.deepEqual(await calls(page), ["prize"]);
+  await answer(page, "ended");
   await press(page, "A");
-  assert.deepEqual(await calls(page), ["salvage"]);
+  assert.deepEqual(await calls(page), ["prize"]);
 });
 
 test("a gamepad suggests other names but keeps a typed one", async (t) => {
@@ -776,51 +776,30 @@ test("the page changes nothing while no new frame is drawn", async (t) => {
   assert.equal(changes, 0);
 });
 
-test("a salvage run needs no server, tells its result and starts again only when asked", async (t) => {
+test("a Prize Run needs no server, tells its result and starts again only when asked", async (t) => {
   const page = await openPage(t);
   await startEngine(page);
   await answer(page, "unreachable");
-  await page.getByRole("button", { name: "Salvage run" }).click();
-  assert.deepEqual(await calls(page), ["salvage"]);
-  await answer(page, "salvaging");
+  await page.getByRole("button", { name: "Prize run" }).click();
+  assert.deepEqual(await calls(page), ["prize"]);
+  await answer(page, "running");
   await page.getByRole("button", { name: "Menu" }).click();
   await page.getByRole("button", { name: "Keep sailing" }).click();
-  assert.doesNotMatch(await page.locator("#run").innerText(), /full/);
-  await page.evaluate(() => { window.engine.run = [360, 0, 0.9, 0, 1, 0, 1, 80, 0, 40]; });
-  await page.locator("#run").getByText("Hold full").waitFor();
-  const troubled = async (trouble: Record<string, number>, shown: string): Promise<void> => {
-    await page.evaluate(({ water = 0, aground = 0, leaks = 0, rising = 0, unattended = 0, pushing = 0, ashore = 0, heavy = 0, mended = 0, damaged = 0 }) => {
-      window.engine.run = [360, 0, 0.9, water, 1, 0, 1, 80, 0, 40, aground, leaks, rising, unattended, pushing, ashore, heavy, mended, damaged];
-    }, trouble);
-    await page.locator("#run").getByText(shown).waitFor();
-  };
-  const wet = { water: 0.1 };
-  await troubled({ ...wet, rising: 1 }, "Taking on water");
-  await troubled({ ...wet, rising: 1, unattended: 1 }, "Nobody bailing");
-  await troubled({ ...wet, leaks: 1, rising: 1, unattended: 1 }, "Holed, nobody bailing");
-  await troubled({ ...wet, leaks: 1, rising: 1 }, "Holed, filling");
-  await troubled(wet, "Crew bailing");
-  await troubled({ pushing: 1 }, "Crew pushing");
-  assert.equal(await page.locator("#row span").innerText(), "Push off");
-  await troubled({ aground: 1, pushing: 1, ashore: 1 }, "Pushing ashore");
-  await troubled({ aground: 1, pushing: 1, heavy: 1 }, "Too heavy to push");
-  await troubled({ aground: 1 }, "Aground");
-  await troubled({ ...wet, mended: 1, damaged: 1 }, "Being mended");
-  await troubled({ ...wet, mended: 1 }, "Hull mended");
 
   await page.getByRole("button", { name: "Menu" }).click();
-  await page.getByRole("button", { name: "Finish the run" }).click();
-  assert.deepEqual(await calls(page), ["finish"]);
-  await page.evaluate(() => { window.engine.run = [60, 240, 0.6, 0, 0, 0, 1, 80, 0, 40]; });
-  await answer(page, "salvaged");
-  assert.match(await page.locator("#status").innerText(), /earned 240 coins.* another 60 /);
+  await page.locator("#welcome").getByRole("button", { name: "Go home" }).click();
+  assert.deepEqual(await calls(page), ["home"]);
+  await page.evaluate(() => { window.engine.run = [240, 0.6, 0, 0, 0, 0, 0, 0, 0]; });
+  await answer(page, "ended");
+  await page.getByRole("heading", { name: "Home with 240 kg" }).waitFor();
   assert.deepEqual(await calls(page), []);
   await page.getByRole("button", { name: "Sail again" }).click();
-  assert.deepEqual(await calls(page), ["salvage"]);
+  assert.deepEqual(await calls(page), ["prize"]);
 
-  await page.evaluate(() => { window.engine.run = [0, 0, 0, 1, 0, 1, 1, 80, 0, 40]; });
-  await answer(page, "salvaged");
+  await page.evaluate(() => { window.engine.run = [60, 0.15, 1, 0.4, 0, 0, 0, 1, 0]; });
+  await answer(page, "ended");
   await page.getByRole("heading", { name: "Your boat went down" }).waitFor();
+  assert.match(await page.locator("#status").innerText(), /adrift/);
   await page.getByRole("button", { name: "Leave the run" }).click();
   assert.deepEqual(await calls(page), ["reconnect"]);
   await answer(page, "ready");
@@ -828,93 +807,36 @@ test("a salvage run needs no server, tells its result and starts again only when
   assert.equal((await calls(page)).length, 1);
 });
 
-test("a run offers its end at sea when the boat is aground", async (t) => {
+test("a run shows what fills the hold, and the way home with what it brings at any moment", async (t) => {
   const page = await openPage(t);
   await startEngine(page);
   await answer(page, "ready");
-  await page.getByRole("button", { name: "Salvage run" }).click();
-  await answer(page, "salvaging");
-  const finish = page.getByRole("button", { name: "Finish the run" });
-  assert.equal(await finish.isVisible(), false);
+  await page.getByRole("button", { name: "Prize run" }).click();
+  await answer(page, "running");
   await calls(page);
-  await page.evaluate(() => { window.engine.run = [0, 0, 0, 0, 0, 0, 1, 80, 0, 40, 1]; });
-  await finish.click();
-  assert.deepEqual(await calls(page), ["finish"]);
-  await page.getByRole("button", { name: "Menu" }).click();
-  assert.equal(await finish.count(), 1);
-  await page.getByRole("button", { name: "Keep sailing" }).click();
-  await page.evaluate(() => { window.engine.run = [0, 0, 0, 0, 0, 0, 1, 80, 0, 40, 0]; });
-  await finish.waitFor({ state: "hidden" });
-
-  await page.evaluate(() => { window.engine.run = [0, 0, 0, 0, 0, 0, 1, 80, 0, 40, 1]; });
-  await page.locator("#run").getByText("Aground").waitFor();
-  assert.equal(await page.locator("#row span").innerText(), "Push off");
-  await press(page, "Y");
-  assert.deepEqual(await calls(page), ["finish"]);
-});
-
-test("in a salvage run keys, buttons and a gamepad row and throw cargo out while they are held", async (t) => {
-  const page = await openPage(t);
-  await startEngine(page);
-  await answer(page, "ready");
-  await page.getByRole("button", { name: "Salvage run" }).click();
-  await answer(page, "salvaging");
-  const does = async (oars: boolean, throws: boolean): Promise<void> => {
-    await page.waitForFunction(wanted => String(window.engine.actions) === wanted, String([oars, throws]));
+  const home = page.locator("#go-home");
+  assert.match(await home.innerText(), /Go home\s*0 kg/);
+  const shows = async (run: number[], shown: string): Promise<void> => {
+    await page.evaluate(run => { window.engine.run = run; }, run);
+    await page.locator("#run-trouble").getByText(shown).waitFor();
+    assert.ok(await home.isVisible());
   };
-  await does(false, false);
-  await page.keyboard.down("Space");
-  await does(true, false);
-  await page.keyboard.up("Space");
-  await does(false, false);
-  assert.equal(await page.locator("#throw").isVisible(), false);
-  await page.evaluate(() => { window.engine.run = [60, 0, 0.1, 0, 0, 0, 1, 80, 0, 40]; });
-  await page.locator("#throw").hover();
-  await page.mouse.down();
-  await does(false, true);
-  await page.mouse.up();
-  await does(false, false);
-  await gamepad(page, "RT");
-  await does(true, false);
-  await gamepad(page, "X");
-  await does(false, true);
-  await gamepad(page);
-  await page.keyboard.down("KeyE");
-  await does(false, true);
-  await page.getByRole("button", { name: "Menu" }).click();
-  await does(false, false);
-});
-
-test("Space held for the oars starts no other run when the boat goes down", async (t) => {
-  const page = await openPage(t);
-  await startEngine(page);
-  await answer(page, "ready");
-  await page.getByRole("button", { name: "Salvage run" }).click();
-  await answer(page, "salvaging");
-  await calls(page);
-  await page.keyboard.down("Space");
-  await answer(page, "salvaged");
-  await page.getByRole("button", { name: "Sail again" }).focus();
-  await page.keyboard.down("Space");
-  await page.keyboard.up("Space");
-  assert.deepEqual(await calls(page), []);
-  await page.keyboard.press("Space");
-  assert.deepEqual(await calls(page), ["salvage"]);
-});
-
-test("Set sail pressed while a salvage run loads doesn't join the match after it", async (t) => {
-  const page = await openPage(t);
-  await startEngine(page);
-  await answer(page, "ready");
-  await page.getByRole("button", { name: "Salvage run" }).click();
-  await page.getByRole("button", { name: "Set sail" }).click();
-  await answer(page, "salvaging");
-  await page.getByRole("button", { name: "Menu" }).click();
-  await page.getByRole("button", { name: "Finish the run" }).click();
-  await answer(page, "salvaged");
-  await page.getByRole("button", { name: "Leave the run" }).click();
-  await answer(page, "ready");
-  assert.deepEqual(await calls(page), ["salvage", "finish", "reconnect"]);
+  await shows([360, 0.9, 0, 0, 1, 0, 0, 0, 0], "Hold full");
+  assert.match(await home.innerText(), /360 kg/);
+  await shows([360, 0.9, 0.3, 0.1, 1, 0, 0, 0, 1], "Rammed: taking water");
+  const widths = await page.locator(".hold").evaluate(hold => {
+    // They grow for a moment.
+    for (const animation of hold.getAnimations({ subtree: true })) animation.finish();
+    return [...hold.children].map(part => Math.round(100 * part.getBoundingClientRect().width / hold.clientWidth));
+  });
+  assert.deepEqual(widths, [90, 30, 10], "cargo, what the ram took, and water");
+  await shows([0, 0, 0.1, 0.1, 0, 0, 0, 0, 1], "No wind in the sail");
+  await shows([0, 0, 0, 0, 0, 1, 0, 0, 0], "Aground");
+  await shows([300, 0.75, 0, 0, 0, 1, 1, 0, 0], "Too heavy to push off");
+  await home.click();
+  assert.deepEqual(await calls(page), ["home"]);
+  await press(page, "Y");
+  assert.deepEqual(await calls(page), ["home"]);
 });
 
 /** Lets a test see the page's sound outputs. */
@@ -1069,7 +991,7 @@ test("the resolutions a player can choose all draw differently on their screen",
 });
 
 test("the preset may improve on the home screen but never once a player sails", async (t) => {
-  for (const start of ["Set sail", "Salvage run"]) {
+  for (const start of ["Set sail", "Prize run"]) {
     const page = await openPage(t);
     await startEngine(page);
     await answer(page, "ready");

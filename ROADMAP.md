@@ -75,7 +75,7 @@ Only the owner drops or reorders wanted items.
   and thunder arrives late. It plays water, sail, wind, rain, simple surf,
   creaks, thunder, ramming, leaves, gulls and crickets. Next come surf and bow
   slaps from the drawn waves, then other boats' sails, grounding, ice and the
-  salvage run's cargo. Levels and phone cost are open.
+  Prize Run's cargo. Levels and phone cost are open.
 - **Seagrass, more swaying plants, and algae above the tide.**
 
 ### Smaller
@@ -114,7 +114,7 @@ Only the owner drops or reorders wanted items.
 Starts now, beside the work above. Each step starts only when the one before
 proved to be fun.
 
-- **Prize Run**, which replaces today's Salvage Run: a free-for-all that plays
+- **Prize Run**, playable offline as an early trial: a free-for-all that plays
   the same offline, where computer captains take the place of players. There are
   no friendly ships and no trader. A little cargo drifts in, but most comes from
   boats that sink, at first by ramming. It weighs the boat down, and sinking
@@ -148,8 +148,8 @@ proved to be fun.
 ### Game
 
 - **Special actions:** how many the player has besides steering. The Prize Run
-  starts with one, throwing cargo out; the crew rows by itself when the sail
-  can't do what is asked.
+  starts with none; the crew rows by itself when the sail can't do what is
+  asked.
 - **Boat style:** whether boats stay stylized in the realistic world, and
   whether hulls become semi-stylized sprites with animated cloth sails. Painted
   sprites suit single details such as trees, rocks and wreckage.

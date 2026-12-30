@@ -45,9 +45,9 @@
           </form>
           <p id="simple-only" hidden>This device can only show the simple picture.</p>
           <p id="picture-failed" hidden></p>
-          <div id="salvage-offer" class="salvage-offer">
-            <button id="salvage" type="button" aria-describedby="salvage-about" disabled>Salvage run</button>
-            <span id="salvage-about">Alone at sea, where other boats have been in trouble: sail up to the cargo adrift, slowly, and your crew hauls it in. The trader at anchor pays for it, the drier the better. An early trial.</span>
+          <div id="prize-offer" class="prize-offer">
+            <button id="prize" type="button" aria-describedby="prize-about" disabled>Prize run</button>
+            <span id="prize-about">Everybody for themselves, against the computer. Sail slowly up to what floats and your crew hauls it in; ram a boat and water takes the room of its cargo. Cargo and water make you slow, and a few rams sink you. Go home whenever you like and keep what is aboard. An early trial.</span>
           </div>
           <details id="error-details" hidden><summary>Technical details</summary><p id="error-message"></p></details>
         </section>
@@ -61,14 +61,9 @@
       </div>
       <button id="menu-open" data-pad="☰" class="quiet corner" type="button" aria-controls="welcome" hidden>Menu</button>
       <div id="run" class="run" hidden>
-        <div class="hold" role="meter" aria-label="Cargo aboard" aria-valuemin="0"><span id="run-cargo"></span><span id="run-water"></span></div>
-        <div class="run-labels"><span id="run-coins"></span><span id="run-trouble"></span></div>
-        <button id="run-finish" data-pad="Y" type="button" hidden>Finish the run</button>
-      </div>
-      <div id="trader" class="trader" aria-hidden="true" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="5" r="2.5" /><path d="M12 8v13M7 11h10M4 14c0 5 4 7 8 7s8-2 8-7" /></svg><span></span></div>
-      <div id="actions" class="actions" hidden>
-        <button id="throw" type="button" tabindex="-1"><kbd></kbd>Throw out</button>
-        <button id="row" type="button" tabindex="-1"><kbd></kbd><span>Row</span></button>
+        <div class="hold" role="meter" aria-label="The hold: cargo, and what rams have taken" aria-valuemin="0"><span id="run-cargo"></span><span id="run-lost"></span><span id="run-water"></span></div>
+        <div id="run-trouble"></div>
+        <button id="go-home" data-pad="Y" type="button" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 12 12 4l9 8M6 10v10h12V10" /></svg>Go home<span id="run-cargo-weight"></span></button>
       </div>
       <!-- Screen readers hear the message once, without the seconds. -->
       <div id="lost" class="lost" role="status" hidden>Connection lost. Getting back to your boat… <b aria-hidden="true"></b></div>

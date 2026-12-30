@@ -657,6 +657,12 @@ pub const ZENITH_DAYLIGHT_LUX: f32 = 1.173e5;
 /// it.
 pub const NIGHT_SKY_LIGHT: f32 = 7.3e-4 / ZENITH_DAYLIGHT_LUX;
 
+/// The finest detail, in cycles per degree, that an eye sees at a luminance:
+/// Ward-Larson et al. (1997), R(L_A). vision.wgsl mirrors it.
+pub fn eye_acuity(luminance_cd_m2: f64) -> f64 {
+    17.25 * libm::atan(1.4 * libm::log10(luminance_cd_m2) + 0.35) + 25.72
+}
+
 /// The planet's radius in scale heights of an exponential atmosphere whose
 /// horizon air mass, sqrt(pi R / 2H), is `relative_air_mass`'s 1/0.025. Air
 /// mass is Earth's, so twilight spans Earth's depression of the light on every
@@ -5544,9 +5550,9 @@ pub mod angle_canvas;
 pub mod brig;
 pub mod controller;
 mod damage;
-pub use damage::{SAFE_COLLISION_IMPULSE_N_S, hull_damage};
+pub use damage::{HullPart, SAFE_COLLISION_IMPULSE_N_S, hull_damage};
+pub mod prize;
 pub mod sailor_trial;
-pub mod salvage;
 
 pub fn sailor_targets(
     parameters: BoatParameters,

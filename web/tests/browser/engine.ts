@@ -26,14 +26,11 @@ export class BrowserGame {
   forget_boat(key: string) { this.calls.push(`forget boat ${key}`); }
   last_heard_ms() { return this.heardMs ?? Date.now(); }
   supports_leaving_boat() { return true; }
-  /** The kilos aboard, the shares that they and the water take, and whether the hold is full, the boat lost and aground. */
+  /** The kilos aboard; the shares of the hold that they take, that blows have taken and that water fills; and whether the hold is full, the boat aground, too heavy and sunk, and the crew rows. */
   run?: number[];
-  actions = [false, false];
-  start_salvage() { this.calls.push("salvage"); this.run = [0, 0, 0, 0, 0, 0, 1, 80, 0, 40, 0]; this.state = "loading"; }
-  prepare_salvage() {}
-  set_salvage_actions(oars: boolean, throws: boolean) { this.actions = [oars, throws]; }
-  finish_salvage() { this.calls.push("finish"); }
-  salvage_state() { return this.run; }
+  start_prize() { this.calls.push("prize"); this.run = [0, 0, 0, 0, 0, 0, 0, 0, 0]; this.state = "running"; }
+  go_home() { this.calls.push("home"); }
+  prize_state() { return this.run; }
   graphics_settings() {
     const chosen = { ...Object.fromEntries(new URLSearchParams(this.saved)), ...Object.fromEntries(new URLSearchParams(location.search)) };
     const picture = this.stays ?? (this.simpleOnly ? "simple" : chosen["picture"] ?? (this.slowPhone ? "simple" : "realistic"));

@@ -53,7 +53,7 @@ and hosting.
 | Gamepad left stick | Sail in the direction you push |
 | Touch or left mouse drag | The same; the wheel shows the rudder |
 | Gamepad stick or arrows, A, B, menu button | Move through the menus, press, go back, open the menu |
-| Gamepad Y | Finish a salvage run where the page offers it |
+| Gamepad Y | Go home from a Prize Run |
 
 Keep the generated name or choose your own, then Set sail. Until then you can
 watch any player. Escape or Menu opens the menu during play, where you can leave
@@ -63,15 +63,15 @@ a minute, and until then the page takes you back to it. In a full match you can
 wait for a place and watch the others. While the server is away or runs another
 version, the page keeps trying to connect.
 
-Salvage run is a game for one player that needs no server. Laden boats cross a
-stretch of sea, and what goes wrong for them leaves crates and barrels adrift. Sail
-up to a piece slowly and the crew hooks it, pulls it alongside and heaves it
-aboard; sail on too fast and the line slips. Cargo makes the boat heavier and
-easier to swamp, and pieces adrift soak, lose value and sink in time. Come alongside
-the trader at anchor to sell. Space or RT rows for as long as the crew has
-breath, and pushes a boat off the ground; E or X throws out the piece worth
-least. Touch screens have buttons for both. The menu pauses the run and ends it,
-which the page also offers aground.
+Prize run is a game for one player that needs no server: everybody for themselves,
+against computer captains. Sail up to a piece of cargo slowly and the crew hooks
+it, pulls it alongside and heaves it aboard; sail on too fast and the line slips.
+A hard ram takes part of what a hull can carry for good, most of all when it hits
+the side. Water soon fills that part and throws out the cargo that no longer fits;
+a boat with nothing left sinks. Cargo and water make the boat heavier and slower,
+and pieces adrift soak and sink in time. The crew rows where the sail can't take the
+boat and pushes it off the ground, and throws cargo out if the boat is too heavy
+for that. Go home at any moment to keep what is aboard. The menu pauses the run.
 
 Settings open before joining and from the menu during play. The presets are
 Performance, meant for phones, Balanced for laptops and Quality for desktops.
@@ -89,7 +89,7 @@ inactive; some browsers don't count a gamepad's.
 The address can override settings at startup: `quality` (`low`, `medium` or
 `high`, for Performance, Balanced or Quality), `resolution` (`auto`, `half`,
 `window` or `full`) and `fps` (up to 60, 0 for the screen's own rate). `view` sets
-how many metres of sea a salvage run shows from top to bottom on a 16:9 screen.
+how many metres of sea a Prize Run shows from top to bottom on a 16:9 screen.
 
 [Trials](web/src/trials.ts) are unfinished features to switch on in the settings.
 `?trial=` with their keys, separated by commas, sets the same choice from the

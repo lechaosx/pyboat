@@ -188,7 +188,7 @@ const stage = {
       if (!["connecting", "loading"].includes(state)) answer ||= state;
       else if (now() - createdMs > 15_000) answer ||= "no answer";
       // Without a server the page's own run draws a sea too.
-      if (answer && !game.salvage_state() && state !== "loading") game.start_salvage(0, 40);
+      if (answer && !game.prize_state() && state !== "loading") game.start_prize(0, 40);
       return false;
     });
     return {
@@ -203,12 +203,12 @@ const stage = {
     };
   },
 
-  /** Begins the same salvage run every time, away from the server and with the player's other settings, and tells how long that took. */
+  /** Begins the same Prize Run every time, away from the server and with the player's other settings, and tells how long that took. */
   async sail(): Promise<number> {
     const fromMs = now();
     game.set_graphics_settings(saved, location.search);
-    if (!game.salvage_state()) game.start_salvage(0, 40);
-    await play(frames => game.session_state() === "salvaging" && drew(frames));
+    if (!game.prize_state()) game.start_prize(0, 40);
+    await play(frames => game.session_state() === "running" && drew(frames));
     return now() - fromMs;
   },
 

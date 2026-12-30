@@ -24,19 +24,16 @@ const nickname = document.querySelector<HTMLInputElement>("#nickname")!;
 const joinButton = document.querySelector<HTMLButtonElement>("#join")!;
 const captain = document.querySelector<HTMLElement>("#captain")!;
 const leaveButton = document.querySelector<HTMLButtonElement>("#leave")!;
-const salvageOffer = document.querySelector<HTMLElement>("#salvage-offer")!;
-const salvageButton = document.querySelector<HTMLButtonElement>("#salvage")!;
+const prizeOffer = document.querySelector<HTMLElement>("#prize-offer")!;
+const prizeButton = document.querySelector<HTMLButtonElement>("#prize")!;
 const runBar = document.querySelector<HTMLElement>("#run")!;
 const runHold = runBar.querySelector<HTMLElement>(".hold")!;
 const runCargo = document.querySelector<HTMLElement>("#run-cargo")!;
+const runLost = document.querySelector<HTMLElement>("#run-lost")!;
 const runWater = document.querySelector<HTMLElement>("#run-water")!;
 const runTrouble = document.querySelector<HTMLElement>("#run-trouble")!;
-const runFinish = document.querySelector<HTMLButtonElement>("#run-finish")!;
-const runCoins = document.querySelector<HTMLElement>("#run-coins")!;
-const traderMark = document.querySelector<HTMLElement>("#trader")!;
-const actions = document.querySelector<HTMLElement>("#actions")!;
-const rowButton = document.querySelector<HTMLButtonElement>("#row")!;
-const throwButton = document.querySelector<HTMLButtonElement>("#throw")!;
+const runCargoWeight = document.querySelector<HTMLElement>("#run-cargo-weight")!;
+const homeButton = document.querySelector<HTMLButtonElement>("#go-home")!;
 const copyLinkButton = document.querySelector<HTMLButtonElement>("#copy-link")!;
 const fps = document.querySelector<HTMLElement>("#fps")!;
 const graphicsForm = document.querySelector<HTMLFormElement>("#graphics-form")!;
@@ -98,7 +95,6 @@ stickDeadZone.addEventListener("input", () => {
   showDeadZone();
   saveDeadZone(stickDeadZone.valueAsNumber);
 });
-const gameCanvas = canvas;
 const audio = new SailingAudio();
 audio.setActive(false);
 document.querySelector("#sound-settings")!.append(audio.element);
@@ -213,7 +209,7 @@ function readGamepad(timeMs: number): void {
       const button = press === "next" ? watchNext : watchPrevious;
       if (button.checkVisibility()) button.click();
     } else if (press === "finish") {
-      if (runFinish.checkVisibility()) runFinish.click();
+      if (homeButton.checkVisibility()) homeButton.click();
     } else if (!panel) continue;
     else if (press !== "accept") direct(panel, press);
     else if (document.activeElement === nickname && "pad" in captain.dataset) {
@@ -226,8 +222,6 @@ function readGamepad(timeMs: number): void {
 }
 // Browsers reveal a gamepad when the player first presses something on it.
 window.addEventListener("gamepadconnected", () => requestAnimationFrame(readGamepad), { once: true });
-
-const coins = (count: number): string => `${count} ${count === 1 ? "coin" : "coins"}`;
 
 type Input = "keys" | "touch" | "gamepad";
 let lastInput: Input = matchMedia("(pointer: coarse)").matches ? "touch" : "keys";
@@ -287,16 +281,15 @@ function takeBackPress(): void {
 }
 window.addEventListener("blur", takeBackPress);
 document.addEventListener("visibilitychange", takeBackPress);
-// A held Enter presses again with every repeat of the key, and Space, which rows
-// in a run, presses a button that got the focus meanwhile when it is let go.
-joinForm.addEventListener("keydown", event => { if (event.repeat && [" ", "Enter"].includes(event.key)) event.preventDefault(); });
+// A held Enter presses again with every repeat of the key.
+joinForm.addEventListener("keydown", event => { if (event.repeat && event.key === "Enter") event.preventDefault(); });
 let submit = pressEarly;
 joinForm.addEventListener("submit", event => { event.preventDefault(); submit(); });
 if ("pressed" in joinForm.dataset && document.hasFocus()) pressEarly();
 else if (matchMedia("(pointer: fine)").matches) joinButton.focus();
 function showFailure(title: string, message: string, detail: unknown, action = "Reload", act = (): void => location.reload()): void {
   showPanel("home");
-  for (const element of [course, captain, leaveButton, salvageOffer, copyLinkButton, watch, runBar, traderMark, actions, lostMessage, steeringHint, simpleOnlyNote, pictureFailedNote]) element.hidden = true;
+  for (const element of [course, captain, leaveButton, prizeOffer, copyLinkButton, watch, runBar, lostMessage, steeringHint, simpleOnlyNote, pictureFailedNote]) element.hidden = true;
   welcomeTitle.textContent = title; status.textContent = message;
   errorMessage.textContent = String(detail); errorDetails.hidden = false;
   sailWhenReady = false; joinButton.classList.remove("waiting");
@@ -457,9 +450,9 @@ try {
   let drawnPicture = new URLSearchParams(game.graphics_settings()).get("picture")!;
   let shownPixelRatio = 0;
   let currentState = "";
-  atSea = () => currentState === "joining" || playing() || currentState === "salvaged";
+  atSea = () => currentState === "joining" || playing() || currentState === "ended";
   const aboard = (state = currentState): boolean => state === "playing" || state === "returning";
-  const playing = (): boolean => aboard() || currentState === "salvaging";
+  const playing = (): boolean => aboard() || currentState === "running";
   let renderingStopped = false;
   let pageEnded = false;
   let nextRosterMs = 0;
@@ -667,12 +660,10 @@ try {
     canvas.classList.toggle("still", trouble !== undefined);
     if (currentState === "playing") lostBoat = gaveUpBoat = false;
     else if (currentState === "returning") { lostBoat = true; matchEnded = false; }
-    // A page that returns to its boat, or that was pressed while a run loaded,
-    // can still hold a press.
+    // A page that returns to its boat can still hold a press.
     if (playing()) takeBackPress();
     // Someone else took the last place.
     if (previous === "joining" && (currentState === "ready" || currentState === "crowded") && document.hasFocus()) setSailWhenReady(true);
-    if (currentState === "salvaged") game.prepare_salvage(Math.random());
     showStart();
     updatePlayers();
     // After leaving the boat a reload interrupts nothing; after sinking it would
@@ -681,7 +672,7 @@ try {
     // Losing the boat and getting it back changes nothing for the player's hands.
     if (aboard() && aboard(previous)) return;
     if (playing()) setMenu(false);
-    else if (currentState === "dead" || currentState === "salvaged" || (previous === "returning" && settings.hidden) || (trouble && !previousTrouble && !typing && settings.hidden)) setMenu(true);
+    else if (currentState === "dead" || currentState === "ended" || (previous === "returning" && settings.hidden) || (trouble && !previousTrouble && !typing && settings.hidden)) setMenu(true);
     else {
       clearInput();
       if (currentState === "ready" && previous === "leaving" && !welcome.hidden) joinButton.focus();
@@ -693,19 +684,18 @@ try {
     updatePlayers();
   };
   function showStart(): void {
-    const run = game.salvage_state(), salvaging = currentState === "salvaging", salvaged = currentState === "salvaged";
-    runBar.hidden = actions.hidden = !salvaging;
-    if (!salvaging) traderMark.hidden = true;
-    salvageOffer.hidden = run !== undefined || aboard() || currentState === "leaving";
-    if (run && (salvaging || salvaged)) {
-      const [aboard, earned, , , , lost] = run;
-      welcomeTitle.textContent = salvaging ? "Salvage run" : lost ? "Your boat went down" : "Run finished";
-      status.textContent = salvaging ? "The run waits for you." : `${earned ? `You earned ${coins(earned)}.` : "You sold nothing."}${lost ? " What was aboard is adrift now, for someone else to find." : aboard ? ` Cargo for another ${aboard} was still aboard.` : ""}`;
+    const run = game.prize_state(), running = currentState === "running", ended = currentState === "ended";
+    runBar.hidden = !running;
+    prizeOffer.hidden = run !== undefined || aboard() || currentState === "leaving";
+    if (run && (running || ended)) {
+      const cargoKg = run[0]!, sunk = Boolean(run[7]);
+      welcomeTitle.textContent = running ? "Prize run" : sunk ? "Your boat went down" : cargoKg ? `Home with ${cargoKg} kg` : "Home with an empty hold";
+      status.textContent = running ? "The run waits for you." : sunk && cargoKg ? "What was aboard is adrift now, for someone else to find." : "";
       for (const element of [course, captain, copyLinkButton, errorDetails]) element.hidden = true;
       joinButton.disabled = false;
-      joinButton.textContent = salvaging ? "Keep sailing" : "Sail again";
+      joinButton.textContent = running ? "Keep sailing" : "Sail again";
       leaveButton.hidden = false;
-      leaveButton.textContent = salvaging ? "Finish the run" : "Leave the run";
+      leaveButton.textContent = running ? "Go home" : "Leave the run";
       return;
     }
     leaveButton.textContent = "Leave boat";
@@ -771,16 +761,15 @@ try {
   }
   watchPrevious.addEventListener("click", () => watchNeighbor(-1));
   watchNext.addEventListener("click", () => watchNeighbor(1));
-  function startSalvage(): void {
+  function startPrize(): void {
     clearInput();
     takeBackPress();
     sailed = true;
-    game.start_salvage(Math.random(), Number(new URLSearchParams(location.search).get("view")) || 40);
+    game.start_prize(Math.random(), Number(new URLSearchParams(location.search).get("view")) || 40);
     updateSession();
   }
-  salvageButton.addEventListener("click", startSalvage);
-  salvageButton.disabled = false;
-  game.prepare_salvage(Math.random());
+  prizeButton.addEventListener("click", startPrize);
+  prizeButton.disabled = false;
   function reconnect(): void {
     game.reconnect();
     if (selectedPlayer) game.spectate(selectedPlayer);
@@ -791,7 +780,7 @@ try {
       clearInput();
       if (trouble === "incompatible") location.reload();
       else if (playing()) setMenu(false);
-      else if (currentState === "salvaged") startSalvage();
+      else if (currentState === "ended") startPrize();
       else if (currentState === "ready" || currentState === "dead") {
         setSailWhenReady(false);
         settleName();
@@ -807,8 +796,8 @@ try {
   const leave = (): void => {
     try {
       clearInput();
-      if (currentState === "salvaging") game.finish_salvage();
-      else if (game.salvage_state()) game.reconnect();
+      if (currentState === "running") game.go_home();
+      else if (game.prize_state()) game.reconnect();
       else if (currentState === "returning") { giveUpBoat(); lostBoat = false; }
       else game.leave_boat();
       updateSession();
@@ -818,26 +807,11 @@ try {
     }
   };
   leaveButton.addEventListener("click", leave);
-  runFinish.addEventListener("click", leave);
-  // The run's two buttons, by what holds them: a key, a finger or the mouse.
-  const heldActions = new Set<string>();
-  const actionKeys = ["Space", "KeyE"];
-  for (const button of [rowButton, throwButton]) {
-    button.addEventListener("pointerdown", event => {
-      if (event.button !== 0 || !inputEnabled()) return;
-      event.preventDefault();
-      // The finger may slide off a button that it holds.
-      button.setPointerCapture(event.pointerId);
-      heldActions.add(button.id);
-    });
-    for (const end of ["pointerup", "pointercancel", "lostpointercapture"]) button.addEventListener(end, () => { heldActions.delete(button.id); });
-    button.addEventListener("contextmenu", event => event.preventDefault());
-  }
+  homeButton.addEventListener("click", leave);
   const helm = new Helm(canvas, inputEnabled);
 
   function clearInput(): void {
     helm.release();
-    heldActions.clear();
     // After a panic inside a call into the engine, later calls throw.
     if (!renderingStopped) game.set_player_input(0, 0, 0, 0);
   }
@@ -848,13 +822,6 @@ try {
       if (!event.repeat) setMenu(Boolean(welcome.hidden));
       return;
     }
-    if (inputEnabled() && currentState === "salvaging" && actionKeys.includes(event.code) && !event.ctrlKey && !event.metaKey && !event.altKey) {
-      heldActions.add(event.code);
-      event.preventDefault();
-    }
-  });
-  window.addEventListener("keyup", (event) => {
-    if (heldActions.delete(event.code)) event.preventDefault();
   });
   window.addEventListener("blur", clearInput);
   window.addEventListener("resize", clearInput);
@@ -878,36 +845,19 @@ try {
   };
 
   let shownRun = "";
-  function showRun([aboard, earned, cargoShare, waterShare, full, , breath, traderEastM, traderNorthM, viewHeightM, aground, leaks, rising, unattended, pushing, ashore, heavy, mended, damaged]: Iterable<number>): void {
-    rowButton.style.setProperty("--breath", breath!.toFixed(2));
-    // The mark stands near the edge of the view, clear of the hold and the
-    // buttons, while the trader is beyond that, and by the trader while the hold
-    // is full.
-    const { clientWidth: width, clientHeight: height } = gameCanvas;
-    const x = traderEastM! * height / viewHeightM!, y = -traderNorthM! * height / viewHeightM!;
-    const beyond = Math.max(Math.abs(x) / (width / 2 - 40), Math.abs(y) / (height / 2 - (y < 0 ? 84 : 120)));
-    traderMark.hidden = beyond < 1 && !full;
-    traderMark.style.translate = `calc(${x / Math.max(beyond, 1)}px - 50%) calc(${y / Math.max(beyond, 1)}px - 50%)`;
-    const traderM = Math.round(Math.hypot(traderEastM!, traderNorthM!));
-    if (shownRun === (shownRun = [aboard, earned, waterShare!.toFixed(2), full, aground, leaks, rising, unattended, pushing, ashore, heavy, mended, damaged, traderM, lastInput].join(" "))) return;
-    runFinish.hidden = !aground;
-    throwButton.hidden = !aboard;
-    rowButton.lastElementChild!.textContent = aground || pushing ? "Push off" : "Row";
-    traderMark.classList.toggle("wanted", Boolean(full));
-    traderMark.lastElementChild!.textContent = full ? `Sell here · ${traderM} m` : `${traderM} m`;
-    const [rowKey, throwKey] = { keys: ["Space", "E"], gamepad: ["RT", "X"], touch: ["", ""] }[lastInput];
-    rowButton.firstElementChild!.textContent = rowKey!;
-    throwButton.firstElementChild!.textContent = throwKey!;
-    runCoins.textContent = coins(earned!);
-    runTrouble.textContent = mended ? damaged ? "Being mended" : "Hull mended"
-      : leaks ? unattended ? "Holed, nobody bailing" : "Holed, filling"
-      : ashore ? "Pushing ashore" : heavy ? "Too heavy to push" : pushing ? "Crew pushing"
-      : waterShare! > .02 ? unattended ? "Nobody bailing" : rising ? "Taking on water" : "Crew bailing"
-      : aground ? "Aground" : full ? "Hold full" : aboard ? `+${aboard} aboard` : "";
+  function showRun([cargoKg, cargoShare, lostShare, waterShare, full, aground, heavy, , rows]: Iterable<number>): void {
+    const filling = waterShare! < lostShare!;
+    if (shownRun === (shownRun = [cargoKg, lostShare, waterShare!.toFixed(2), full, aground, heavy, rows, filling].join(" "))) return;
+    runBar.classList.toggle("filling", filling);
+    runCargoWeight.textContent = `${cargoKg} kg`;
+    runTrouble.textContent = heavy ? "Too heavy to push off" : aground ? "Aground"
+      : filling ? "Rammed: taking water"
+      : rows ? "No wind in the sail" : full ? "Hold full" : "";
     runCargo.style.width = `${100 * cargoShare!}%`;
+    runLost.style.width = `${100 * lostShare!}%`;
     runWater.style.width = `${100 * waterShare!}%`;
-    runHold.ariaValueNow = String(Math.round(100 * (cargoShare! + waterShare!)));
-    runHold.ariaValueText = [runCoins.textContent, runTrouble.textContent].filter(Boolean).join(", ");
+    runHold.ariaValueNow = String(Math.min(100, Math.round(100 * (cargoShare! + lostShare!))));
+    runHold.ariaValueText = [runCargoWeight.textContent, runTrouble.textContent].filter(Boolean).join(", ");
   }
 
   function frame(timeMs: number): void {
@@ -924,15 +874,9 @@ try {
     try {
       const orders = helm.orders(inputEnabled() && stickActs() ? stick() : undefined);
       game.set_player_input(...orders);
-      const buttons = inputEnabled() ? firstGamepad()?.buttons : undefined;
-      const rows = heldActions.has("Space") || heldActions.has("row") || (buttons?.[7]?.pressed ?? false);
-      const throws = heldActions.has("KeyE") || heldActions.has("throw") || (buttons?.[2]?.pressed ?? false);
-      game.set_salvage_actions(rows, throws);
-      rowButton.classList.toggle("held", rows);
-      throwButton.classList.toggle("held", throws);
       hintSteering(inputEnabled(), orders.some(Boolean));
       // The run, unlike the match, waits while the menu is open.
-      const salvageWaits = currentState === "salvaging" && Boolean(menuButton.hidden);
+      const runWaits = currentState === "running" && Boolean(menuButton.hidden);
       // The programs are built by now, and without a connection nothing is drawn, but
       // the first pictures can still end the page.
       const state = game.session_state(), waits = state === "connecting" || state in troubles;
@@ -940,9 +884,9 @@ try {
         startWaits = waits;
         markRealisticStart(true);
       }
-      game.frame(elapsedSeconds, Math.min(elapsedSeconds, (Date.now() - wokenMs) / 1000), salvageWaits);
+      game.frame(elapsedSeconds, Math.min(elapsedSeconds, (Date.now() - wokenMs) / 1000), runWaits);
       updateSession();
-      if (currentState === "salvaging") showRun(game.salvage_state()!);
+      if (currentState === "running") showRun(game.prize_state()!);
       if (currentState === "returning") seekBoat(timeMs);
       if (currentState in troubles && timeMs >= retryAtMs) reconnect();
       // Only before anyone sails, so the picture never changes under a player.
@@ -953,10 +897,10 @@ try {
         rememberSlowGraphics();
       }
       showPictureChange();
-      const connected = ["ready", "crowded", "playing", "returning", "dead", "joining", "leaving", "salvaging", "salvaged"].includes(currentState);
+      const connected = ["ready", "crowded", "playing", "returning", "dead", "joining", "leaving", "running", "ended"].includes(currentState);
       if (sailWhenReady && document.hasFocus() && (currentState === "ready" || currentState === "dead") && !editingName()) submit();
       audio.setActive(connected);
-      if (audio.due(timeMs)) audio.update(game.sound_scene(timeMs / 1000, audio.playbackEpoch, salvageWaits));
+      if (audio.due(timeMs)) audio.update(game.sound_scene(timeMs / 1000, audio.playbackEpoch, runWaits));
       if (timeMs >= nextRosterMs) { updatePlayers(); nextRosterMs = timeMs + 250; }
       if (!settings.hidden) {
         graphicsDrawn.textContent = game.drawn_resolution().join(" × ");

@@ -325,7 +325,7 @@ button.primary.waiting, button.primary.waiting:hover {
 .captains button[aria-pressed="true"] {
   color: var(--brass);
 }
-.salvage-offer {
+.prize-offer {
   display: flex;
   align-items: center;
   gap: .9rem;
@@ -336,7 +336,7 @@ button.primary.waiting, button.primary.waiting:hover {
   line-height: 1.4;
   text-shadow: 0 0 2px #061019a6, 0 1px 7px #061019;
 }
-.salvage-offer button {
+.prize-offer button {
   flex: none;
 }
 .run {
@@ -351,95 +351,63 @@ button.primary.waiting, button.primary.waiting:hover {
   pointer-events: none;
 }
 .hold {
-  display: flex;
+  position: relative;
   height: .5rem;
   overflow: hidden;
   border: 1px solid #eee9df99;
   border-radius: .25rem;
   background: #08141e80;
 }
-#run-cargo {
-  background: var(--brass);
-}
-#run-water {
-  background: #6fb1cf;
-}
 .hold span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
   transition: width .4s;
 }
-.run-labels {
-  display: flex;
-  justify-content: space-between;
-  gap: .5rem;
-  margin-top: .2rem;
+#run-cargo {
+  left: 0;
+  background: var(--brass);
 }
-#run-coins {
-  flex: none;
+/* Cargo under it goes overboard when the water gets there. */
+#run-lost {
+  right: 0;
+  background: repeating-linear-gradient(135deg, #ff6a55 0 2px, #08141e80 2px 5px);
+}
+#run-water {
+  right: 0;
+  background: #6fb1cf;
 }
 #run-trouble {
-  text-align: end;
+  width: fit-content;
+  min-height: 1.5em;
+  margin: .2rem auto 0;
+  padding: .1rem .5rem;
+  border-radius: .45rem;
 }
-#run-finish {
-  display: block;
-  margin: .5rem auto 0;
+#run-trouble:not(:empty) {
   background: #08141ecc;
+}
+.run.filling #run-trouble {
+  color: #ff8a76;
+}
+#go-home {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  margin: .2rem auto 0;
+  background: #08141ecc;
+  font-size: .85rem;
   pointer-events: auto;
 }
+#go-home svg {
+  width: 1.1rem;
+}
+#run-cargo-weight {
+  color: var(--brass);
+}
 /* The menu has the same button. */
-#menu-open[hidden] ~ .run #run-finish {
+#menu-open[hidden] ~ .run #go-home {
   display: none;
-}
-.trader {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  display: grid;
-  justify-items: center;
-  font-size: .75rem;
-  font-variant-numeric: tabular-nums;
-  text-shadow: 0 0 3px #061019;
-  filter: drop-shadow(0 0 2px #061019);
-  pointer-events: none;
-}
-.trader.wanted {
-  color: var(--brass);
-}
-.trader svg {
-  width: 1.4rem;
-}
-.actions {
-  position: fixed;
-  right: .8rem;
-  bottom: .8rem;
-  display: flex;
-  gap: .5rem;
-}
-.actions button {
-  border-color: #eee9df59;
-  background: #08141e80;
-  font-size: .85rem;
-  touch-action: none;
-  user-select: none;
-}
-.actions button.held {
-  border-color: var(--brass);
-}
-#row {
-  background: linear-gradient(to right, #d5b47b4d calc(100% * var(--breath, 1)), #08141e80 0);
-}
-.actions kbd {
-  margin-right: .45rem;
-  color: var(--brass);
-  font: inherit;
-}
-.actions kbd:empty {
-  display: none;
-}
-@media (pointer: coarse) {
-  .actions button {
-    min-width: 5.5rem;
-    min-height: 4.5rem;
-  }
 }
 .lost {
   position: fixed;

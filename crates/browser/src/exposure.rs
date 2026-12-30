@@ -135,7 +135,7 @@ const VIEW_HEIGHT_DEGREES: f32 = 23.0;
 /// pixels its nights lose a little detail.
 pub fn eye_misses_finer_than_half_scale(illumination: f32, output_height_px: u32) -> bool {
     let luminance = 2.5 * illumination * DAYLIGHT_BACKGROUND_CD_M2;
-    let cycles_per_degree = 17.25 * (1.4 * luminance.log10() + 0.35).atan() + 25.72;
+    let cycles_per_degree = game::eye_acuity(f64::from(luminance)) as f32;
     let half_scale_pixels_per_degree = 0.5 * output_height_px as f32 / VIEW_HEIGHT_DEGREES;
     2.0 * cycles_per_degree < half_scale_pixels_per_degree
 }
