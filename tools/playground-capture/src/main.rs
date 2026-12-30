@@ -2691,13 +2691,13 @@ async fn render(options: &Options) -> Result<(), String> {
     );
     let adaptation = scene_composition.then(|| CaptureAdaptation {
         illumination_pipeline: scene_pipeline(
-            false,
+            production,
             if production {
-                "fragment_illumination"
+                "fragment_vision"
             } else {
                 "fragment_playground_illumination"
             },
-            &AdaptingField::illumination_targets(),
+            &AdaptingField::ILLUMINATION_TARGETS.map(|format| Some(format.into())),
         ),
         field: AdaptingField::new(&device, &scene_layout, scene_color),
     });
@@ -3036,25 +3036,28 @@ fn render_world(
         let bind_group = bind_group(device, scene_layout, &buffer, "scene uniforms bind group");
         Ok::<_, String>((buffer, bind_group))
     };
-    let draw_scene =
-        |pass: &mut wgpu::RenderPass<'_>, scene: &wgpu::BindGroup, grids: &FieldGrids, picture| {
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, scene, &[]);
-            pass.set_bind_group(1, playground_bind_group, &[]);
-            if renders_production(&options.diagnostic) {
-                let [vertices, rows] = grids.scene_strips(picture);
-                pass.draw(vertices, rows);
-            } else {
-                pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-                pass.draw(
-                    0..6,
-                    match picture {
-                        ScenePicture::View => 0..1,
-                        ScenePicture::AdaptingField => AdaptingField::PICTURE_INSTANCE,
-                    },
-                );
-            }
-        };
+    let draw_scene = |pass: &mut wgpu::RenderPass<'_>,
+                      pipeline: &wgpu::RenderPipeline,
+                      scene: &wgpu::BindGroup,
+                      grids: &FieldGrids,
+                      picture| {
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, scene, &[]);
+        pass.set_bind_group(1, playground_bind_group, &[]);
+        if renders_production(&options.diagnostic) {
+            let [vertices, rows] = grids.scene_strips(picture);
+            pass.draw(vertices, rows);
+        } else {
+            pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+            pass.draw(
+                0..6,
+                match picture {
+                    ScenePicture::View | ScenePicture::Illumination => 0..1,
+                    ScenePicture::AdaptingField => AdaptingField::PICTURE_INSTANCE,
+                },
+            );
+        }
+    };
     let encode_adaptation = |encoder: &mut wgpu::CommandEncoder,
                              adaptation: &CaptureAdaptation,
                              uniforms: &wgpu::BindGroup,
@@ -3065,13 +3068,10 @@ fn render_world(
             uniforms,
             None,
             |pass| {
-                pass.set_pipeline(&adaptation.illumination_pipeline);
-                pass.set_bind_group(0, scene, &[]);
-                pass.set_bind_group(1, playground_bind_group, &[]);
-                pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-                pass.draw(0..6, 0..1);
+                let pipeline = &adaptation.illumination_pipeline;
+                draw_scene(pass, pipeline, scene, grids, ScenePicture::Illumination);
             },
-            |pass| draw_scene(pass, scene, grids, ScenePicture::AdaptingField),
+            |pass| draw_scene(pass, pipeline, scene, grids, ScenePicture::AdaptingField),
         );
     };
     // Earlier views run one frame each, adapting the eye when asked; the
@@ -3500,6 +3500,7 @@ fn render_world(
         pass.set_scissor_rect(0, top, options.width, strip_rows.min(options.height - top));
         draw_scene(
             &mut pass,
+            pipeline,
             &fragment_scene_bind_group,
             &grids,
             ScenePicture::View,

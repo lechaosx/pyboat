@@ -21,12 +21,12 @@ use browser::{
 };
 
 use super::{
-    CaptureFieldBindings, CaptureFields, Options, PlaygroundUniforms, Vertex, bind_group,
+    CaptureFieldBindings, CaptureFields, Options, PlaygroundUniforms, bind_group,
     capture_baked_surface_frame, capture_boat_scene, capture_camera, capture_field_grids,
     capture_open_water, capture_terrain_cache_frame, capture_texture, capture_wave_tile_uniforms,
-    default_options, fullscreen_vertices, hardware_device, parse_seed, prepare_surf_trial,
-    read_texture, scene_uniforms, submit_to_end, uniform_layout, validate_capture_dimensions,
-    validate_capture_spatial_inputs, validate_time_seconds, vision_output_view, write_png,
+    default_options, hardware_device, parse_seed, prepare_surf_trial, read_texture, scene_uniforms,
+    submit_to_end, uniform_layout, validate_capture_dimensions, validate_capture_spatial_inputs,
+    validate_time_seconds, vision_output_view, write_png,
 };
 
 const SCENARIOS: &str = include_str!("../../../playground/src/bench-scenarios.json");
@@ -390,7 +390,6 @@ struct ModeRenderer {
     vision: VisionPass,
     vision_targets: RefCell<Option<VisionTargets>>,
     pipeline: wgpu::RenderPipeline,
-    illumination_pipeline: wgpu::RenderPipeline,
     adapting_field: AdaptingField,
     wave_tiles: WaveTiles,
     /// One per bake size, as the game sizes its bake for the scene.
@@ -468,66 +467,42 @@ impl ModeRenderer {
             bind_group_layouts: &[Some(&fields[0].1.scene_layout), Some(unused_layout)],
             immediate_size: 0,
         });
-        let pipeline = |vertex, topology, entry_point: &str, targets: &[_]| {
-            let scene_constants =
-                [constants(scene_source), &[("VISION_INTERMEDIATE", 1.0)]].concat();
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let scene_constants = [constants(scene_source), &[("VISION_INTERMEDIATE", 1.0)]].concat();
+        Ok(Self {
+            device: device.clone(),
+            vision: VisionPass::new(device, wgpu::TextureFormat::Rgba8Unorm),
+            vision_targets: RefCell::new(None),
+            pipeline: device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("bench production scene pipeline"),
                 layout: Some(&layout),
-                vertex,
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vertex_scene"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
-                    entry_point: Some(entry_point),
-                    targets,
+                    entry_point: Some("fragment_vision"),
+                    targets: &[
+                        Some(VISION_COLOR_FORMAT.into()),
+                        Some(SURFACE_HEIGHT_FORMAT.into()),
+                        Some(VISION_LUMINANCE_FORMAT.into()),
+                    ],
                     compilation_options: wgpu::PipelineCompilationOptions {
                         constants: &scene_constants,
                         ..Default::default()
                     },
                 }),
                 primitive: wgpu::PrimitiveState {
-                    topology,
+                    topology: wgpu::PrimitiveTopology::TriangleStrip,
                     ..Default::default()
                 },
                 depth_stencil: None,
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
-            })
-        };
-        Ok(Self {
-            device: device.clone(),
-            vision: VisionPass::new(device, wgpu::TextureFormat::Rgba8Unorm),
-            vision_targets: RefCell::new(None),
-            pipeline: pipeline(
-                wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vertex_scene"),
-                    buffers: &[],
-                    compilation_options: Default::default(),
-                },
-                wgpu::PrimitiveTopology::TriangleStrip,
-                "fragment_vision",
-                &[
-                    Some(VISION_COLOR_FORMAT.into()),
-                    Some(SURFACE_HEIGHT_FORMAT.into()),
-                    Some(VISION_LUMINANCE_FORMAT.into()),
-                ],
-            ),
-            illumination_pipeline: pipeline(
-                wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vertex"),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: size_of::<Vertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x3, 2 => Float32],
-                    })],
-                    compilation_options: Default::default(),
-                },
-                wgpu::PrimitiveTopology::TriangleList,
-                "fragment_illumination",
-                &AdaptingField::illumination_targets(),
-            ),
+            }),
             adapting_field: AdaptingField::new(device, scene_layout, VISION_COLOR_FORMAT),
             wave_tiles: WaveTiles::new(device, scene_layout),
             surfaces: RefCell::new((
@@ -742,13 +717,7 @@ impl ModeRenderer {
             encoder,
             bindings.scene,
             None,
-            |pass| {
-                pass.set_pipeline(&self.illumination_pipeline);
-                pass.set_bind_group(0, &bindings.fields.scene, &[]);
-                pass.set_bind_group(1, bindings.unused, &[]);
-                pass.set_vertex_buffer(0, bindings.vertices.slice(..));
-                pass.draw(0..6, 0..1);
-            },
+            |pass| draw_scene(pass, ScenePicture::Illumination),
             |pass| draw_scene(pass, ScenePicture::AdaptingField),
         );
         let scene_size = bindings.scene_size;
@@ -948,7 +917,6 @@ struct FrameBindings<'a> {
     terrain_depth: &'a TerrainDepth,
     bed_light: &'a BedLightMap,
     unused: &'a wgpu::BindGroup,
-    vertices: &'a wgpu::Buffer,
     scene_size: (u32, u32),
     surface_height: &'a wgpu::TextureView,
     boats: Option<&'a RefCell<Boats>>,
@@ -977,12 +945,7 @@ struct ScenarioBindings {
 }
 
 impl ScenarioBindings {
-    fn frame<'a>(
-        &'a self,
-        mode: usize,
-        unused: &'a wgpu::BindGroup,
-        vertices: &'a wgpu::Buffer,
-    ) -> FrameBindings<'a> {
+    fn frame<'a>(&'a self, mode: usize, unused: &'a wgpu::BindGroup) -> FrameBindings<'a> {
         FrameBindings {
             scenario_id: &self.id,
             options: &self.options,
@@ -997,7 +960,6 @@ impl ScenarioBindings {
             terrain_depth: &self.terrain_depth,
             bed_light: &self.bed_light,
             unused,
-            vertices,
             scene_size: self.scene_size,
             surface_height: &self.surface_height,
             boats: self.boats.as_ref(),
@@ -1082,11 +1044,6 @@ pub async fn run(options: &BenchOptions) -> Result<(), String> {
         &unused_buffer,
         "bench unused group",
     );
-    let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("bench fullscreen vertices"),
-        contents: bytemuck::cast_slice(&fullscreen_vertices()),
-        usage: wgpu::BufferUsages::VERTEX,
-    });
     eprintln!("compiling production pipelines");
     let scenario_bake_sizes = |scenario: &Scenario| {
         baked_surface_sizes(
@@ -1247,7 +1204,7 @@ pub async fn run(options: &BenchOptions) -> Result<(), String> {
                 &device,
                 &queue,
                 renderer,
-                &scene.frame(mode, &unused, &vertices),
+                &scene.frame(mode, &unused),
                 timestamps.as_ref(),
                 options,
                 0,
@@ -1259,7 +1216,7 @@ pub async fn run(options: &BenchOptions) -> Result<(), String> {
     let mut thumbnails = Vec::new();
     for (scenario, scene) in scenarios.into_iter().zip(&scene_bind_groups) {
         eprintln!("{}", scenario.id);
-        let shipped_bindings = scene.frame(0, &unused, &vertices);
+        let shipped_bindings = scene.frame(0, &unused);
         let shipped = mode_report(
             time_mode(
                 &device,
@@ -1283,7 +1240,7 @@ pub async fn run(options: &BenchOptions) -> Result<(), String> {
             timestamps.as_ref(),
             options,
         )?;
-        let all_branches_bindings = scene.frame(1, &unused, &vertices);
+        let all_branches_bindings = scene.frame(1, &unused);
         let all_branches = mode_report(
             time_mode(
                 &device,
@@ -1350,7 +1307,6 @@ pub async fn run(options: &BenchOptions) -> Result<(), String> {
             &renderers[0],
             &scene_layout,
             &unused,
-            &vertices,
             &sequence,
             timestamps.as_ref(),
             options,
@@ -1678,7 +1634,6 @@ fn time_sequence(
     renderer: &ModeRenderer,
     scene_layout: &wgpu::BindGroupLayout,
     unused: &wgpu::BindGroup,
-    vertices: &wgpu::Buffer,
     sequence: &Sequence,
     timestamps: Option<&TimestampReadback>,
     options: &BenchOptions,
@@ -1747,7 +1702,6 @@ fn time_sequence(
             terrain_depth: &terrain_depth,
             bed_light: &bed_light,
             unused,
-            vertices,
             scene_size,
             surface_height: &surface_height,
             boats: None,

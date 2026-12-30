@@ -510,11 +510,10 @@ function createPlaygroundPipeline(
   shader: GPUShaderModule,
   entryPoint: string,
   constants?: Record<string, number>,
-  format?: GPUTextureFormat,
 ): Promise<GPURenderPipeline> {
   const vision = entryPoint === "fragment_playground_vision" || entryPoint === "fragment_vision";
-  const illumination = entryPoint.endsWith("_illumination");
-  const writesSurface = vision || entryPoint === "fragment_playground_scene" || entryPoint === "fragment";
+  const illumination = entryPoint === "fragment_playground_illumination";
+  const writesSurface = vision || illumination || entryPoint === "fragment_playground_scene" || entryPoint === "fragment";
   const strips = entryPoint === "fragment_vision" || entryPoint === "fragment";
   return device.createRenderPipelineAsync({
     layout: entryPoint === "fragment_playground_startup" ? "auto" : scenePipelineLayout,
@@ -534,11 +533,11 @@ function createPlaygroundPipeline(
       module: shader,
       entryPoint,
       ...(constants ? { constants } : {}),
-      targets: [{ format: vision ? "rgba16float" : format ?? (hdrSupported && (
+      targets: [{ format: vision || illumination ? "rgba16float" : (hdrSupported && (
         entryPoint === "fragment_playground_scene"
           || entryPoint === "fragment_playground_startup"
           || entryPoint === "fragment"
-      ) ? "rgba16float" : sdrViewFormat) }, ...(writesSurface ? [{ format: "r16float" as GPUTextureFormat }, { format: "rg16float" as GPUTextureFormat }] : []), ...(illumination ? [{ format: "rgba32float" as GPUTextureFormat }] : [])],
+      ) ? "rgba16float" : sdrViewFormat) }, ...(writesSurface ? [{ format: "r16float" as GPUTextureFormat }, { format: "rg16float" as GPUTextureFormat }] : [])],
     },
     primitive: { topology: strips ? "triangle-strip" : "triangle-list" },
   }).then((pipeline) => {
@@ -585,23 +584,20 @@ const playgroundBuffer = device.createBuffer({ size: tuningFloats.byteLength, us
 // The scene's illumination over the view, and the eye's adapting field blurred
 // from it, which scene compositions read at binding 7.
 const [illuminationTexels, adaptingFieldTexels] = adapting_field_texels();
-const illuminationView = device.createTexture({
-  size: [illuminationTexels!, illuminationTexels!],
-  format: "rgba32float",
-  usage: 0x10 | 0x04,
-}).createView();
-const illuminationAirView = device.createTexture({
-  size: [illuminationTexels!, illuminationTexels!],
-  format: "rgba32float",
-  usage: 0x10 | 0x04,
-}).createView();
-// The targets of the picture that the scene's own pipeline draws at the
-// illumination's texels: its colour in either format, height and luminance.
+// The targets of the pictures drawn at the illumination's texels.
 const pictureView = (format: GPUTextureFormat, usage = 0x10) => device.createTexture({
   size: [illuminationTexels!, illuminationTexels!],
   format,
   usage,
 }).createView();
+// The light, the lanterns' part of it, and the air, as `IlluminationFragment`
+// orders them.
+const illuminationViews = [
+  pictureView("rgba16float", 0x10 | 0x04),
+  pictureView("r16float", 0x10 | 0x04),
+  pictureView("rg16float", 0x10 | 0x04),
+] as const;
+// The scene's colour in either format, height and luminance.
 const pictureColorViews = { vision: pictureView("rgba16float"), display: pictureView(hdrSupported ? "rgba16float" : sdrViewFormat) };
 const pictureSurfaceView = pictureView("r16float");
 const pictureLuminanceView = pictureView("rg16float", 0x10 | 0x04);
@@ -636,10 +632,11 @@ const adaptingFieldBindGroups = [
   device.createBindGroup({
     layout: adaptingFieldPipeline.getBindGroupLayout(1),
     entries: [
-      { binding: 0, resource: illuminationView },
+      { binding: 0, resource: illuminationViews[0] },
       { binding: 1, resource: previousAdaptingField.createView() },
       { binding: 2, resource: pictureLuminanceView },
-      { binding: 3, resource: illuminationAirView },
+      { binding: 3, resource: illuminationViews[2] },
+      { binding: 4, resource: illuminationViews[1] },
     ],
   }),
 ];
@@ -818,7 +815,7 @@ let bakedSurfacePass: BakedSurfacePass | undefined;
 let fieldGrids: Float32Array = new Float32Array([1, 1, 1, 1, 5, 1, 1, 2, 0, 0]);
 // First and end landform quad column, then row, that the terrain depth draws.
 let landformQuads: Uint32Array = new Uint32Array(4);
-let sceneStrips: Uint32Array = new Uint32Array(3);
+let sceneStrips: Uint32Array = new Uint32Array(4);
 // The depth of the first surface each scene pixel's eye ray meets, at the
 // scene size. Grid scenes rasterize it from the landform layer; views without
 // field grids evaluate the broad landform at the layer's texels.
@@ -1305,13 +1302,15 @@ function advanceFrame(now: number): void {
   updateStatus(now, ticks);
 }
 
-function drawScene(pass: GPURenderPassEncoder, pipeline: GPURenderPipeline, picture: boolean): void {
+type ScenePicture = "view" | "adapting field" | "illumination";
+function drawScene(pass: GPURenderPassEncoder, pipeline: GPURenderPipeline, picture: ScenePicture): void {
   if (stripPipelines.has(pipeline)) {
-    const [vertices, rows, firstPictureRow] = sceneStrips;
-    pass.draw(vertices!, rows!, 0, picture ? firstPictureRow! : 0);
+    const [vertices, rows, firstPictureRow, firstIlluminationRow] = sceneStrips;
+    const firstRow = { view: 0, "adapting field": firstPictureRow!, illumination: firstIlluminationRow! }[picture];
+    pass.draw(vertices!, rows!, 0, firstRow);
   } else {
     pass.setVertexBuffer(0, vertexBuffer);
-    pass.draw(6, 1, 0, picture ? view_picture_instance() : 0);
+    pass.draw(6, 1, 0, picture === "adapting field" ? view_picture_instance() : 0);
   }
 }
 
@@ -1461,11 +1460,11 @@ function renderFrame(): Promise<void> {
   const illumination = renderResources.illumination;
   if (illumination) {
     for (const [pipeline, views, picture] of [
-      [illumination, [illuminationView, illuminationAirView], false],
+      [illumination, illuminationViews, "illumination"],
       [
         renderResources.pipeline,
         [wholeViewVision ? pictureColorViews.vision : pictureColorViews.display, pictureSurfaceView, pictureLuminanceView],
-        true,
+        "adapting field",
       ],
     ] as const) {
       const pass = encoder.beginRenderPass({
@@ -1535,7 +1534,7 @@ function renderFrame(): Promise<void> {
   if (renderResources.playgroundBindGroup) {
     pass.setBindGroup(1, renderResources.playgroundBindGroup);
   }
-  drawScene(pass, renderResources.pipeline, false);
+  drawScene(pass, renderResources.pipeline, "view");
   pass.end();
   if (drivingBoat.driver && state.diagnostic === "scene" && writesSurface) {
     boatPass ??= new BoatPass(device, sceneBuffer, adaptingFieldView, environmentFieldView, occluderFieldView, occluderFieldSampler);
@@ -1647,17 +1646,18 @@ function scenePipelines(shader: GPUShaderModule, variant: ScenePipelineVariant):
   if (!pipelines) {
     const vision = variant === "eye";
     const constants = { VISION_INTERMEDIATE: Number(vision) };
+    const scenePipeline = createPlaygroundPipeline(
+      shader,
+      productionShaders ? (vision ? "fragment_vision" : "fragment") : (vision ? "fragment_playground_vision" : "fragment_playground_scene"),
+      constants,
+    );
     pipelines = Promise.all([
-      createPlaygroundPipeline(
+      scenePipeline,
+      // The game's scene pipeline draws the light alone too.
+      productionShaders && vision ? scenePipeline : createPlaygroundPipeline(
         shader,
-        productionShaders ? (vision ? "fragment_vision" : "fragment") : (vision ? "fragment_playground_vision" : "fragment_playground_scene"),
+        productionShaders ? "fragment_vision" : "fragment_playground_illumination",
         constants,
-      ),
-      createPlaygroundPipeline(
-        shader,
-        productionShaders ? "fragment_illumination" : "fragment_playground_illumination",
-        constants,
-        "rgba32float",
       ),
     ]).then(([scene, sceneIllumination]) => ({ scene, sceneIllumination }));
     scenePipelinesByVariant.set(variant, pipelines);

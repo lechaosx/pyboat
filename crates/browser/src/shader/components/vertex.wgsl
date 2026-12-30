@@ -13,7 +13,8 @@ struct VertexOutput {
     @location(3) css_position_px: vec2<f32>,
     // The metres a pixel spans at sea level.
     @location(4) @interpolate(flat) pixel_footprint_m: f32,
-    // 1, or 0 in the adapting field's picture, to which its pass adds the veil.
+    // 1, 0 in the adapting field's picture, to which its pass adds the veil, or
+    // -1 in the picture of the light alone.
     @location(5) @interpolate(flat) veiled: f32,
 };
 
@@ -43,6 +44,8 @@ fn view_vertex(input: VertexInput, instance: u32) -> VertexOutput {
         output.pixel_footprint_m =
             max(scene.camera_and_view_m.z, scene.camera_and_view_m.w) / f32(ILLUMINATION_TEXELS);
         output.veiled = 0.0;
+    } else if instance == 2u {
+        output.veiled = -1.0;
     }
     return output;
 }

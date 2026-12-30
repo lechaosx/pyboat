@@ -265,6 +265,7 @@ impl FieldGrids {
         let first_row = match picture {
             ScenePicture::View => 0,
             ScenePicture::AdaptingField => PICTURE_ROW,
+            ScenePicture::Illumination => 2 * PICTURE_ROW,
         };
         [0..2 * (columns + 1), first_row..first_row + rows]
     }
@@ -277,6 +278,8 @@ pub enum ScenePicture {
     View,
     /// The small one the adapting field takes the view's luminance from.
     AdaptingField,
+    /// The small one of the light alone, which the adapting field pools.
+    Illumination,
 }
 
 fn layer_workgroups(grids: &[FieldGrid]) -> [u32; 3] {

@@ -14,6 +14,9 @@ const ZENITH_DAYLIGHT_LUX: f32 = 1.173e5;
 // its provenance.
 const NIGHT_SKY_LIGHT: f32 = 7.3e-4 / ZENITH_DAYLIGHT_LUX;
 const SCENE_LUMINANCE_CD_M2: f32 = ZENITH_DAYLIGHT_LUX / PI;
+// Brings light from starlight to 16 times full daylight into the range of the
+// scene's half-float targets.
+const STORED_ILLUMINATION_SCALE: f32 = 4096.0;
 const DAYLIGHT_BACKGROUND_CD_M2: f32 = 0.2 * SCENE_LUMINANCE_CD_M2;
 const EYE_RESPONSE_EXPONENT: f32 = 0.73;
 // A photopic-equivalent RGB estimate, not a recovery of scotopic spectra:

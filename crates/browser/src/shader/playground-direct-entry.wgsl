@@ -7,7 +7,7 @@ struct PlaygroundSceneFragment {
 @fragment
 fn fragment_playground_vision(input: VertexOutput) -> PlaygroundSceneFragment {
     let initialized = initialize_playground_scene(input);
-    var color = final_scene_color(initialized.input, initialized.atmosphere, initialized.surface_circle_position);
+    var color = final_scene_color(initialized.input, initialized.atmosphere, initialized.surface_circle_position, false);
     color = vec4<f32>(mix(color.rgb, seen_through_air(color.rgb, input.css_position_px), input.veiled), color.a);
     let adaptation = field_adaptation(input.css_position_px);
     return PlaygroundSceneFragment(
@@ -24,6 +24,7 @@ fn fragment_playground_scene(input: VertexOutput) -> PlaygroundSceneFragment {
         initialized.input,
         initialized.atmosphere,
         initialized.surface_circle_position,
+        false,
     );
     color = vec4<f32>(mix(color.rgb, seen_through_air(color.rgb, input.css_position_px), input.veiled), color.a);
     let adaptation = field_adaptation(input.css_position_px);
@@ -37,5 +38,13 @@ fn fragment_playground_scene(input: VertexOutput) -> PlaygroundSceneFragment {
 @fragment
 fn fragment_playground_illumination(input: VertexOutput) -> IlluminationFragment {
     let initialized = initialize_playground_scene(input);
-    return illumination_fragment(initialized.input, initialized.atmosphere, initialized.surface_circle_position);
+    return illumination_fragment(
+        initialized.input,
+        initialized.atmosphere,
+        scene_illumination(
+            initialized.input.world_position_m,
+            initialized.atmosphere,
+            initialized.surface_circle_position,
+        ),
+    );
 }

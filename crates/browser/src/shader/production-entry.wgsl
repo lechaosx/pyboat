@@ -50,7 +50,8 @@ struct SceneVertex {
 var<private> sea_level_light: SurfaceLight;
 
 // A triangle strip along each row of cells, one instance each. Rows of the
-// second picture `vertex` draws start at `PICTURE_ROW`.
+// second and third pictures `view_vertex` draws start at `PICTURE_ROW` and twice
+// that.
 // Keep synchronized with `FieldGrids::scene_strips` in field_grids.rs.
 const PICTURE_ROW: u32 = 65536u;
 
@@ -124,7 +125,26 @@ fn vertex_scene(
 @fragment
 fn fragment_vision(input: SceneVertex) -> SceneFragment {
     let css_position_px = input.place.zw;
-    let color = production_scene_color(input);
+    let placed = place_scene_vertex(input);
+    let atmosphere = interpolated_weather(input);
+    // One program draws the light alone too: a second one would hold almost all
+    // of this one again and lengthen every start by seconds.
+    let illumination = placed.veiled < 0.0;
+    var color = final_scene_color(
+        placed,
+        atmosphere,
+        periodic_noise_circle_position_from_canonical(surface_position_m),
+        illumination,
+    );
+    if illumination {
+        let fragment = illumination_fragment(placed, atmosphere, color.rgb);
+        return SceneFragment(
+            fragment.light + vec4<f32>(0.0, 0.0, 0.0, scene.fog_reflectance),
+            fragment.lanterns,
+            fragment.air,
+        );
+    }
+    color = vec4<f32>(mix(color.rgb, seen_through_air(color.rgb, css_position_px), placed.veiled), color.a);
     // Read after the scene, so the adapting field's taps are not held in
     // registers through it.
     let adaptation = field_adaptation(css_position_px);
@@ -147,8 +167,8 @@ fn fragment(input: SceneVertex) -> SceneFragment {
     );
 }
 
-fn production_scene_color(vertex: SceneVertex) -> vec4<f32> {
-    let input = place_production_surface(VertexOutput(
+fn place_scene_vertex(vertex: SceneVertex) -> VertexOutput {
+    return place_production_surface(VertexOutput(
         vertex.position,
         vec3<f32>(0.0),
         vertex.place.xy,
@@ -157,11 +177,16 @@ fn production_scene_color(vertex: SceneVertex) -> vec4<f32> {
         vertex.sun_color.w,
         vertex.moon_color.w,
     ));
+}
+
+fn production_scene_color(vertex: SceneVertex) -> vec4<f32> {
+    let input = place_scene_vertex(vertex);
     let atmosphere = interpolated_weather(vertex);
     let color = final_scene_color(
         input,
         atmosphere,
         periodic_noise_circle_position_from_canonical(surface_position_m),
+        false,
     );
     let seen = seen_through_air(color.rgb, input.css_position_px);
     return vec4<f32>(mix(color.rgb, seen, input.veiled), color.a);
@@ -234,19 +259,6 @@ fn scene_surface_light(
         }
     }
     return light;
-}
-
-@fragment
-fn fragment_illumination(input: VertexOutput) -> IlluminationFragment {
-    let surface_input = place_production_surface(input);
-    let atmosphere = initialize_production_weather();
-    var illumination = illumination_fragment(
-        surface_input,
-        atmosphere,
-        periodic_noise_circle_position_from_canonical(surface_position_m),
-    );
-    illumination.light.a += scene.fog_reflectance;
-    return illumination;
 }
 
 // Sets the per-pixel state that composing terrain at `input` reads, except for

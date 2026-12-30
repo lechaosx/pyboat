@@ -2084,11 +2084,9 @@ mod tests {
         assert_eq!(
             entry_points,
             [
-                (naga::ShaderStage::Vertex, "vertex"),
                 (naga::ShaderStage::Vertex, "vertex_scene"),
                 (naga::ShaderStage::Fragment, "fragment_vision"),
                 (naga::ShaderStage::Fragment, "fragment"),
-                (naga::ShaderStage::Fragment, "fragment_illumination"),
             ],
         );
         assert!(module.global_variables.iter().all(|(_, variable)| {

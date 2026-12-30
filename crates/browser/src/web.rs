@@ -637,8 +637,8 @@ impl PlaygroundSceneFrame {
     }
 
     /// Vertices of a strip and strips, one instance each, that draw the view
-    /// with the production scene's pipeline, then the first instance that draws
-    /// the adapting field's picture.
+    /// with the production scene's pipeline, then the first instances that draw
+    /// the adapting field's picture and the light alone.
     #[wasm_bindgen(getter)]
     pub fn scene_strips(&self) -> Vec<u32> {
         self.scene_strips.clone()
@@ -1159,8 +1159,13 @@ pub fn playground_scene_uniforms(
             .collect(),
         scene_strips: {
             let [vertices, rows] = grids.scene_strips(ScenePicture::View);
-            let [_, picture_rows] = grids.scene_strips(ScenePicture::AdaptingField);
-            vec![vertices.end, rows.end, picture_rows.start]
+            let first_row = |picture| grids.scene_strips(picture)[1].start;
+            vec![
+                vertices.end,
+                rows.end,
+                first_row(ScenePicture::AdaptingField),
+                first_row(ScenePicture::Illumination),
+            ]
         },
         terrain_cache_fill: terrain_cache_frame.fill_bytes().0.to_vec(),
         terrain_cache_workgroups: terrain_cache_frame.fill_bytes().1,
@@ -1224,14 +1229,6 @@ pub fn sample_playground_world_geometry(
         normalized_x: sample.normalized_world[0],
         normalized_y: sample.normalized_world[1],
     })
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct SceneVertex {
-    position: [f32; 2],
-    color: [f32; 3],
-    is_terrain: f32,
 }
 
 #[repr(C)]
@@ -1836,11 +1833,9 @@ struct Renderer {
     config: wgpu::SurfaceConfiguration,
     configured: bool,
     pipeline: wgpu::RenderPipeline,
-    illumination_pipeline: wgpu::RenderPipeline,
     boat_sprites: BoatSprites,
     clouds: crate::CloudLayerPass,
     adapting_field: AdaptingField,
-    terrain_quad: wgpu::Buffer,
     surface_height: ((u32, u32), wgpu::TextureView),
     uniform_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
@@ -2056,76 +2051,52 @@ struct FrameTiming {
     frame_ms: Vec<f64>,
 }
 
-fn scene_pipelines(
+fn scene_pipeline(
     device: &wgpu::Device,
     scene_layout: &wgpu::BindGroupLayout,
-) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
+) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Scene shader"),
         source: wgpu::ShaderSource::Wgsl(crate::surf_trial_shader(crate::night_trial_shader(
             SCENE_SHADER,
         ))),
     });
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Scene pipeline layout"),
         bind_group_layouts: &[Some(scene_layout)],
         immediate_size: 0,
     });
-    let scene_pipeline = |vertex, topology, entry_point, targets: &[_]| {
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(entry_point),
-            layout: Some(&pipeline_layout),
-            vertex,
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some(entry_point),
-                targets,
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &[("VISION_INTERMEDIATE", 1.0)],
-                    ..Default::default()
-                },
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        })
-    };
-    let pipeline = scene_pipeline(
-        wgpu::VertexState {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("fragment_vision"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
             module: &shader,
             entry_point: Some("vertex_scene"),
             buffers: &[],
             compilation_options: Default::default(),
         },
-        wgpu::PrimitiveTopology::TriangleStrip,
-        "fragment_vision",
-        &[
-            Some(crate::VISION_COLOR_FORMAT.into()),
-            Some(SURFACE_HEIGHT_FORMAT.into()),
-            Some(crate::VISION_LUMINANCE_FORMAT.into()),
-        ],
-    );
-    let illumination_pipeline = scene_pipeline(
-        wgpu::VertexState {
+        fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some("vertex"),
-            buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: mem::size_of::<SceneVertex>() as wgpu::BufferAddress,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x3, 2 => Float32],
-            })],
-            compilation_options: Default::default(),
+            entry_point: Some("fragment_vision"),
+            targets: &[
+                Some(crate::VISION_COLOR_FORMAT.into()),
+                Some(SURFACE_HEIGHT_FORMAT.into()),
+                Some(crate::VISION_LUMINANCE_FORMAT.into()),
+            ],
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &[("VISION_INTERMEDIATE", 1.0)],
+                ..Default::default()
+            },
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleStrip,
+            ..Default::default()
         },
-        wgpu::PrimitiveTopology::TriangleList,
-        "fragment_illumination",
-        &AdaptingField::illumination_targets(),
-    );
-    (pipeline, illumination_pipeline)
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 impl Renderer {
@@ -2262,31 +2233,7 @@ impl Renderer {
             memory_bytes = halved_bake_memory(memory_bytes)
                 .ok_or_else(|| JsValue::from_str("not enough memory for the stored ground"))?;
         };
-        let (pipeline, illumination_pipeline) = scene_pipelines(&device, &scene_layout);
-        let terrain_quad_vertices = [
-            [-1.0, -1.0],
-            [1.0, -1.0],
-            [1.0, 1.0],
-            [-1.0, -1.0],
-            [1.0, 1.0],
-            [-1.0, 1.0],
-        ]
-        .map(|position| SceneVertex {
-            position,
-            color: [0.0; 3],
-            is_terrain: 1.0,
-        });
-        let terrain_quad = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Terrain quad"),
-            size: mem::size_of_val(&terrain_quad_vertices) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        queue.write_buffer(
-            &terrain_quad,
-            0,
-            bytemuck::cast_slice(&terrain_quad_vertices),
-        );
+        let pipeline = scene_pipeline(&device, &scene_layout);
         let surface_height = (
             (1, 1),
             surface_height_texture(&device, (1, 1)).create_view(&Default::default()),
@@ -2392,11 +2339,9 @@ impl Renderer {
             config,
             configured: false,
             pipeline,
-            illumination_pipeline,
             clouds,
             boat_sprites,
             adapting_field,
-            terrain_quad,
             surface_height,
             uniform_buffer,
             bind_group,
@@ -2845,12 +2790,7 @@ impl Renderer {
                 &mut encoder,
                 &self.bind_group,
                 None,
-                |pass| {
-                    pass.set_pipeline(&self.illumination_pipeline);
-                    pass.set_bind_group(0, &self.scene_bind_group, &[]);
-                    pass.set_vertex_buffer(0, self.terrain_quad.slice(..));
-                    pass.draw(0..6, 0..1);
-                },
+                |pass| self.draw_scene(pass, &field_grids, ScenePicture::Illumination),
                 |pass| self.draw_scene(pass, &field_grids, ScenePicture::AdaptingField),
             );
         }

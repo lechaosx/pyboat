@@ -94,13 +94,7 @@ fn main() {
     ]);
     write_shader(
         &production,
-        &[
-            "vertex",
-            "vertex_scene",
-            "fragment",
-            "fragment_vision",
-            "fragment_illumination",
-        ],
+        &["vertex_scene", "fragment", "fragment_vision"],
         "scene-production.wgsl",
     );
     write_shader(

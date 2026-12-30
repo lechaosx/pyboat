@@ -2,7 +2,7 @@ use wgpu::util::DeviceExt;
 
 use crate::ADAPTING_FIELD_BLUR_SHADER;
 use crate::exposure::EyeState;
-use crate::{SURFACE_HEIGHT_FORMAT, VISION_LUMINANCE_FORMAT};
+use crate::{SURFACE_HEIGHT_FORMAT, VISION_COLOR_FORMAT, VISION_LUMINANCE_FORMAT};
 
 /// Texels along each axis of the illumination sampled over the view and of
 /// the adapting field blurred from it; adapting-field.wgsl mirrors them.
@@ -15,14 +15,14 @@ pub const ADAPTING_FIELD_TEXELS: u32 = 32;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 
 /// The eye's adapting field over the view: the scene's illumination, rendered
-/// by a caller's illumination pipeline, then pooled over the field's extent
-/// and adapted to over the seconds the scene uniforms give. The scene's own
-/// pipeline draws the luminance the view returns, in a picture of the same
-/// texels, because a second pipeline holding the scene's shader would lengthen
+/// by a caller, then pooled over the field's extent and adapted to over the
+/// seconds the scene uniforms give. The scene's own pipeline draws both the
+/// illumination and the luminance the view returns, in pictures of the same
+/// texels, because another pipeline holding the scene's shader would lengthen
 /// startup by seconds. The scene reads `view` at binding 7 of its first group.
 pub struct AdaptingField {
-    pub illumination_view: wgpu::TextureView,
-    air_view: wgpu::TextureView,
+    /// `ILLUMINATION_TARGETS`, as `IlluminationFragment` orders them.
+    illumination_views: [wgpu::TextureView; 3],
     /// The scene pipeline's targets: colour, surface height and luminance.
     picture_views: [wgpu::TextureView; 3],
     pub view: wgpu::TextureView,
@@ -34,6 +34,13 @@ pub struct AdaptingField {
 }
 
 impl AdaptingField {
+    /// The formats the illumination is drawn into: those of the scene's own
+    /// pipeline.
+    pub const ILLUMINATION_TARGETS: [wgpu::TextureFormat; 3] = [
+        VISION_COLOR_FORMAT,
+        SURFACE_HEIGHT_FORMAT,
+        VISION_LUMINANCE_FORMAT,
+    ];
     /// The quad instance with which a scene pipeline draws the view's picture;
     /// vertex.wgsl widens its footprint.
     pub const PICTURE_INSTANCE: std::ops::Range<u32> = 1..2;
@@ -61,32 +68,23 @@ impl AdaptingField {
                 view_formats: &[],
             })
         };
-        let illumination = texture(
-            "Scene illumination",
-            ILLUMINATION_TEXELS,
-            ILLUMINATION_TEXELS,
-            FORMAT,
-            wgpu::TextureUsages::RENDER_ATTACHMENT,
-        );
-        let air_view = texture(
-            "Air over the view",
-            ILLUMINATION_TEXELS,
-            ILLUMINATION_TEXELS,
-            FORMAT,
-            wgpu::TextureUsages::RENDER_ATTACHMENT,
-        )
-        .create_view(&wgpu::TextureViewDescriptor::default());
-        let picture_views =
-            [scene_color, SURFACE_HEIGHT_FORMAT, VISION_LUMINANCE_FORMAT].map(|format| {
+        let picture = |label, formats: [_; 3]| {
+            formats.map(|format| {
                 texture(
-                    "View picture",
+                    label,
                     ILLUMINATION_TEXELS,
                     ILLUMINATION_TEXELS,
                     format,
                     wgpu::TextureUsages::RENDER_ATTACHMENT,
                 )
                 .create_view(&wgpu::TextureViewDescriptor::default())
-            });
+            })
+        };
+        let illumination_views = picture("Scene illumination", Self::ILLUMINATION_TARGETS);
+        let picture_views = picture(
+            "View picture",
+            [scene_color, SURFACE_HEIGHT_FORMAT, VISION_LUMINANCE_FORMAT],
+        );
         let field = texture(
             "Adapting field",
             3 * ADAPTING_FIELD_TEXELS,
@@ -103,7 +101,6 @@ impl AdaptingField {
             FORMAT,
             wgpu::TextureUsages::COPY_DST,
         );
-        let illumination_view = illumination.create_view(&wgpu::TextureViewDescriptor::default());
         let input_entry = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -121,6 +118,7 @@ impl AdaptingField {
                 input_entry(1),
                 input_entry(2),
                 input_entry(3),
+                input_entry(4),
             ],
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -162,7 +160,7 @@ impl AdaptingField {
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&illumination_view),
+                        resource: wgpu::BindingResource::TextureView(&illumination_views[0]),
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
@@ -176,12 +174,15 @@ impl AdaptingField {
                     },
                     wgpu::BindGroupEntry {
                         binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&air_view),
+                        resource: wgpu::BindingResource::TextureView(&illumination_views[2]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(&illumination_views[1]),
                     },
                 ],
             }),
-            illumination_view,
-            air_view,
+            illumination_views,
             picture_views,
             view: field.create_view(&wgpu::TextureViewDescriptor::default()),
             blur_pipeline,
@@ -189,11 +190,6 @@ impl AdaptingField {
             previous_field,
             device: device.clone(),
         }
-    }
-
-    /// The colour targets of an illumination pipeline.
-    pub fn illumination_targets() -> [Option<wgpu::ColorTargetState>; 2] {
-        [Some(FORMAT.into()), Some(FORMAT.into())]
     }
 
     pub fn texture(&self) -> &wgpu::Texture {
@@ -227,11 +223,20 @@ impl AdaptingField {
             })
         };
         {
+            let [light, lanterns, air] = &self.illumination_views;
+            // `STORED_ILLUMINATION_SCALE` in display.wgsl times white.
+            let daylight = wgpu::Color {
+                r: 4096.0,
+                g: 4096.0,
+                b: 4096.0,
+                a: 1.0,
+            };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Scene illumination pass"),
                 color_attachments: &[
-                    attachment(&self.illumination_view, wgpu::Color::WHITE),
-                    attachment(&self.air_view, wgpu::Color::TRANSPARENT),
+                    attachment(light, daylight),
+                    attachment(lanterns, wgpu::Color::TRANSPARENT),
+                    attachment(air, wgpu::Color::TRANSPARENT),
                 ],
                 depth_stencil_attachment: None,
                 timestamp_writes: timestamps.map(|(query_set, beginning)| {

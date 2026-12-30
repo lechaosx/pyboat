@@ -1230,15 +1230,10 @@ fn lit_scene_surface(
         boat_shadow.x = 1.0;
     }
     let terrain_shadow_transmittance = landform_shadow_transmittance(surface_direct_light);
-    if illumination && !NIGHT_TRIAL {
-        lantern_illumination = dot(
-            lantern_scene_light(surface_direct_light, scene_surface, albedo, view, illumination),
-            LUMINANCE_WEIGHTS,
-        );
-    }
     var lamplight = vec3<f32>(0.0);
     if !NIGHT_TRIAL {
         lamplight = lantern_scene_light(surface_direct_light, scene_surface, albedo, view, illumination);
+        lantern_illumination = dot(lamplight, LUMINANCE_WEIGHTS);
     } else if !illumination && night_trial_shows_lamps {
         lamplight = night_trial_lamp_light(
             surface_direct_light, scene_surface, select(response.bounce, albedo, is_land), light, view);
@@ -1308,6 +1303,7 @@ fn final_scene_color(
     input: VertexOutput,
     atmosphere: SurfaceAtmosphereSample,
     surface_circle_position: vec4<f32>,
+    illumination: bool,
 ) -> vec4<f32> {
     var fragment_color = vec3<f32>(0.0);
     if NIGHT_TRIAL { night_trial_shows_lamps = input.veiled > 0.0; }
@@ -1316,7 +1312,7 @@ fn final_scene_color(
             input.world_position_m,
             atmosphere,
             surface_circle_position,
-            false,
+            illumination,
             fragment_light_visibility(),
             fragment_layer_visibility().y,
         );
@@ -1377,19 +1373,22 @@ const HAZE_SUN_HEIGHTS: vec2<f32> = vec2<f32>(0.12, 0.35);
 fn air_depths(
     texel: vec2<u32>,
     position_m: vec2<f32>,
-    weather: CloudWeatherSample,
     pressure: PressureFieldSample,
 ) -> vec2<f32> {
     let pair = f32(texel.x % 2u + 2u * (texel.y % 2u));
     let drift_m = (pair + 0.5) / 8.0 * RAIN_DRIFT_SECONDS
         * resolved_surface_wind_m_s_from_pressure(position_m, pressure);
-    let rain_mm_h = vec2<f32>(
-        rain_rate_mm_h(cloud_weather_at(canonical_world_position(position_m + drift_m)).rain),
-        rain_rate_mm_h(cloud_weather_at(canonical_world_position(position_m - drift_m)).rain),
-    );
+    // A loop, because every call is another copy of the weather in the program.
+    // Not from the weather grid, whose small errors grow where rain sets in.
+    var rain_depth = 0.0;
+    for (var side = -1.0; side <= 1.0; side += 2.0) {
+        let overhead = cloud_weather_at(canonical_world_position(position_m + side * drift_m));
+        let rain_mm_h = rain_rate_mm_h(overhead.rain);
+        rain_depth += 0.5 * pow(rain_mm_h, 0.63);
+    }
     return air_visibility() * vec2<f32>(
-        0.5 * 0.365e-3 * AIR_DEPTH_M * dot(pow(rain_mm_h, vec2<f32>(0.63)), vec2<f32>(0.5)),
-        local_aerosol_optical_depth_at(weather) * AIR_DEPTH_M / MARITIME_AEROSOL_SCALE_HEIGHT_M
+        0.5 * 0.365e-3 * AIR_DEPTH_M * rain_depth,
+        local_aerosol_optical_depth * AIR_DEPTH_M / MARITIME_AEROSOL_SCALE_HEIGHT_M
             * smoothstep(HAZE_SUN_HEIGHTS.x, HAZE_SUN_HEIGHTS.y, sun_direction().z),
     );
 }
@@ -1420,34 +1419,41 @@ fn air_veil(light: vec3<f32>, shares: vec2<f32>, depths: vec2<f32>) -> vec4<f32>
     return vec4<f32>(far_light * (reflectance + scene_reflectance * onward), transmittance);
 }
 
-// What the adapting field pools.
+// What the adapting field pools, in the scene's targets. Light is times
+// `STORED_ILLUMINATION_SCALE`.
 struct IlluminationFragment {
     // The light falling on the terrain, lantern-lit decks included, then the
     // share of its luminance that the air sends back.
     @location(0) light: vec4<f32>,
-    // `air_depths`, then the luminance of the lanterns' part of the light.
-    @location(1) air: vec4<f32>,
+    // The luminance of the lanterns' part of the light.
+    @location(1) lanterns: f32,
+    // `air_depths`.
+    @location(2) air: vec4<f32>,
 };
 
+// `surface_light` is the light `lit_scene_surface` finds at `input`.
 fn illumination_fragment(
     input: VertexOutput,
     atmosphere: SurfaceAtmosphereSample,
-    surface_circle_position: vec4<f32>,
+    surface_light: vec3<f32>,
 ) -> IlluminationFragment {
     var deck = vec3<f32>(0.0);
     if !NIGHT_TRIAL { deck = lantern_deck_irradiance(input.position.xy); }
-    let light = scene_illumination(input.world_position_m, atmosphere, surface_circle_position) + deck;
+    let light = surface_light + deck;
     let luminance = dot(light, LUMINANCE_WEIGHTS);
     let lanterns = lantern_illumination + dot(deck, LUMINANCE_WEIGHTS);
     let depths = air_depths(
         vec2<u32>(input.position.xy),
         input.world_position_m,
-        surface_cloud_weather,
         atmosphere.pressure,
     );
     let returned = dot(air_reflectance(depths), LUMINANCE_WEIGHTS)
         * max(1.0 - lanterns / max(luminance, 1e-30), 0.0);
-    return IlluminationFragment(vec4<f32>(light, returned), vec4<f32>(depths, lanterns, 0.0));
+    return IlluminationFragment(
+        vec4<f32>(min(light * STORED_ILLUMINATION_SCALE, vec3<f32>(65504.0)), returned),
+        min(lanterns * STORED_ILLUMINATION_SCALE, 65504.0),
+        vec4<f32>(depths, 0.0, 0.0),
+    );
 }
 
 // What ground-sky exchange of light needs from a region: the ground's albedo,

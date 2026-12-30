@@ -12,6 +12,9 @@ var view_luminance: texture_2d<f32>;
 // IlluminationFragment's `air`.
 @group(1) @binding(3)
 var illumination_air: texture_2d<f32>;
+// IlluminationFragment's `lanterns`.
+@group(1) @binding(4)
+var illumination_lanterns: texture_2d<f32>;
 
 // Time constant of chromatic adaptation, with which the adapting white eases
 // toward the field's colour: 26 s completes 90% of it in about 60 s, as
@@ -51,6 +54,11 @@ fn blended_air_depths(cell: vec2<u32>) -> vec2<f32> {
     return depths;
 }
 
+// The light, then the share of it the air sends back.
+fn illumination_at(texel: vec2<u32>) -> vec4<f32> {
+    return textureLoad(illumination, texel, 0) / vec4<f32>(vec3<f32>(STORED_ILLUMINATION_SCALE), 1.0);
+}
+
 fn scene_luminance(texel: vec2<u32>) -> f32 {
     return dot(textureLoad(view_luminance, texel, 0).rg, vec2<f32>(1.0, 32768.0)) / SCENE_LUMINANCE_CD_M2;
 }
@@ -69,9 +77,12 @@ fn pooled_air_veil(cell: vec2<u32>, uv: vec2<f32>, aspect: f32, exponent_scale: 
             let offset = vec2<f32>(aspect, 1.0)
                 * (uv - (vec2<f32>(texel) + 0.5) / f32(ILLUMINATION_TEXELS));
             let weight = exp(exponent_scale * dot(offset, offset));
-            light += weight * textureLoad(illumination, texel, 0).rgb;
+            light += weight * illumination_at(texel).rgb;
             shares += weight
-                * vec2<f32>(textureLoad(illumination_air, texel, 0).z, scene_luminance(texel));
+                * vec2<f32>(
+                    textureLoad(illumination_lanterns, texel, 0).r / STORED_ILLUMINATION_SCALE,
+                    scene_luminance(texel),
+                );
             total_weight += weight;
         }
     }
@@ -116,7 +127,7 @@ fn blur_adapting_field(@builtin(position) position: vec4<f32>) -> @location(0) v
         var row_total = 0.0;
         for (var column = 0u; column < ILLUMINATION_TEXELS; column++) {
             let texel = vec2<u32>(column, row);
-            let light = textureLoad(illumination, texel, 0);
+            let light = illumination_at(texel);
             let luminance = dot(light.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
             // The air passes or scatters onward the rest of the scene's light.
             view_light += vec2<f32>(mix(scene_luminance(texel), luminance, light.a), luminance);
